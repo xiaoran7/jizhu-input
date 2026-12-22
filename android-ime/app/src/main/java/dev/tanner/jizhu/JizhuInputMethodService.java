@@ -277,6 +277,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
             if (index == 2) {
                 var back = ui.iconButton(R.drawable.ic_backspace, "退格", ROSE, v -> backspace());
+                back.setBackground(ui.ripple(ROSE, 10, 1, BORDER));
                 Runnable repeat = new Runnable() {
                     @Override public void run() {
                         if (!back.isShown() || !back.isPressed()) return;
@@ -355,6 +356,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         int size = title.length() == 1 ? 21 : 15;
         Button key = ui.button(title, color, size, click);
         if (color == PAPER) key.setElevation(ui.dp(1));
+        if (color != INK) key.setBackground(ui.ripple(color, 10, 1, BORDER));
         line.addView(key, ui.cell(weight, keyHeight()));
         return key;
     }

@@ -19,8 +19,10 @@ final class Ui {
     static final int GOLD = 0xfff4d89c;
     static final int MUTED = 0xff796861;
     static final int LINE = 0xffeee4dc;
-    static final int BORDER = 0xff85746e;
+    static final int BORDER = 0xffd9ccc4;
     static final int GOLD_BORDER = 0xff8c5e14;
+    static final int RIPPLE_DARK = 0x33392d30;
+    static final int RIPPLE_LIGHT = 0x40fffdfa;
     final Context context;
 
     Ui(Context context) { this.context = context; }
@@ -74,12 +76,12 @@ final class Ui {
     }
 
     RippleDrawable ripple(int color, int radius) {
-        boolean bordered = color == PAPER || color == ROSE || color == GOLD;
-        return ripple(color, radius, bordered ? 1 : 0, bordered ? BORDER : 0);
+        return ripple(color, radius, 0, 0);
     }
 
     RippleDrawable ripple(int color, int radius, int strokeDp, int strokeColor) {
-        return new RippleDrawable(ColorStateList.valueOf(0x99392d30),
+        int tint = color == INK ? RIPPLE_LIGHT : RIPPLE_DARK;
+        return new RippleDrawable(ColorStateList.valueOf(tint),
                 surface(color, radius, strokeDp, strokeColor), surface(INK, radius));
     }
 
