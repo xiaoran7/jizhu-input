@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase } from '../src/db.js';
+import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from '../src/db.js';
 
 function createTestDatabase() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-input-'));
@@ -219,4 +219,152 @@ test('Osmat overview exposes time-bounded aggregates and model metadata', () => 
   } finally {
     closeDatabase(database);
   }
+});
+
+test('openDatabase creates composite indexes idempotently on new and reopened databases', t => {
+  const { directory, database } = createTestDatabase();
+  const expectedIndexes = [
+    'idx_input_events_type_occurred_id',
+    'idx_voice_events_session_occurred',
+    'idx_voice_sessions_started_at',
+    'idx_training_samples_dataset_sample_at',
+    'idx_training_samples_sample_at'
+  ];
+  const indexNames = db => new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(row => row.name)
+  );
+  try {
+    const initial = indexNames(database);
+    for (const name of expectedIndexes) {
+      assert.ok(initial.has(name), `expected index ${name} on fresh database`);
+    }
+  } finally {
+    closeDatabase(database);
+  }
+
+  const reopened = openDatabase(directory);
+  t.after(() => closeDatabase(reopened));
+  const afterReopen = indexNames(reopened);
+  for (const name of expectedIndexes) {
+    assert.ok(afterReopen.has(name), `expected index ${name} after reopening database`);
+  }
+});
+
+test('Osmat overview reports zero and non-zero training dataset sample counts', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+  createVoiceSession(database, {
+    session_id: 'overview-voice-01',
+    device_id: 'android-01',
+    started_at_ms: baseMs,
+    model_id: 'vosk-model-small-cn',
+    model_version: '0.22'
+  });
+  insertVoiceEvent(database, 'overview-voice-01', {
+    event_id: 'overview-ve-01',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 10_000,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  generateTrainingSamples(database, {
+    dataset_version: 'ds-empty',
+    as_of_ms: baseMs,
+    half_life_days: 45
+  });
+  generateTrainingSamples(database, {
+    dataset_version: 'ds-populated',
+    as_of_ms: baseMs + 20_000,
+    half_life_days: 45
+  });
+
+  const overview = getOsmatOverview(database, {
+    fromMs: baseMs - 1000,
+    toMs: baseMs + 30_000
+  });
+  assert.deepEqual(
+    overview.training_datasets.map(d => ({ dataset_version: d.dataset_version, sample_count: d.sample_count })),
+    [
+      { dataset_version: 'ds-populated', sample_count: 1 },
+      { dataset_version: 'ds-empty', sample_count: 0 }
+    ]
+  );
+});
+
+test('hot read queries use composite indexes without temp B-tree sorts or correlated subqueries', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+
+  function capturePlans(run) {
+    const queries = [];
+    const spy = {
+      prepare(sql) {
+        queries.push(sql);
+        return database.prepare(sql);
+      },
+      exec(sql) {
+        return database.exec(sql);
+      }
+    };
+    run(spy);
+    return queries.map(sql => ({
+      sql,
+      plan: database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
+    }));
+  }
+
+  const selectionPlan = capturePlans(db => selectionSamples(db, { fromMs: 0, toMs: 1_000_000, limit: 50 }))[0].plan.join('\n');
+  assert.match(selectionPlan, /SEARCH input_events USING INDEX idx_input_events_type_occurred_id/);
+  assert.doesNotMatch(selectionPlan, /USE TEMP B-TREE FOR ORDER BY/);
+
+  const inputEventsPlan = capturePlans(db => listInputEvents(db, {
+    fromMs: 0,
+    toMs: 1_000_000,
+    eventType: 'candidate_accepted',
+    limit: 50
+  }))[0].plan.join('\n');
+  assert.match(inputEventsPlan, /SEARCH input_events USING INDEX idx_input_events_type_occurred_id/);
+  assert.doesNotMatch(inputEventsPlan, /USE TEMP B-TREE FOR ORDER BY/);
+
+  const voiceEventsPlan = capturePlans(db => listVoiceEvents(db, 'session-01', {
+    fromMs: 0,
+    toMs: 1_000_000,
+    limit: 50
+  }))[0].plan.join('\n');
+  assert.match(voiceEventsPlan, /SEARCH voice_events USING INDEX idx_voice_events_session_occurred/);
+
+  const filteredSamplesPlan = capturePlans(db => listTrainingSamples(db, {
+    datasetVersion: 'v1',
+    limit: 50
+  }))[0].plan.join('\n');
+  assert.match(filteredSamplesPlan, /SEARCH s USING INDEX idx_training_samples_dataset_sample_at/);
+  assert.doesNotMatch(filteredSamplesPlan, /USE TEMP B-TREE FOR ORDER BY/);
+
+  const unfilteredSamplesPlan = capturePlans(db => listTrainingSamples(db, { limit: 50 }))[0].plan.join('\n');
+  assert.match(unfilteredSamplesPlan, /SCAN s USING INDEX idx_training_samples_sample_at/);
+  assert.doesNotMatch(unfilteredSamplesPlan, /USE TEMP B-TREE FOR ORDER BY/);
+
+  const generatePlans = capturePlans(db => generateTrainingSamples(db, {
+    dataset_version: 'plan-check-v1',
+    as_of_ms: 1_000_000,
+    half_life_days: 45
+  }));
+  const legacyCheckPlan = generatePlans
+    .find(entry => entry.sql.includes('SELECT 1 FROM training_samples WHERE dataset_version = ? LIMIT 1'))
+    .plan.join('\n');
+  assert.match(legacyCheckPlan, /SEARCH training_samples USING COVERING INDEX idx_training_samples_dataset_sample_at/);
+
+  const overviewPlans = capturePlans(db => getOsmatOverview(db, { fromMs: 0, toMs: 1_000_000 }));
+  const voiceModelsPlan = overviewPlans
+    .find(entry => entry.sql.includes('FROM voice_sessions'))
+    .plan.join('\n');
+  assert.match(voiceModelsPlan, /SEARCH voice_sessions USING INDEX idx_voice_sessions_started_at/);
+
+  const trainingDatasetsPlan = overviewPlans
+    .find(entry => entry.sql.includes('FROM training_datasets'))
+    .plan.join('\n');
+  assert.doesNotMatch(trainingDatasetsPlan, /CORRELATED SCALAR SUBQUERY/);
+  assert.match(trainingDatasetsPlan, /USING COVERING INDEX idx_training_samples_dataset_sample_at/);
+  assert.match(trainingDatasetsPlan, /LEFT-JOIN/);
 });
