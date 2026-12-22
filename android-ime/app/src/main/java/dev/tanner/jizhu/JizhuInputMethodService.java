@@ -1,18 +1,22 @@
 package dev.tanner.jizhu;
 
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -43,7 +47,10 @@ public final class JizhuInputMethodService extends InputMethodService {
     private final SelectionTracker selection = new SelectionTracker();
     private boolean latin;
     private boolean afterDigit;
+    private LinearLayout preeditBar;
+    private HorizontalScrollView preeditScroll;
     private TextView preedit;
+    private TextView preeditHint;
     private Rime.State state = Rime.IDLE;
     private String engineVersion;
     private boolean loading = true;
@@ -56,8 +63,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     private boolean chineseSymbols;
     private boolean shift;
     private boolean locked;
-    private float spaceOrigin;
-    private boolean sliding;
+    private final ImeLayout.SpacebarGesture spacebar = new ImeLayout.SpacebarGesture();
+    private final Runnable scrollPreedit = this::scrollPreeditToCaret;
+    private int touchSlop;
     private String pending = "";
     private String pendingInput = "";
     private Dictation recording;
@@ -69,6 +77,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public void onCreate() {
         super.onCreate();
         ui = new Ui(this);
+        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         Rime.prepare(getApplicationContext(), version -> {
             if (destroyed) return;
             engineVersion = version;
@@ -183,20 +192,41 @@ public final class JizhuInputMethodService extends InputMethodService {
         draft.setBackground(ui.surface(PAPER, 10));
         draft.setVisibility(View.GONE);
         root.addView(draft, -1, -2);
+        boolean landscape = isLandscape();
         toolbar = ui.row();
         toolbar.setPadding(ui.dp(8), 0, ui.dp(4), 0);
-        root.addView(toolbar, -1, ui.dp(64));
+        root.addView(toolbar, -1, ui.dp(ImeLayout.toolbarHeightDp(landscape)));
+        preeditBar = ui.row();
+        preeditBar.setPadding(ui.dp(10), 0, ui.dp(10), 0);
+        preeditScroll = new HorizontalScrollView(this);
+        preeditScroll.setHorizontalScrollBarEnabled(false);
+        preeditScroll.setFillViewport(true);
         preedit = ui.label("", 14);
         preedit.setTextColor(MUTED);
         preedit.setSingleLine();
-        preedit.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        preedit.setEllipsize(android.text.TextUtils.TruncateAt.START);
-        root.addView(preedit, -1, ui.dp(22));
+        preeditScroll.addView(preedit, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        View.OnLayoutChangeListener relayout = (v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol)) scrollPreeditToCaret();
+        };
+        preedit.addOnLayoutChangeListener(relayout);
+        preeditScroll.addOnLayoutChangeListener(relayout);
+        preeditBar.addView(preeditScroll, new LinearLayout.LayoutParams(0, -1, 1));
+        preeditHint = ui.label("", 12);
+        preeditHint.setTextColor(MUTED);
+        preeditHint.setSingleLine();
+        preeditHint.setEllipsize(TextUtils.TruncateAt.END);
+        preeditHint.setMaxWidth(ui.dp(150));
+        preeditHint.setPadding(ui.dp(8), 0, 0, 0);
+        preeditHint.setVisibility(View.GONE);
+        preeditBar.addView(preeditHint, -2, -1);
+        root.addView(preeditBar, -1, ui.dp(ImeLayout.preeditBarHeightDp(landscape)));
         candidateBar = ui.row();
         strip = new HorizontalScrollView(this);
         strip.setHorizontalScrollBarEnabled(false);
         candidates = ui.row();
-        strip.addView(candidates);
+        strip.addView(candidates, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
         candidateBar.addView(strip, new LinearLayout.LayoutParams(0, -1, 1));
         previous = ui.button("‹", 0, 24, v -> step(Rime.PREVIOUS, -1));
         next = ui.button("›", 0, 24, v -> step(Rime.NEXT, -1));
@@ -205,9 +235,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         next.setContentDescription("下一页");
         cancel.setContentDescription("取消组词");
         for (Button button : new Button[]{previous, next, cancel}) {
-            candidateBar.addView(button, ui.dp(38), -1);
+            candidateBar.addView(button, ui.dp(ImeLayout.CANDIDATE_ACTION_WIDTH_DP), -1);
         }
-        root.addView(candidateBar, -1, ui.dp(42));
+        root.addView(candidateBar, -1, ui.dp(ImeLayout.candidateBarHeightDp(landscape)));
         keys = ui.column();
         root.addView(keys);
         buildKeys();
@@ -322,30 +352,33 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (engineVersion == null || !state.active() || !pending.isEmpty()) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            spaceOrigin = event.getX();
-            sliding = false;
+            spacebar.onDown(event.getX());
             key.setPressed(true);
         } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
-            int distance = ui.dp(14);
-            int delta = (int) ((event.getX() - spaceOrigin) / distance);
-            if (delta != 0) {
-                sliding = true;
-                spaceOrigin += delta * distance;
-                for (int i = 0; i < Math.abs(delta); i++) {
-                    state = Rime.step(delta < 0 ? Rime.LEFT : Rime.RIGHT, -1);
+            var update = spacebar.onMoveOrUp(event.getX(), event.getY(), key.getHeight(),
+                    touchSlop, ui.dp(14), action == MotionEvent.ACTION_UP);
+            if (update.steps() != 0) {
+                int direction = update.steps() < 0 ? Rime.LEFT : Rime.RIGHT;
+                for (int i = 0; i < Math.abs(update.steps()); i++) {
+                    state = Rime.step(direction, -1);
                 }
                 refresh();
             }
-            if (action == MotionEvent.ACTION_UP && !sliding && event.getY() >= 0 && event.getY() < key.getHeight()) {
-                key.performClick();
-            }
+            if (update.click()) key.performClick();
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            spacebar.onCancel();
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) key.setPressed(false);
         return true;
     }
 
+    private boolean isLandscape() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
     private int keyHeight() {
-        return getResources().getConfiguration().orientation == 2 ? 34 : 48;
+        Configuration config = getResources().getConfiguration();
+        return ImeLayout.keyHeightDp(config.orientation == Configuration.ORIENTATION_LANDSCAPE, config.screenHeightDp);
     }
 
     private Button add(LinearLayout line, String title, float weight, int color, View.OnClickListener click) {
@@ -588,9 +621,46 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void choice(String text, int color, View.OnClickListener action) {
         Button button = ui.button(text, color, 18, action);
         button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
-        var params = ui.cell(0, 36);
-        params.width = LinearLayout.LayoutParams.WRAP_CONTENT;
+        var params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(ImeLayout.candidateBarHeightDp(isLandscape())));
+        params.setMargins(ui.dp(2), 0, ui.dp(2), 0);
         candidates.addView(button, params);
+    }
+
+    private void setPreeditText(String text, String hint) {
+        preedit.setText(text);
+        if (hint == null || hint.isEmpty()) {
+            preeditHint.setText("");
+            preeditHint.setVisibility(View.GONE);
+        } else {
+            preeditHint.setText(hint);
+            preeditHint.setVisibility(View.VISIBLE);
+        }
+        preeditScroll.removeCallbacks(scrollPreedit);
+        preeditScroll.post(scrollPreedit);
+    }
+
+    private void scrollPreeditToCaret() {
+        if (preedit == null || preeditScroll == null) return;
+        int viewport = preeditScroll.getWidth();
+        int content = preedit.getWidth();
+        if (viewport <= 0 || content <= viewport) {
+            preeditScroll.scrollTo(0, 0);
+            return;
+        }
+        CharSequence raw = preedit.getText();
+        String text = raw == null ? "" : raw.toString();
+        int caretIndex = text.indexOf('│');
+        int offset = caretIndex >= 0 ? caretIndex : text.length();
+        float caretX;
+        var layout = preedit.getLayout();
+        if (layout != null && offset <= layout.getText().length()) {
+            caretX = layout.getPrimaryHorizontal(offset) + preedit.getPaddingLeft();
+        } else {
+            caretX = preedit.getPaint().measureText(text, 0, Math.min(offset, text.length())) + preedit.getPaddingLeft();
+        }
+        int target = ImeLayout.caretScrollX(preeditScroll.getScrollX(), viewport, content, caretX, ui.dp(24));
+        preeditScroll.scrollTo(target, 0);
     }
 
     private void refresh() {
@@ -599,7 +669,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         strip.scrollTo(0, 0);
         boolean idle = recording == null && pending.isEmpty() && !state.active() && transcript == null;
         toolbar.setVisibility(idle ? View.VISIBLE : View.GONE);
-        preedit.setVisibility(idle ? View.GONE : View.VISIBLE);
+        preeditBar.setVisibility(idle ? View.GONE : View.VISIBLE);
         candidateBar.setVisibility(idle ? View.GONE : View.VISIBLE);
         cancel.setVisibility(state.active() || !pending.isEmpty() ? View.VISIBLE : View.GONE);
         previous.setVisibility(pending.isEmpty() && (state.previous() || state.next()) ? View.VISIBLE : View.GONE);
@@ -611,18 +681,18 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (symbols && chineseSymbols != chineseMarks()) buildKeys();
         else updateControls();
         if (recording != null) {
-            preedit.setText("离线听写");
+            setPreeditText("离线听写", "");
             if (listening) choice("说完了", GOLD, v -> {
                 v.setEnabled(false);
                 recording.finish();
             });
             choice("取消", ROSE, v -> cancelVoice());
         } else if (!pending.isEmpty()) {
-            preedit.setText("写入失败，点文字重试");
+            setPreeditText("写入失败，点文字重试", "");
             choice(pending, GOLD, v -> flushRaw());
         } else if (state.active()) {
             String hint = engineVersion != null ? state.hint() : loading ? "加载中，空格直输" : "词库加载失败，原文直输";
-            preedit.setText(state.preedit() + "  " + hint);
+            setPreeditText(state.preedit(), hint);
             for (int i = 0; i < state.words().length; ++i) {
                 final int index = i;
                 choice(state.words()[i], i == 0 ? GOLD : 0, v -> step(0, index));
@@ -631,7 +701,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 choice(state.input(), ROSE, v -> flushRaw());
             }
         } else if (transcript != null) {
-            preedit.setText("点文字可修改");
+            setPreeditText("点文字可修改", "");
             choice("确认上屏", GOLD, v -> confirmVoice());
             if (suggestion != null) {
                 boolean original = draft.getText().toString().equals(transcript.text());
@@ -662,15 +732,16 @@ public final class JizhuInputMethodService extends InputMethodService {
         label.setPadding(ui.dp(5), 0, 0, 0);
         toolbar.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
         toolbar.addView(ui.iconButton(R.drawable.ic_keyboard, "切换键盘", 0,
-                v -> getSystemService(InputMethodManager.class).showInputMethodPicker()), ui.dp(46), ui.dp(46));
+                v -> getSystemService(InputMethodManager.class).showInputMethodPicker()),
+                ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         toolbar.addView(ui.iconButton(R.drawable.ic_settings, "设置", 0, v ->
                 startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))),
-                ui.dp(46), ui.dp(46));
+                ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         if (!direct) {
             var voice = ui.button("听写", GOLD, 15, v -> startVoice());
             ui.icon(voice, R.drawable.ic_mic);
             voice.setPadding(ui.dp(15), 0, ui.dp(15), 0);
-            toolbar.addView(voice, -2, ui.dp(42));
+            toolbar.addView(voice, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         }
     }
 

@@ -92,7 +92,7 @@ public final class MainActivity extends Activity {
         intro.addView(status);
         keyboard = ui.button("", INK, 15, null);
         keyboard.setPadding(ui.dp(20), 0, ui.dp(20), 0);
-        intro.addView(keyboard, -2, ui.dp(46));
+        intro.addView(keyboard, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         header.addView(intro, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL));
         return header;
     }
@@ -112,7 +112,7 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1));
         ui.icon(microphone, R.drawable.ic_mic);
         microphone.setPadding(ui.dp(12), 0, ui.dp(12), 0);
-        line.addView(microphone, -2, ui.dp(42));
+        line.addView(microphone, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         panel.addView(line);
         EditText trial = field("试试输入 nihaoshijie", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         trial.setMinLines(2);
@@ -174,7 +174,7 @@ public final class MainActivity extends Activity {
         line.addView(label);
         var help = ui.iconButton(R.drawable.ic_help, "查看" + title + "内容", 0, v ->
                 new AlertDialog.Builder(this).setTitle(title).setMessage(detail).setPositiveButton("知道了", null).show());
-        line.addView(help, ui.dp(40), ui.dp(44));
+        line.addView(help, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         var option = new Switch(this);
         option.setContentDescription(title);
         option.setChecked(enabled);
