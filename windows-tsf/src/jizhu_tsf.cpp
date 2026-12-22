@@ -30,7 +30,8 @@ struct Selection {
     bool operator==(const Selection&) const = default;
 };
 
-bool input_allowed(ITfContext* context, TfEditCookie cookie, RECT* caret, Selection* position = nullptr) {
+bool input_allowed(ITfContext* context, TfEditCookie cookie, RECT* caret, Selection* position = nullptr,
+                   RECT* screen = nullptr, bool* caret_clipped = nullptr) {
     ITfReadOnlyProperty* property = nullptr;
     HRESULT hr = context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property);
     if (hr != S_OK || !property) {
@@ -65,14 +66,27 @@ bool input_allowed(ITfContext* context, TfEditCookie cookie, RECT* caret, Select
             range->Release();
         }
     }
-    if (allowed && caret) {
-        *caret = {};
+    if (allowed && (caret || screen)) {
+        if (caret) *caret = {};
+        if (caret_clipped) *caret_clipped = false;
+        if (screen) *screen = {};
         ITfContextView* view = nullptr;
         if (context->GetActiveView(&view) == S_OK && view) {
-            RECT bounds{};
-            BOOL clipped = FALSE;
-            if (view->GetTextExt(cookie, selection.range, &bounds, &clipped) == S_OK &&
-                !clipped && bounds.bottom > bounds.top) *caret = bounds;
+            if (caret) {
+                RECT bounds{};
+                BOOL clipped = FALSE;
+                if (view->GetTextExt(cookie, selection.range, &bounds, &clipped) == S_OK &&
+                    bounds.right >= bounds.left && bounds.bottom > bounds.top) {
+                    *caret = bounds;
+                    if (caret_clipped) *caret_clipped = clipped != FALSE;
+                }
+            }
+            if (screen) {
+                RECT ext{};
+                if (view->GetScreenExt(&ext) == S_OK && ext.right > ext.left && ext.bottom > ext.top) {
+                    *screen = ext;
+                }
+            }
             view->Release();
         }
     }
@@ -174,7 +188,7 @@ public:
             if (!context_ || GetFocus() != field_ || !jizhu::focusedContext(thread_manager, context_)) return false;
             if (dictation_ && dictation_->active()) return true;
             HRESULT result = edit(context_, TF_ES_READ, [this](TfEditCookie cookie) {
-                return check_selection(cookie, &editor_->caret) ? S_OK : S_FALSE;
+                return check_selection(cookie, &editor_->caret, &editor_->screen, &editor_->caret_clipped) ? S_OK : S_FALSE;
             });
             // The host may already hold a lock during a layout notification.
             return result == S_OK || result == TF_E_SYNCHRONOUS;
@@ -235,7 +249,7 @@ public:
         if (!context || id != GUID_JIZHU_DICTATION || !dictation_) return S_OK;
         change_context(context);
         const HRESULT allowed = edit(context, TF_ES_READ, [this, context](TfEditCookie cookie) {
-            return input_allowed(context, cookie, &editor_->caret) ? S_OK : S_FALSE;
+            return input_allowed(context, cookie, &editor_->caret, nullptr, &editor_->screen, &editor_->caret_clipped) ? S_OK : S_FALSE;
         });
         if (allowed != S_OK) {
             dictation_->cancel();
@@ -282,7 +296,7 @@ private:
         }
         bool commit = dictation_->confirming(key);
         HRESULT result = edit(context, commit && !test ? TF_ES_READWRITE : TF_ES_READ, [&](TfEditCookie cookie) -> HRESULT {
-            if (!input_allowed(context, cookie, &editor_->caret) || !dictation_->focused()) {
+            if (!input_allowed(context, cookie, &editor_->caret, nullptr, &editor_->screen, &editor_->caret_clipped) || !dictation_->focused()) {
                 dictation_->cancel();
                 *eaten = FALSE;
                 return S_FALSE;
@@ -300,9 +314,9 @@ private:
     }
 
     // A layout change only moves the popup. A different selection cancels the old composition.
-    bool check_selection(TfEditCookie cookie, RECT* caret) {
+    bool check_selection(TfEditCookie cookie, RECT* caret, RECT* screen = nullptr, bool* caret_clipped = nullptr) {
         Selection position;
-        if (!input_allowed(context_, cookie, caret, &position)) return false;
+        if (!input_allowed(context_, cookie, caret, &position, screen, caret_clipped)) return false;
         if (editor_->composing() && position != selection_) return false;
         selection_ = position;
         return true;
@@ -358,7 +372,8 @@ private:
         }
         bool handled = false;
         HRESULT result = edit(context, test ? TF_ES_READ : TF_ES_READWRITE, [&](TfEditCookie cookie) -> HRESULT {
-            if (!check_selection(cookie, test ? nullptr : &editor_->caret)) {
+            if (!check_selection(cookie, test ? nullptr : &editor_->caret, test ? nullptr : &editor_->screen,
+                                 test ? nullptr : &editor_->caret_clipped)) {
                 editor_->reset();
                 return S_FALSE;
             }
@@ -369,7 +384,7 @@ private:
                 HRESULT retry = insert_text(context, cookie, jizhu::wide(editor_->commit()));
                 if (retry != S_OK) return retry;
                 editor_->inserted();
-                if (!check_selection(cookie, &editor_->caret)) return S_FALSE;
+                if (!check_selection(cookie, &editor_->caret, &editor_->screen, &editor_->caret_clipped)) return S_FALSE;
             }
             handled = editor_->press(key);
             if (!handled || editor_->commit().empty()) return handled ? S_OK : S_FALSE;

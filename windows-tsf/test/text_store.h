@@ -19,6 +19,8 @@ struct EditorContext final : ITextStoreACP, ITfInputScope {
     InputScope scope = IS_DEFAULT;
     bool scope_requested = false;
     RECT caret{};
+    RECT screen{};
+    bool clipped = false;
     bool reject = false;
     bool deny_lock = false;
     ULONG references = 1;
@@ -155,11 +157,15 @@ struct EditorContext final : ITextStoreACP, ITfInputScope {
     HRESULT GetActiveView(TsViewCookie* view) override { *view = 1; return S_OK; }
     HRESULT GetACPFromPoint(TsViewCookie, const POINT*, DWORD, LONG*) override { return E_NOTIMPL; }
     HRESULT GetTextExt(TsViewCookie, LONG, LONG, RECT* bounds, BOOL* clipped) override {
-        if (!caret.bottom) return E_NOTIMPL;
+        if (caret.right < caret.left || caret.bottom <= caret.top) return E_NOTIMPL;
         *bounds = caret;
-        *clipped = FALSE;
+        *clipped = this->clipped ? TRUE : FALSE;
         return S_OK;
     }
-    HRESULT GetScreenExt(TsViewCookie, RECT*) override { return E_NOTIMPL; }
+    HRESULT GetScreenExt(TsViewCookie, RECT* bounds) override {
+        if (screen.right <= screen.left || screen.bottom <= screen.top) return E_NOTIMPL;
+        *bounds = screen;
+        return S_OK;
+    }
     HRESULT GetWnd(TsViewCookie, HWND* out) override { *out = field; return S_OK; }
 };
