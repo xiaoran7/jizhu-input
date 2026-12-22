@@ -28,7 +28,7 @@ class Editor {
 public:
     ~Editor();
     bool start();
-    void reset(WPARAM passthrough = 0);
+    void reset(WPARAM passthrough = 0, bool keep_quotes = false);
     bool accepts(WPARAM key) const;
     bool press(WPARAM key);
     std::function<void(WPARAM)> click;

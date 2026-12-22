@@ -341,11 +341,13 @@ private:
             dictation_->cancel();
         }
         if (key >= VK_F1 && key <= VK_F24) return S_OK;
-        for (int modifier : {VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN}) {
-            if (GetKeyState(modifier) & 0x8000) {
-                editor_->reset();
-                return S_OK;
-            }
+        const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
+        const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
+        if (ctrl || other_modifier) {
+            const bool ctrl_key = key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL;
+            const bool keep_quotes = ctrl && !other_modifier && (ctrl_key || key == 'V');
+            editor_->reset(0, keep_quotes);
+            return S_OK;
         }
         if ((GetKeyState(VK_CAPITAL) & 1) || !editor_->accepts(key)) {
             editor_->reset(key);
