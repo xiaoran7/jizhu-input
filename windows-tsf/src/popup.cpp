@@ -188,10 +188,12 @@ HBITMAP render(const std::wstring& title, const std::wstring& hint, const View& 
         const auto& [word, box] = choices[i];
         target(box, VK_NUMPAD1 + i);
         bool selected = i == view.highlighted;
+        bool hovered = hover == VK_NUMPAD1 + i;
         if (selected) rounded(graphics, box, 8, Color(255, 228, 167));
-        else if (hover == VK_NUMPAD1 + i) rounded(graphics, box, 8, Color(251, 238, 214));
+        else if (hovered) rounded(graphics, box, 8, Color(251, 238, 214));
         RectF digit(box.X + inset, box.Y, digitWidth, rowHeight);
-        graphics.DrawString(std::to_wstring(i + 1).c_str(), -1, &number, digit, &format, selected ? &accent : &muted);
+        graphics.DrawString(std::to_wstring(i + 1).c_str(), -1, &number, digit, &format,
+                            selected || hovered ? &accent : &muted);
         RectF text(digit.GetRight(), box.Y, box.Width - 2 * inset - digitWidth, rowHeight);
         graphics.DrawString(word.c_str(), -1, &body, text, &format, &ink);
     }

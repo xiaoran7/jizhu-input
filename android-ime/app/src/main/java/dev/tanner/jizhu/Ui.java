@@ -19,6 +19,8 @@ final class Ui {
     static final int GOLD = 0xfff4d89c;
     static final int MUTED = 0xff796861;
     static final int LINE = 0xffeee4dc;
+    static final int BORDER = 0xff85746e;
+    static final int GOLD_BORDER = 0xff8c5e14;
     final Context context;
 
     Ui(Context context) { this.context = context; }
@@ -40,9 +42,14 @@ final class Ui {
     }
 
     GradientDrawable surface(int color, int radius) {
+        return surface(color, radius, 0, 0);
+    }
+
+    GradientDrawable surface(int color, int radius, int strokeDp, int strokeColor) {
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(radius));
         shape.setColor(color);
+        if (strokeDp > 0 && strokeColor != 0) shape.setStroke(dp(strokeDp), strokeColor);
         return shape;
     }
 
@@ -66,9 +73,14 @@ final class Ui {
         label.setCompoundDrawablePadding(dp(6));
     }
 
-    private RippleDrawable ripple(int color, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(0x307b5454),
-                surface(color, radius), surface(INK, radius));
+    RippleDrawable ripple(int color, int radius) {
+        boolean bordered = color == PAPER || color == ROSE || color == GOLD;
+        return ripple(color, radius, bordered ? 1 : 0, bordered ? BORDER : 0);
+    }
+
+    RippleDrawable ripple(int color, int radius, int strokeDp, int strokeColor) {
+        return new RippleDrawable(ColorStateList.valueOf(0x99392d30),
+                surface(color, radius, strokeDp, strokeColor), surface(INK, radius));
     }
 
     ImageButton iconButton(int resource, String description, int color, View.OnClickListener action) {

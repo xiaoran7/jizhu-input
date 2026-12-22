@@ -180,7 +180,7 @@ public final class MainActivity extends Activity {
         option.setChecked(enabled);
         int[][] states = {{android.R.attr.state_checked}, {}};
         option.setThumbTintList(new ColorStateList(states, new int[]{INK, PAPER}));
-        option.setTrackTintList(new ColorStateList(states, new int[]{0xffc38b28, 0xff8a7973}));
+        option.setTrackTintList(new ColorStateList(states, new int[]{0xffa66e14, 0xff8a7973}));
         line.addView(option, new LinearLayout.LayoutParams(0, ui.dp(52), 1));
         label.setOnClickListener(v -> option.toggle());
         panel.addView(line);
