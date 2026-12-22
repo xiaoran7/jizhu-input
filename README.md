@@ -84,6 +84,8 @@ npm start
 
 ## API
 
+所有 `POST` 接口均要求请求头包含 `Content-Type: application/json`（可带 `charset=utf-8` 等参数），否则返回 `415`。
+
 ### 健康检查
 
 ```http

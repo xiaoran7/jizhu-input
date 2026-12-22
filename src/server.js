@@ -42,15 +42,14 @@ async function readJson(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-function isLoopbackHostHeader(hostHeader, localPort) {
+function isLoopbackHostHeader(hostHeader) {
   if (typeof hostHeader !== 'string') return false;
   const match = hostHeader.trim().match(/^(\[::1\]|127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/i);
   if (!match) return false;
   if (match[2] === undefined) return true;
   if (match[2].startsWith('0')) return false;
   const parsedPort = Number(match[2]);
-  if (parsedPort < 1 || parsedPort > 65535) return false;
-  return !Number.isInteger(localPort) || parsedPort === localPort;
+  return parsedPort >= 1 && parsedPort <= 65535;
 }
 
 function validateLoopbackRequest(request) {
@@ -64,7 +63,7 @@ function validateLoopbackRequest(request) {
   ) {
     return 'forwarded_not_allowed';
   }
-  if (!isLoopbackHostHeader(request.headers.host, request.socket.localPort)) {
+  if (!isLoopbackHostHeader(request.headers.host)) {
     return 'invalid_host';
   }
   if (request.headers.origin !== undefined) {
@@ -74,7 +73,7 @@ function validateLoopbackRequest(request) {
     const fetchSite = typeof request.headers['sec-fetch-site'] === 'string'
       ? request.headers['sec-fetch-site'].trim().toLowerCase()
       : '';
-    if (fetchSite !== 'none') {
+    if (fetchSite !== 'none' && fetchSite !== 'same-origin') {
       return 'cross_site_not_allowed';
     }
   }

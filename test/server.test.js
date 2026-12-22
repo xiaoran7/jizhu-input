@@ -252,14 +252,15 @@ test('loopback server rejects non-loopback Host, Origin, Sec-Fetch-Site, and pro
   assert.equal(badHostGet.status, 403);
   assert.equal(badHostGet.body.error, 'invalid_host');
 
-  // Mismatched port on loopback Host
-  const otherPort = server.port === 65535 ? 65534 : server.port + 1;
-  const wrongPortGet = await rawRequest(server.port, {
-    pathname: '/v1/input/events',
-    headers: { host: `127.0.0.1:${otherPort}` }
-  });
-  assert.equal(wrongPortGet.status, 403);
-  assert.equal(wrongPortGet.body.error, 'invalid_host');
+  // Invalid port on loopback Host rejected
+  for (const invalidHost of ['127.0.0.1:0', '127.0.0.1:04393', '127.0.0.1:65536', '127.0.0.1:abc']) {
+    const badPortGet = await rawRequest(server.port, {
+      pathname: '/v1/input/events',
+      headers: { host: invalidHost }
+    });
+    assert.equal(badPortGet.status, 403);
+    assert.equal(badPortGet.body.error, 'invalid_host');
+  }
 
   // Origin header rejected on both GET and POST
   for (const method of ['GET', 'POST']) {
@@ -277,8 +278,8 @@ test('loopback server rejects non-loopback Host, Origin, Sec-Fetch-Site, and pro
     assert.equal(res.body.error, 'origin_not_allowed');
   }
 
-  // Sec-Fetch-Site other than none rejected on GET and POST
-  for (const fetchSite of ['cross-site', 'same-site', 'same-origin']) {
+  // Sec-Fetch-Site cross-site and same-site rejected on GET and POST
+  for (const fetchSite of ['cross-site', 'same-site']) {
     const getRes = await rawRequest(server.port, {
       pathname: '/v1/input/events',
       headers: { host: `127.0.0.1:${server.port}`, 'sec-fetch-site': fetchSite }
@@ -335,14 +336,17 @@ test('loopback server rejects non-loopback Host, Origin, Sec-Fetch-Site, and pro
   assert.equal(health.status, 200);
   assert.equal(health.body.ok, true);
 
-  // Valid loopback Host variants and Sec-Fetch-Site: none are accepted; no canary rows were inserted
-  for (const host of [`127.0.0.1:${server.port}`, `localhost:${server.port}`, `[::1]:${server.port}`, '127.0.0.1']) {
-    const ok = await rawRequest(server.port, {
-      pathname: '/v1/input/events',
-      headers: { host, 'sec-fetch-site': 'none' }
-    });
-    assert.equal(ok.status, 200);
-    assert.deepEqual(ok.body.events, []);
+  // Valid loopback Host variants (including forwarded loopback ports) and Sec-Fetch-Site none/same-origin are accepted; no canary rows were inserted
+  const forwardedPort = server.port === 65535 ? 65534 : server.port + 1;
+  for (const host of [`127.0.0.1:${server.port}`, `127.0.0.1:${forwardedPort}`, `localhost:${server.port}`, `[::1]:${server.port}`, '127.0.0.1']) {
+    for (const fetchSite of ['none', 'same-origin']) {
+      const ok = await rawRequest(server.port, {
+        pathname: '/v1/input/events',
+        headers: { host, 'sec-fetch-site': fetchSite }
+      });
+      assert.equal(ok.status, 200);
+      assert.deepEqual(ok.body.events, []);
+    }
   }
 });
 
