@@ -1,0 +1,181 @@
+package dev.tanner.jizhu;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.LongSupplier;
+
+/** Tracks editor selection across self-initiated commits, enters, and backspaces. */
+final class SelectionTracker {
+    static final int MAX_PENDING = 16;
+    static final long PENDING_TTL_MS = 1500L;
+    private static final int CODE_POINT_BACKSPACE_MAX = 2;
+    private static final int KEY_BACKSPACE_MAX = 16;
+
+    private record Op(int minDelta, int maxDelta, long timeMs) {}
+
+    private final LongSupplier clockMs;
+    private int cursor = -1;
+    private boolean hasSelection;
+    private final List<Op> pending = new ArrayList<>();
+    private final List<Integer> heads = new ArrayList<>();
+
+    SelectionTracker() {
+        this(() -> System.nanoTime() / 1_000_000L);
+    }
+
+    SelectionTracker(LongSupplier clockMs) {
+        this.clockMs = clockMs;
+        heads.add(0);
+    }
+
+    void reset(int initialSelStart, int initialSelEnd) {
+        if (initialSelStart < 0 || initialSelEnd < 0) {
+            cursor = -1;
+            hasSelection = false;
+        } else {
+            cursor = Math.min(initialSelStart, initialSelEnd);
+            hasSelection = initialSelStart != initialSelEnd;
+        }
+        clearPending();
+    }
+
+    boolean hasSelection() {
+        return hasSelection;
+    }
+
+    void onCommit(int length) {
+        boolean replacing = hasSelection;
+        hasSelection = false;
+        if (length < 0 || (length == 0 && !replacing)) return;
+        enqueue(length, length);
+    }
+
+    void onEnter() {
+        hasSelection = false;
+        enqueue(0, 1);
+    }
+
+    void onBackspace() {
+        recordBackspace(CODE_POINT_BACKSPACE_MAX);
+    }
+
+    void onKeyBackspace() {
+        recordBackspace(KEY_BACKSPACE_MAX);
+    }
+
+    private void recordBackspace(int maxUnits) {
+        long now = clockMs.getAsLong();
+        prune(now);
+        if (cursor >= 0 && maxPossibleCursor() == 0) return;
+        enqueueAt(-maxUnits, 0, now);
+    }
+
+    boolean onUpdateSelection(int oldStart, int oldEnd, int start, int end) {
+        if (start < 0 || end < 0) {
+            cursor = -1;
+            hasSelection = false;
+            clearPending();
+            return false;
+        }
+        if (start != end) {
+            cursor = Math.min(start, end);
+            hasSelection = true;
+            clearPending();
+            return false;
+        }
+        prune(clockMs.getAsLong());
+        if (!hasSelection && !pending.isEmpty()) {
+            int base = cursor >= 0 ? cursor
+                    : (oldStart >= 0 && oldEnd >= 0 ? Math.min(oldStart, oldEnd) : -1);
+            if (base >= 0) {
+                boolean[] matched = new boolean[pending.size() + 1];
+                int minMatched = -1;
+                for (int head : heads) {
+                    int lo = base;
+                    int hi = base;
+                    for (int i = head; i < pending.size(); i++) {
+                        Op op = pending.get(i);
+                        lo = Math.max(0, lo + op.minDelta);
+                        hi = Math.max(0, hi + op.maxDelta);
+                        if (start >= lo && start <= hi) {
+                            matched[i + 1] = true;
+                            if (minMatched < 0 || i + 1 < minMatched) minMatched = i + 1;
+                        }
+                    }
+                }
+                if (minMatched >= 0) {
+                    pending.subList(0, minMatched).clear();
+                    heads.clear();
+                    for (int i = minMatched; i < matched.length; i++) {
+                        if (matched[i]) heads.add(i - minMatched);
+                    }
+                    cursor = start;
+                    hasSelection = false;
+                    return true;
+                }
+            }
+        }
+        cursor = start;
+        hasSelection = false;
+        clearPending();
+        return false;
+    }
+
+    private void enqueue(int minDelta, int maxDelta) {
+        long now = clockMs.getAsLong();
+        prune(now);
+        enqueueAt(minDelta, maxDelta, now);
+    }
+
+    private void enqueueAt(int minDelta, int maxDelta, long now) {
+        if (pending.size() >= MAX_PENDING) {
+            evict(pending.size() - MAX_PENDING + 1);
+        }
+        pending.add(new Op(minDelta, maxDelta, now));
+    }
+
+    private void prune(long now) {
+        int expired = 0;
+        while (expired < pending.size() && now - pending.get(expired).timeMs > PENDING_TTL_MS) {
+            expired++;
+        }
+        if (expired > 0) evict(expired);
+    }
+
+    private void evict(int count) {
+        pending.subList(0, count).clear();
+        if (pending.isEmpty()) {
+            heads.clear();
+            heads.add(0);
+        } else {
+            List<Integer> nextHeads = new ArrayList<>(heads.size());
+            for (int head : heads) {
+                int shifted = Math.max(0, head - count);
+                if (nextHeads.isEmpty() || nextHeads.get(nextHeads.size() - 1) != shifted) {
+                    nextHeads.add(shifted);
+                }
+            }
+            heads.clear();
+            heads.addAll(nextHeads);
+        }
+        cursor = -1;
+    }
+
+    private int maxPossibleCursor() {
+        int best = 0;
+        for (int head : heads) {
+            int hi = cursor;
+            for (int i = head; i < pending.size(); i++) {
+                hi = Math.max(0, hi + pending.get(i).maxDelta);
+            }
+            if (hi > best) best = hi;
+        }
+        return best;
+    }
+
+    private void clearPending() {
+        pending.clear();
+        heads.clear();
+        heads.add(0);
+    }
+}

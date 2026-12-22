@@ -40,8 +40,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private Button comma;
     private Button period;
     private Button enterKey;
-    private int expectedCursor;
-    private boolean hasSelection;
+    private final SelectionTracker selection = new SelectionTracker();
     private boolean latin;
     private boolean afterDigit;
     private TextView preedit;
@@ -100,8 +99,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
                 || (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
         session = UUID.randomUUID().toString();
-        expectedCursor = Math.min(info.initialSelStart, info.initialSelEnd);
-        hasSelection = info.initialSelStart != info.initialSelEnd;
+        selection.reset(info.initialSelStart, info.initialSelEnd);
         shift = locked = moreSymbols = false;
         symbols = numeric;
         cancelVoice();
@@ -112,10 +110,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                                             int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldStart, oldEnd, start, end, candidatesStart, candidatesEnd);
         if (start == oldStart && end == oldEnd) return;
-        boolean ownCommit = !hasSelection && start == end && start == expectedCursor;
-        hasSelection = start != end;
-        expectedCursor = Math.min(start, end);
-        if (!direct && !ownCommit) cancelVoice();
+        boolean ownEdit = selection.onUpdateSelection(oldStart, oldEnd, start, end);
+        if (!direct && !ownEdit) cancelVoice();
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
@@ -413,8 +409,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         } else {
             var connection = getCurrentInputConnection();
             if (connection == null || !connection.commitText(text, 1)) return false;
-            if (expectedCursor >= 0) expectedCursor += text.length();
-            hasSelection = false;
+            selection.onCommit(text.length());
         }
         boolean digit = chinese() && !text.isEmpty() && Character.isDigit(text.charAt(text.length() - 1));
         if (afterDigit != digit) {
@@ -442,8 +437,12 @@ public final class JizhuInputMethodService extends InputMethodService {
         else {
             var connection = getCurrentInputConnection();
             if (connection == null) return;
-            if (hasSelection) commit("");
-            else if (!connection.deleteSurroundingTextInCodePoints(1, 0)) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+            if (selection.hasSelection()) commit("");
+            else if (connection.deleteSurroundingTextInCodePoints(1, 0)) selection.onBackspace();
+            else {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+                selection.onKeyBackspace();
+            }
         }
     }
 
@@ -466,7 +465,10 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void enter() {
         if (state.active() || !pending.isEmpty()) flushRaw();
         else if (transcript != null) confirmVoice();
-        else if (!sendDefaultEditorAction(true)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+        else if (!sendDefaultEditorAction(true)) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+            selection.onEnter();
+        }
     }
 
     private void replaceDraft(String text) {
@@ -555,6 +557,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             android.widget.Toast.makeText(this, "写入失败，请重试", android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
+        selection.onCommit(edited.length());
         JizhuEventReporter.get(this).dictated(getCurrentInputEditorInfo().packageName, transcript, edited);
         cancelVoice();
     }
