@@ -1,6 +1,6 @@
 {
   "name": "jizhu-input",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "private": true,
   "type": "module",
   "description": "机杼个人输入平台的事件、统计和训练数据核心",

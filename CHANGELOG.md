@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.8.2] - 2026-12-23
 
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。

@@ -39,7 +39,7 @@ android {
         applicationId 'dev.tanner.jizhu'
         minSdk 26
         targetSdk 37
-        versionCode 9
+        versionCode 10
         versionName product.version
         buildConfigField 'String', 'VOICE_MODEL', groovy.json.JsonOutput.toJson(voice.model)
         buildConfigField 'String', 'VOICE_VERSION', groovy.json.JsonOutput.toJson(voice.version)

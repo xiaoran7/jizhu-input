@@ -2,7 +2,7 @@
 
 机杼是面向 Android 和 Windows 的个人输入法。两端共用拼音方案，选词保存在本机。自建服务提供输入记录、统计和训练样本接口，供用户授权的 Osmat 等客户端访问。
 
-## v0.8.1
+## v0.8.2
 
 - [librime](https://github.com/rime/librime) 负责组句、候选分页与本地个人词典。[简体拼音词库](https://github.com/rime/rime-pinyin-simp) 补充机杼、Osmat 等项目词。Android 原生库来自 [fcitx5-android/prebuilt](https://github.com/fcitx5-android/prebuilt)。
 - 依赖在构建时由 Node 24 和 curl 下载并校验 SHA-256，缓存于 `.deps/`。固定版本、模块归属见 [架构](docs/ARCHITECTURE.md) 和 [上游许可](input-core/THIRD_PARTY_NOTICES.txt)。
