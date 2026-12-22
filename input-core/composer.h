@@ -84,7 +84,7 @@ public:
 
     bool key(int code) {
         // At the end Backspace undoes the last selection. Inside a segment it edits a letter.
-        if (code == 0xff08 && segmentStart_ && caret_ > 0 && caret_ < raw_.size()) {
+        if (code == 0xff08 && segmentStart_ && segmentCaret_ > segmentStart_ && caret_ > 0 && caret_ < raw_.size()) {
             --caret_;
             code = 0xffff;
         }

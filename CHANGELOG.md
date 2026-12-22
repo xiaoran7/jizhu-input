@@ -5,6 +5,7 @@
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。
 - 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
+- 修复已确认分段后光标停在未确认前缀开头时按退格误删上一段末尾字母的问题。
 - 两端共用英文词表、依赖下载源和语音模型配置。Android 版本名和 Windows 语音请求的客户端版本从 package.json 读取。
 - Windows 听写按本机用户目录生成随机设备标识。自定义模型支持独立标识和版本，记录中省略模型路径。环境令牌仅发往配对的服务地址。
 - 扩展本地密钥、录音、词典和输入账本的 Git 忽略规则。服务鉴权测试每次生成临时令牌。

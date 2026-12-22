@@ -816,6 +816,14 @@ int wmain(int argc, wchar_t** argv) {
     press('1');
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"“test”hello，"));
+    type("NIHAOSHIJIE");
+    press('2');
+    assert(popup().find(L"1 世界 ") != std::wstring::npos);
+    for (int i = 0; i < 6; ++i) press(VK_LEFT);
+    press(VK_BACK);
+    assert(popup().find(L"1 你好世界 ") != std::wstring::npos);
+    press(VK_RETURN);
+    assert(first.contents().ends_with(L"nihaoshijie"));
     shortcut();
     ime->Deactivate();
     assert(!manager.preserved && popup().empty());
