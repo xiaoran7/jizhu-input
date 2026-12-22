@@ -38,7 +38,6 @@ public final class JizhuInputMethodService extends InputMethodService {
     private LinearLayout candidates;
     private HorizontalScrollView strip;
     private LinearLayout candidateBar;
-    private View cancelDivider;
     private Button previous;
     private Button next;
     private Button cancel;
@@ -66,6 +65,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     private boolean shift;
     private boolean locked;
     private final ImeLayout.SpacebarGesture spacebar = new ImeLayout.SpacebarGesture();
+    private final Runnable scrollPreedit = this::scrollPreeditToCaret;
+    private int touchSlop;
     private String pending = "";
     private String pendingInput = "";
     private Dictation recording;
@@ -77,6 +78,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public void onCreate() {
         super.onCreate();
         ui = new Ui(this);
+        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         Rime.prepare(getApplicationContext(), version -> {
             if (destroyed) return;
             engineVersion = version;
@@ -180,9 +182,10 @@ public final class JizhuInputMethodService extends InputMethodService {
         draft.setBackground(ui.surface(PAPER, 10));
         draft.setVisibility(View.GONE);
         root.addView(draft, -1, -2);
+        boolean landscape = isLandscape();
         toolbar = ui.row();
         toolbar.setPadding(ui.dp(8), 0, ui.dp(4), 0);
-        root.addView(toolbar, -1, ui.dp(ImeLayout.TOOLBAR_HEIGHT_DP));
+        root.addView(toolbar, -1, ui.dp(ImeLayout.toolbarHeightDp(landscape)));
         preeditBar = ui.row();
         preeditBar.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         preeditScroll = new HorizontalScrollView(this);
@@ -193,6 +196,11 @@ public final class JizhuInputMethodService extends InputMethodService {
         preedit.setSingleLine();
         preeditScroll.addView(preedit, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        View.OnLayoutChangeListener relayout = (v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol)) scrollPreeditToCaret();
+        };
+        preedit.addOnLayoutChangeListener(relayout);
+        preeditScroll.addOnLayoutChangeListener(relayout);
         preeditBar.addView(preeditScroll, new LinearLayout.LayoutParams(0, -1, 1));
         preeditHint = ui.label("", 12);
         preeditHint.setTextColor(MUTED);
@@ -202,16 +210,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         preeditHint.setPadding(ui.dp(8), 0, 0, 0);
         preeditHint.setVisibility(View.GONE);
         preeditBar.addView(preeditHint, -2, -1);
-        root.addView(preeditBar, -1, ui.dp(ImeLayout.PREEDIT_BAR_HEIGHT_DP));
+        root.addView(preeditBar, -1, ui.dp(ImeLayout.preeditBarHeightDp(landscape)));
         candidateBar = ui.row();
-        cancel = ui.button("×", 0, 19, v -> reset());
-        cancel.setContentDescription("取消组词");
-        candidateBar.addView(cancel, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), -1);
-        cancelDivider = new View(this);
-        cancelDivider.setBackgroundColor(LINE);
-        var dividerParams = new LinearLayout.LayoutParams(ui.dp(1), ui.dp(24));
-        dividerParams.setMargins(ui.dp(2), 0, ui.dp(4), 0);
-        candidateBar.addView(cancelDivider, dividerParams);
         strip = new HorizontalScrollView(this);
         strip.setHorizontalScrollBarEnabled(false);
         candidates = ui.row();
@@ -220,12 +220,14 @@ public final class JizhuInputMethodService extends InputMethodService {
         candidateBar.addView(strip, new LinearLayout.LayoutParams(0, -1, 1));
         previous = ui.button("‹", 0, 24, v -> step(Rime.PREVIOUS, -1));
         next = ui.button("›", 0, 24, v -> step(Rime.NEXT, -1));
+        cancel = ui.button("×", 0, 19, v -> reset());
         previous.setContentDescription("上一页");
         next.setContentDescription("下一页");
-        for (Button button : new Button[]{previous, next}) {
-            candidateBar.addView(button, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), -1);
+        cancel.setContentDescription("取消组词");
+        for (Button button : new Button[]{previous, next, cancel}) {
+            candidateBar.addView(button, ui.dp(ImeLayout.CANDIDATE_ACTION_WIDTH_DP), -1);
         }
-        root.addView(candidateBar, -1, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        root.addView(candidateBar, -1, ui.dp(ImeLayout.candidateBarHeightDp(landscape)));
         keys = ui.column();
         root.addView(keys);
         buildKeys();
@@ -335,9 +337,8 @@ public final class JizhuInputMethodService extends InputMethodService {
             spacebar.onDown(event.getX());
             key.setPressed(true);
         } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
-            int slop = ViewConfiguration.get(this).getScaledTouchSlop();
             var update = spacebar.onMoveOrUp(event.getX(), event.getY(), key.getHeight(),
-                    slop, ui.dp(14), action == MotionEvent.ACTION_UP);
+                    touchSlop, ui.dp(14), action == MotionEvent.ACTION_UP);
             if (update.steps() != 0) {
                 int direction = update.steps() < 0 ? Rime.LEFT : Rime.RIGHT;
                 for (int i = 0; i < Math.abs(update.steps()); i++) {
@@ -351,6 +352,10 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) key.setPressed(false);
         return true;
+    }
+
+    private boolean isLandscape() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
     }
 
     private int keyHeight() {
@@ -589,12 +594,10 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void choice(String text, int color, View.OnClickListener action) {
         Button button = ui.button(text, color, 18, action);
-        button.setPadding(ui.dp(14), 0, ui.dp(14), 0);
-        button.setMinWidth(ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
-        button.setMinimumWidth(ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
         var params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
-        params.setMargins(ui.dp(3), 0, ui.dp(3), 0);
+                LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(ImeLayout.candidateBarHeightDp(isLandscape())));
+        params.setMargins(ui.dp(2), 0, ui.dp(2), 0);
         candidates.addView(button, params);
     }
 
@@ -607,16 +610,20 @@ public final class JizhuInputMethodService extends InputMethodService {
             preeditHint.setText(hint);
             preeditHint.setVisibility(View.VISIBLE);
         }
-        preeditScroll.post(() -> scrollPreeditToCaret(text));
+        preeditScroll.removeCallbacks(scrollPreedit);
+        preeditScroll.post(scrollPreedit);
     }
 
-    private void scrollPreeditToCaret(String text) {
+    private void scrollPreeditToCaret() {
+        if (preedit == null || preeditScroll == null) return;
         int viewport = preeditScroll.getWidth();
         int content = preedit.getWidth();
         if (viewport <= 0 || content <= viewport) {
             preeditScroll.scrollTo(0, 0);
             return;
         }
+        CharSequence raw = preedit.getText();
+        String text = raw == null ? "" : raw.toString();
         int caretIndex = text.indexOf('│');
         int offset = caretIndex >= 0 ? caretIndex : text.length();
         float caretX;
@@ -638,9 +645,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         toolbar.setVisibility(idle ? View.VISIBLE : View.GONE);
         preeditBar.setVisibility(idle ? View.GONE : View.VISIBLE);
         candidateBar.setVisibility(idle ? View.GONE : View.VISIBLE);
-        int cancelVisibility = state.active() || !pending.isEmpty() ? View.VISIBLE : View.GONE;
-        cancel.setVisibility(cancelVisibility);
-        cancelDivider.setVisibility(cancelVisibility);
+        cancel.setVisibility(state.active() || !pending.isEmpty() ? View.VISIBLE : View.GONE);
         previous.setVisibility(pending.isEmpty() && (state.previous() || state.next()) ? View.VISIBLE : View.GONE);
         next.setVisibility(previous.getVisibility());
         previous.setEnabled(state.previous());

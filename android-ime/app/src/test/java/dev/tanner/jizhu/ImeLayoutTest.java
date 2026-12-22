@@ -5,25 +5,34 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ImeLayoutTest {
-    @Test public void portraitKeyHeightStays48dp() {
+    @Test public void portraitKeyHeightAndTopBarStayStandard() {
         assertEquals(48, ImeLayout.keyHeightDp(false, 800));
         assertEquals(48, ImeLayout.keyHeightDp(false, 360));
+        assertEquals(24, ImeLayout.preeditBarHeightDp(false));
+        assertEquals(48, ImeLayout.candidateBarHeightDp(false));
+        assertEquals(72, ImeLayout.toolbarHeightDp(false));
     }
 
-    @Test public void landscapeKeyHeightAdaptsAbove34dpWithoutCrowding() {
+    @Test public void landscapeHeightRespectsRatioBudgetOn360dpAndScalesUp() {
+        assertEquals(20, ImeLayout.preeditBarHeightDp(true));
+        assertEquals(40, ImeLayout.candidateBarHeightDp(true));
+        assertEquals(60, ImeLayout.toolbarHeightDp(true));
+
         int compact = ImeLayout.keyHeightDp(true, 360);
+        int compactTotal = ImeLayout.totalKeyboardHeightDp(true, 360);
         int standard = ImeLayout.keyHeightDp(true, 412);
         int large = ImeLayout.keyHeightDp(true, 430);
         int tablet = ImeLayout.keyHeightDp(true, 600);
         int fallback = ImeLayout.keyHeightDp(true, 0);
 
-        assertTrue("compact landscape height should exceed 34dp", compact > 34);
-        assertEquals(38, compact);
-        assertTrue("standard phone landscape should be taller than compact", standard >= compact);
-        assertEquals(41, standard);
-        assertEquals(44, large);
+        assertEquals(36, compact);
+        assertTrue("360dp landscape total height must stay within 65% budget",
+                compactTotal <= (int) (360 * ImeLayout.LANDSCAPE_MAX_KEYBOARD_RATIO));
+        assertEquals(233, compactTotal);
+        assertEquals(44, standard);
+        assertEquals(47, large);
         assertEquals(48, tablet);
-        assertEquals(40, fallback);
+        assertEquals(36, fallback);
     }
 
     @Test public void spacebarDoesNotSlideWithinTouchSlop() {
@@ -43,26 +52,45 @@ public class ImeLayoutTest {
         assertTrue(release.click());
     }
 
-    @Test public void spacebarSlidesAfterExceedingTouchSlop() {
+    @Test public void spacebarSlidesImmediatelyOnCrossingTouchSlopWithNoDeadZone() {
         var gesture = new ImeLayout.SpacebarGesture();
         int slop = 24;
         int step = 42;
         gesture.onDown(200f);
 
-        // Just past slop enters sliding without moving until a full step is covered.
+        // Crossing touchSlop immediately produces the first cursor step (no dead zone).
         var enter = gesture.onMoveOrUp(225f, 50f, 120, slop, step, false);
         assertTrue(gesture.isSliding());
-        assertEquals(0, enter.steps());
+        assertEquals(1, enter.steps());
+        assertFalse(enter.click());
 
-        // Advancing a full step past origin + slop emits +1 step.
-        var moveRight = gesture.onMoveOrUp(266f, 50f, 120, slop, step, false);
-        assertEquals(1, moveRight.steps());
+        // Releasing right after crossing slop does not also commit a space tap.
+        var earlyRelease = gesture.onMoveOrUp(225f, 50f, 120, slop, step, true);
+        assertEquals(0, earlyRelease.steps());
+        assertFalse(earlyRelease.click());
+        assertFalse(gesture.isSliding());
 
-        // Releasing after sliding does not commit a tap.
-        var release = gesture.onMoveOrUp(266f, 50f, 120, slop, step, true);
+        // Continuing past a full step after slop emits subsequent steps smoothly.
+        gesture.onDown(200f);
+        assertEquals(1, gesture.onMoveOrUp(225f, 50f, 120, slop, step, false).steps());
+        assertEquals(1, gesture.onMoveOrUp(266f, 50f, 120, slop, step, false).steps());
+        assertEquals(-1, gesture.onMoveOrUp(224f, 50f, 120, slop, step, false).steps());
+        var release = gesture.onMoveOrUp(224f, 50f, 120, slop, step, true);
         assertEquals(0, release.steps());
         assertFalse(release.click());
         assertFalse(gesture.isSliding());
+    }
+
+    @Test public void spacebarLargeSingleDragEmitsInitialAndExtraSteps() {
+        var gesture = new ImeLayout.SpacebarGesture();
+        int slop = 24;
+        int step = 42;
+
+        gesture.onDown(200f);
+        assertEquals(2, gesture.onMoveOrUp(267f, 50f, 120, slop, step, false).steps());
+
+        gesture.onDown(200f);
+        assertEquals(-2, gesture.onMoveOrUp(133f, 50f, 120, slop, step, false).steps());
     }
 
     @Test public void spacebarAllowsVerticalSlopToleranceOnRelease() {
