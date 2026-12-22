@@ -7,6 +7,33 @@ import english from './english.json' with { type: 'json' };
 import project from '../package.json' with { type: 'json' };
 import dependencies from './dependencies.json' with { type: 'json' };
 
+const SORTED_ENGLISH_TABLES = new Set(['englishWords', 'contextWords', 'adaptiveWords']);
+
+export function renderEnglishHeader(data = english) {
+  const lines = ['#pragma once', '#include <string_view>', 'namespace jizhu {'];
+  for (const [name, words] of Object.entries(data)) {
+    const items = SORTED_ENGLISH_TABLES.has(name)
+      ? [...words].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      : words;
+    const entries = items.map(word => JSON.stringify(word)).join(', ');
+    lines.push('inline constexpr std::string_view ' + name + '[] = {' + entries + '};');
+  }
+  const embedded = data.englishWords
+    .filter(word => word.length >= 4)
+    .map(word => JSON.stringify(word))
+    .join(', ');
+  lines.push('inline constexpr std::string_view embeddedEnglishWords[] = {' + embedded + '};');
+  lines.push('}', '');
+  return lines.join('\n');
+}
+
+const isMain = process.argv[1] && (
+  process.platform === 'win32'
+    ? path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()
+    : path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+);
+
+if (isMain) {
 const target = process.argv[2];
 if (!['android', 'windows', 'windows-voice'].includes(target)) throw new Error('Expected android, windows, or windows-voice');
 const core = fileURLToPath(new URL('./', import.meta.url));
@@ -68,13 +95,7 @@ if (target === 'windows') {
 }
 if (target !== 'windows-voice') {
   const include = target === 'android' ? 'android' : 'windows/dist/include';
-  const lines = ['#pragma once', '#include <string_view>', 'namespace jizhu {'];
-  for (const [name, words] of Object.entries(english)) {
-    const entries = words.map(word => JSON.stringify(word)).join(', ');
-    lines.push('inline constexpr std::string_view ' + name + '[] = {' + entries + '};');
-  }
-  lines.push('}', '');
-  writeFileSync(path.join(cache, include, 'jizhu_english.h'), lines.join('\n'));
+  writeFileSync(path.join(cache, include, 'jizhu_english.h'), renderEnglishHeader(english));
 }
 if (target === 'windows-voice') {
   const output = process.argv[3] ?? path.resolve(core, '../windows-voice/build');
@@ -97,4 +118,5 @@ if (target === 'windows-voice') {
     copyFileSync(path.join(sdk, file), path.join(output, file));
   }
   execFileSync('tar.exe', ['-xf', path.join(cache, modelArchive), '-C', path.join(output, 'model')]);
+}
 }
