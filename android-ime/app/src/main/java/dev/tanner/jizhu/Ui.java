@@ -6,6 +6,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ImageButton;
@@ -98,6 +100,51 @@ final class Ui {
         button.setBackground(ripple(color, color == INK ? 14 : 10));
         button.setOnClickListener(action);
         return button;
+    }
+
+    void setButtonColor(Button button, int color) {
+        button.setTextColor(color == INK ? PAPER : INK);
+        int radius = color == INK ? 14 : 10;
+        if (button.getBackground() instanceof RippleDrawable ripple
+                && ripple.getNumberOfLayers() > 0
+                && ripple.getDrawable(0) instanceof GradientDrawable shape) {
+            shape.setColor(color);
+            shape.setCornerRadius(dp(radius));
+            return;
+        }
+        button.setBackground(ripple(color, radius));
+    }
+
+    void bindKeyTouch(Button key, KeyPreview preview, Runnable action) {
+        key.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            action.run();
+        });
+        key.setOnTouchListener((v, event) -> {
+            int masked = event.getActionMasked();
+            if (masked == MotionEvent.ACTION_DOWN) {
+                v.setPressed(true);
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                if (preview != null) preview.show(v, key.getText());
+                action.run();
+                return true;
+            }
+            if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) {
+                v.setPressed(false);
+                if (preview != null) preview.dismiss();
+                return true;
+            }
+            return true;
+        });
+    }
+
+    static void hapticOnPress(View view) {
+        view.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            }
+            return false;
+        });
     }
 
     LinearLayout.LayoutParams cell(float weight, int height) {

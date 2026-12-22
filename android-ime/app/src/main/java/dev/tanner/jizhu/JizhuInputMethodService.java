@@ -5,6 +5,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.text.InputType;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -17,7 +18,9 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 import static dev.tanner.jizhu.Ui.*;
@@ -29,9 +32,23 @@ public final class JizhuInputMethodService extends InputMethodService {
     private static final String[] CHINESE_SYMBOLS = {SYMBOLS[0], SYMBOLS[1], "（）*：；？！"};
     private static final String[] MORE_CHINESE_SYMBOLS = {SYMBOLS[0], "“”‘’、《》【】～", MORE_SYMBOLS[2]};
     private Ui ui;
+    private KeyPreview keyPreview;
     private LinearLayout keys;
+    private LinearLayout letterRows;
+    private LinearLayout symbolRows;
+    private Button[] letterKeys;
+    private Button[][] symbolKeys;
+    private Button apostropheKey;
+    private Button shiftKey;
+    private Button moreSymbolsKey;
+    private Button symbolsKey;
+    private Button langKey;
     private LinearLayout toolbar;
+    private TextView modeLabel;
+    private Button voiceButton;
     private LinearLayout candidates;
+    private final List<Button> candidatePool = new ArrayList<>();
+    private int activeCandidates;
     private HorizontalScrollView strip;
     private LinearLayout candidateBar;
     private Button previous;
@@ -105,7 +122,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         shift = locked = moreSymbols = false;
         symbols = numeric;
         cancelVoice();
-        if (keys != null) buildKeys();
+        if (keys != null) updateKeyboard();
     }
 
     @Override public void onUpdateSelection(int oldStart, int oldEnd, int start, int end,
@@ -119,13 +136,19 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
+        dismissPreview();
         cancelVoice();
         super.onFinishInputView(finishingInput);
     }
 
     @Override public void onFinishInput() {
+        dismissPreview();
         cancelVoice();
         super.onFinishInput();
+    }
+
+    private void dismissPreview() {
+        if (keyPreview != null) keyPreview.dismiss();
     }
 
     private void reset() {
@@ -154,6 +177,10 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public View onCreateInputView() {
+        dismissPreview();
+        keyPreview = new KeyPreview(ui);
+        candidatePool.clear();
+        activeCandidates = 0;
         var root = ui.column();
         root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         // After rotation the window may have received insets before this view existed.
@@ -175,6 +202,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         root.addView(draft, -1, -2);
         toolbar = ui.row();
         toolbar.setPadding(ui.dp(8), 0, ui.dp(4), 0);
+        initToolbar();
         root.addView(toolbar, -1, ui.dp(64));
         preedit = ui.label("", 14);
         preedit.setTextColor(MUTED);
@@ -200,92 +228,83 @@ public final class JizhuInputMethodService extends InputMethodService {
         root.addView(candidateBar, -1, ui.dp(42));
         keys = ui.column();
         root.addView(keys);
-        buildKeys();
+        initKeys();
+        updateKeyboard();
         refresh();
         return root;
     }
 
     private boolean chinese() { return preferChinese && !direct; }
 
-    private void buildKeys() {
-        keys.removeAllViews();
-        chineseSymbols = chineseMarks();
-        String[] layout = LETTERS;
-        if (symbols) {
-            if (chineseSymbols) layout = moreSymbols ? MORE_CHINESE_SYMBOLS : CHINESE_SYMBOLS;
-            else layout = moreSymbols ? MORE_SYMBOLS : SYMBOLS;
-        }
-        for (int index = 0; index < layout.length; index++) {
+    private void initKeys() {
+        letterRows = ui.column();
+        letterKeys = new Button[26];
+        int letterIndex = 0;
+        for (int row = 0; row < LETTERS.length; row++) {
             LinearLayout line = ui.row();
-            if (index == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
-            if (index == 2) {
-                if (symbols) {
-                    add(line, moreSymbols ? "123" : "#+=", 1.5f, ROSE, v -> {
-                        moreSymbols = !moreSymbols;
-                        buildKeys();
-                    });
-                } else {
-                    if (chinese()) add(line, "'", 1.5f, ROSE, v -> {
-                        if (state.active()) step('\'', -1);
-                        else commit("'");
-                    });
-                    var upper = add(line, locked ? "⇪" : shift ? "⇧" : "↑", 1.2f, shift ? GOLD : ROSE, v -> {
-                        shift = !shift;
-                        locked = false;
-                        buildKeys();
-                    });
-                    upper.setContentDescription(locked ? "大写锁定" : "切换大小写");
-                    upper.setOnLongClickListener(v -> {
-                        shift = locked = true;
-                        buildKeys();
-                        return true;
-                    });
-                }
-            }
-            for (char key : layout[index].toCharArray()) {
-                String text = String.valueOf(shift && !symbols ? Character.toUpperCase(key) : key);
-                add(line, text, 1, PAPER, v -> {
-                    if (symbols) punctuation(text);
-                    else if (chinese()) step(text.charAt(0), -1);
-                    else commit(text);
-                    if (shift && !locked) {
-                        shift = false;
-                        buildKeys();
-                    }
+            if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            if (row == 2) {
+                apostropheKey = addCharKey(line, "'", 1.5f, ROSE, () -> {
+                    if (state.active()) step('\'', -1);
+                    else commit("'");
                 });
-            }
-            if (index == 2) {
-                var back = ui.iconButton(R.drawable.ic_backspace, "退格", ROSE, v -> backspace());
-                Runnable repeat = new Runnable() {
-                    @Override public void run() {
-                        if (!back.isShown() || !back.isPressed()) return;
-                        backspace();
-                        back.postDelayed(this, 65);
-                    }
-                };
-                back.setOnLongClickListener(v -> {
-                    repeat.run();
+                shiftKey = add(line, "↑", 1.2f, ROSE, v -> {
+                    shift = !shift;
+                    locked = false;
+                    updateShift();
+                });
+                shiftKey.setContentDescription("切换大小写");
+                shiftKey.setOnLongClickListener(v -> {
+                    shift = locked = true;
+                    updateShift();
                     return true;
                 });
-                back.setOnTouchListener((v, event) -> {
-                    int action = event.getActionMasked();
-                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) v.removeCallbacks(repeat);
-                    return false;
-                });
-                line.addView(back, ui.cell(1.5f, keyHeight()));
+                Ui.hapticOnPress(shiftKey);
             }
-            keys.addView(line);
+            for (char keyChar : LETTERS[row].toCharArray()) {
+                Button key = addCharKey(line, String.valueOf(keyChar), 1, PAPER, null);
+                ui.bindKeyTouch(key, keyPreview, () -> pressLetter(key));
+                letterKeys[letterIndex++] = key;
+            }
+            if (row == 2) addBackspace(line);
+            letterRows.addView(line);
         }
+
+        symbolRows = ui.column();
+        symbolKeys = new Button[SYMBOLS.length][];
+        for (int row = 0; row < SYMBOLS.length; row++) {
+            LinearLayout line = ui.row();
+            if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            if (row == 2) {
+                moreSymbolsKey = add(line, "#+=", 1.5f, ROSE, v -> {
+                    moreSymbols = !moreSymbols;
+                    updateSymbolKeys();
+                });
+                Ui.hapticOnPress(moreSymbolsKey);
+            }
+            int count = row == 1 ? MORE_SYMBOLS[1].length() : SYMBOLS[row].length();
+            symbolKeys[row] = new Button[count];
+            for (int col = 0; col < count; col++) {
+                Button key = addCharKey(line, "", 1, PAPER, null);
+                ui.bindKeyTouch(key, keyPreview, () -> punctuation(key.getText().toString()));
+                symbolKeys[row][col] = key;
+            }
+            if (row == 2) addBackspace(line);
+            symbolRows.addView(line);
+        }
+
         var controls = ui.row();
-        add(controls, symbols ? "ABC" : "123", 1.5f, ROSE, v -> toggleSymbols());
-        if (!direct) add(controls, chinese() ? "中" : "英", 1.25f, ROSE, v -> {
+        symbolsKey = add(controls, "123", 1.5f, ROSE, v -> toggleSymbols());
+        Ui.hapticOnPress(symbolsKey);
+        langKey = add(controls, "中", 1.25f, ROSE, v -> {
             if (!flushRaw()) return;
             preferChinese = !preferChinese;
             symbols = moreSymbols = shift = locked = false;
-            buildKeys();
+            updateKeyboard();
             reset();
         });
-        comma = add(controls, ",", 1, PAPER, v -> punctuation(comma.getText().toString()));
+        Ui.hapticOnPress(langKey);
+        comma = addCharKey(controls, ",", 1, PAPER, () -> punctuation(comma.getText().toString()));
         var space = add(controls, "空格", 3.5f, PAPER, v -> {
             if (!pending.isEmpty()) flushRaw();
             else if (state.active() && state.words().length > 0) step(' ', 0);
@@ -294,15 +313,98 @@ public final class JizhuInputMethodService extends InputMethodService {
         });
         space.setTextColor(MUTED);
         space.setOnTouchListener(this::slideSpace);
-        period = add(controls, ".", 1, PAPER, v -> punctuation(period.getText().toString()));
+        period = addCharKey(controls, ".", 1, PAPER, () -> punctuation(period.getText().toString()));
         enterKey = add(controls, "", 1.85f, INK, v -> enter());
-        updateControls();
+        Ui.hapticOnPress(enterKey);
+
+        keys.addView(letterRows);
+        keys.addView(symbolRows);
         keys.addView(controls);
     }
 
+    private void addBackspace(LinearLayout line) {
+        var back = ui.iconButton(R.drawable.ic_backspace, "退格", ROSE, v -> backspace());
+        Runnable repeat = new Runnable() {
+            @Override public void run() {
+                if (!back.isShown() || !back.isPressed()) return;
+                backspace();
+                back.postDelayed(this, 65);
+            }
+        };
+        back.setOnLongClickListener(v -> {
+            repeat.run();
+            return true;
+        });
+        back.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) v.removeCallbacks(repeat);
+            return false;
+        });
+        line.addView(back, ui.cell(1.5f, keyHeight()));
+    }
+
+    private void pressLetter(Button key) {
+        String text = key.getText().toString();
+        if (text.isEmpty()) return;
+        if (chinese()) step(text.charAt(0), -1);
+        else commit(text);
+        if (shift && !locked) {
+            shift = false;
+            updateShift();
+        }
+    }
+
+    private void updateShift() {
+        int index = 0;
+        for (String row : LETTERS) {
+            for (int i = 0; i < row.length(); i++) {
+                char key = row.charAt(i);
+                letterKeys[index++].setText(String.valueOf(shift ? Character.toUpperCase(key) : key));
+            }
+        }
+        shiftKey.setText(locked ? "⇪" : shift ? "⇧" : "↑");
+        ui.setButtonColor(shiftKey, shift ? GOLD : ROSE);
+        shiftKey.setContentDescription(locked ? "大写锁定" : "切换大小写");
+    }
+
+    private void updateSymbolKeys() {
+        chineseSymbols = chineseMarks();
+        String[] layout = chineseSymbols
+                ? (moreSymbols ? MORE_CHINESE_SYMBOLS : CHINESE_SYMBOLS)
+                : (moreSymbols ? MORE_SYMBOLS : SYMBOLS);
+        moreSymbolsKey.setText(moreSymbols ? "123" : "#+=");
+        for (int row = 0; row < symbolKeys.length; row++) {
+            String chars = layout[row];
+            Button[] buttons = symbolKeys[row];
+            for (int col = 0; col < buttons.length; col++) {
+                Button key = buttons[col];
+                if (col < chars.length()) {
+                    key.setText(String.valueOf(chars.charAt(col)));
+                    if (key.getVisibility() != View.VISIBLE) key.setVisibility(View.VISIBLE);
+                } else if (key.getVisibility() != View.GONE) {
+                    key.setVisibility(View.GONE);
+                }
+            }
+        }
+    }
+
+    private void updateKeyboard() {
+        letterRows.setVisibility(symbols ? View.GONE : View.VISIBLE);
+        symbolRows.setVisibility(symbols ? View.VISIBLE : View.GONE);
+        apostropheKey.setVisibility(chinese() ? View.VISIBLE : View.GONE);
+        if (symbols) updateSymbolKeys();
+        else updateShift();
+        symbolsKey.setText(symbols ? "ABC" : "123");
+        langKey.setVisibility(direct ? View.GONE : View.VISIBLE);
+        langKey.setText(chinese() ? "中" : "英");
+        updateControls();
+    }
+
     private boolean slideSpace(View key, MotionEvent event) {
-        if (engineVersion == null || !state.active() || !pending.isEmpty()) return false;
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        if (engineVersion == null || !state.active() || !pending.isEmpty()) return false;
         if (action == MotionEvent.ACTION_DOWN) {
             spaceOrigin = event.getX();
             sliding = false;
@@ -338,11 +440,19 @@ public final class JizhuInputMethodService extends InputMethodService {
         return key;
     }
 
+    private Button addCharKey(LinearLayout line, String title, float weight, int color, Runnable action) {
+        Button key = ui.button(title, color, 21, null);
+        if (color == PAPER) key.setElevation(ui.dp(1));
+        if (action != null) ui.bindKeyTouch(key, keyPreview, action);
+        line.addView(key, ui.cell(weight, keyHeight()));
+        return key;
+    }
+
     private void toggleSymbols() {
         symbols = !symbols;
         moreSymbols = false;
         shift = locked;
-        buildKeys();
+        updateKeyboard();
         refresh();
     }
 
@@ -491,6 +601,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         recording = new Dictation();
         listening = false;
+        dismissPreview();
         draft.setText("正在加载离线模型…");
         draft.setVisibility(View.VISIBLE);
         draft.setEnabled(false);
@@ -514,7 +625,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             draft.setText(result.text());
             draft.setSelection(draft.length());
             keys.setVisibility(View.VISIBLE);
-            buildKeys();
+            updateKeyboard();
             refresh();
             JizhuEventReporter.get(this).suggest(getCurrentInputEditorInfo().packageName, result.text(), match -> {
                 if (transcript != result || !draft.getText().toString().equals(result.text())) return;
@@ -539,7 +650,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             draft.setText("");
             draft.setVisibility(View.GONE);
             keys.setVisibility(View.VISIBLE);
-            if (editing) buildKeys();
+            if (editing) updateKeyboard();
         }
         reset();
     }
@@ -560,16 +671,28 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void choice(String text, int color, View.OnClickListener action) {
-        Button button = ui.button(text, color, 18, action);
-        button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
-        var params = ui.cell(0, 36);
-        params.width = LinearLayout.LayoutParams.WRAP_CONTENT;
-        candidates.addView(button, params);
+        Button button;
+        if (activeCandidates < candidatePool.size()) {
+            button = candidatePool.get(activeCandidates);
+            button.setText(text);
+            ui.setButtonColor(button, color);
+            button.setOnClickListener(action);
+            button.setEnabled(true);
+            if (button.getVisibility() != View.VISIBLE) button.setVisibility(View.VISIBLE);
+        } else {
+            button = ui.button(text, color, 18, action);
+            button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
+            var params = ui.cell(0, 36);
+            params.width = LinearLayout.LayoutParams.WRAP_CONTENT;
+            candidates.addView(button, params);
+            candidatePool.add(button);
+        }
+        activeCandidates++;
     }
 
     private void refresh() {
         if (candidates == null) return;
-        candidates.removeAllViews();
+        activeCandidates = 0;
         strip.scrollTo(0, 0);
         boolean idle = recording == null && pending.isEmpty() && !state.active() && transcript == null;
         toolbar.setVisibility(idle ? View.VISIBLE : View.GONE);
@@ -582,8 +705,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         next.setEnabled(state.next());
         previous.setAlpha(state.previous() ? 1f : 0.3f);
         next.setAlpha(state.next() ? 1f : 0.3f);
-        if (symbols && chineseSymbols != chineseMarks()) buildKeys();
-        else updateControls();
+        if (symbols && chineseSymbols != chineseMarks()) updateSymbolKeys();
+        updateControls();
         if (recording != null) {
             preedit.setText("离线听写");
             if (listening) choice("说完了", GOLD, v -> {
@@ -621,35 +744,45 @@ public final class JizhuInputMethodService extends InputMethodService {
             });
             choice("取消", ROSE, v -> cancelVoice());
         } else {
-            showToolbar();
+            updateToolbar();
+        }
+        for (int i = activeCandidates; i < candidatePool.size(); i++) {
+            Button unused = candidatePool.get(i);
+            if (unused.getVisibility() != View.GONE) {
+                unused.setVisibility(View.GONE);
+                unused.setOnClickListener(null);
+            }
         }
     }
 
-    private void showToolbar() {
-        toolbar.removeAllViews();
-        String mode = direct ? "直接输入" : chinese() ? "简体拼音" : "英文";
-        if (chinese() && engineVersion == null) mode = loading ? "正在加载拼音词库…" : "拼音词库加载失败";
+    private void initToolbar() {
         var mark = new android.widget.ImageView(this);
         mark.setImageResource(R.drawable.ic_jizhu_icon);
         toolbar.addView(mark, ui.dp(31), ui.dp(31));
-        var label = ui.label(mode, 15);
-        label.setPadding(ui.dp(5), 0, 0, 0);
-        toolbar.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        modeLabel = ui.label("", 15);
+        modeLabel.setPadding(ui.dp(5), 0, 0, 0);
+        toolbar.addView(modeLabel, new LinearLayout.LayoutParams(0, -2, 1));
         toolbar.addView(ui.iconButton(R.drawable.ic_keyboard, "切换键盘", 0,
                 v -> getSystemService(InputMethodManager.class).showInputMethodPicker()), ui.dp(46), ui.dp(46));
         toolbar.addView(ui.iconButton(R.drawable.ic_settings, "设置", 0, v ->
                 startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))),
                 ui.dp(46), ui.dp(46));
-        if (!direct) {
-            var voice = ui.button("听写", GOLD, 15, v -> startVoice());
-            ui.icon(voice, R.drawable.ic_mic);
-            voice.setPadding(ui.dp(15), 0, ui.dp(15), 0);
-            toolbar.addView(voice, -2, ui.dp(42));
-        }
+        voiceButton = ui.button("听写", GOLD, 15, v -> startVoice());
+        ui.icon(voiceButton, R.drawable.ic_mic);
+        voiceButton.setPadding(ui.dp(15), 0, ui.dp(15), 0);
+        toolbar.addView(voiceButton, -2, ui.dp(42));
+    }
+
+    private void updateToolbar() {
+        String mode = direct ? "直接输入" : chinese() ? "简体拼音" : "英文";
+        if (chinese() && engineVersion == null) mode = loading ? "正在加载拼音词库…" : "拼音词库加载失败";
+        modeLabel.setText(mode);
+        voiceButton.setVisibility(direct ? View.GONE : View.VISIBLE);
     }
 
     @Override public void onDestroy() {
         destroyed = true;
+        dismissPreview();
         cancelVoice();
         super.onDestroy();
     }
