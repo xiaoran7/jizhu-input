@@ -28,8 +28,7 @@ export function openDatabase(dataDirectory) {
 
     CREATE INDEX IF NOT EXISTS idx_input_events_occurred_at
       ON input_events (occurred_at_ms);
-    CREATE INDEX IF NOT EXISTS idx_input_events_type
-      ON input_events (event_type);
+    DROP INDEX IF EXISTS idx_input_events_type;
     CREATE INDEX IF NOT EXISTS idx_input_events_type_occurred_id
       ON input_events (event_type, occurred_at_ms, event_id);
 
@@ -580,15 +579,11 @@ export function getOsmatOverview(database, { fromMs = 0, toMs = Date.now() } = {
     LIMIT 100
   `).all(Number(fromMs), Number(toMs));
   const trainingDatasets = database.prepare(`
-    SELECT d.dataset_version, d.as_of_ms, d.half_life_days,
-      COALESCE(sc.sample_count, 0) AS sample_count
+    SELECT dataset_version, as_of_ms, half_life_days,
+      (SELECT COUNT(*) FROM training_samples s
+        WHERE s.dataset_version = d.dataset_version) AS sample_count
     FROM training_datasets d
-    LEFT JOIN (
-      SELECT dataset_version, COUNT(*) AS sample_count
-      FROM training_samples
-      GROUP BY dataset_version
-    ) sc ON sc.dataset_version = d.dataset_version
-    ORDER BY d.dataset_version DESC
+    ORDER BY dataset_version DESC
     LIMIT 100
   `).all();
   return {
