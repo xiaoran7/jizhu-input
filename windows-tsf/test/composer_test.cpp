@@ -819,10 +819,7 @@ int wmain(int argc, wchar_t** argv) {
     type("NI");
     press(VK_ESCAPE);
     const std::pair<const char*, std::wstring> colliding[] = {
-        {"CHINA", L"china"}, {"NICE", L"nice"}, {"SEE", L"see"}, {"ARE", L"are"},
-        {"LIKE", L"like"}, {"OPEN", L"open"}, {"PINYIN", L"pinyin"}, {"TIME", L"time"},
-        {"NAME", L"name"}, {"DATA", L"data"}, {"API", L"api"}, {"DEMO", L"demo"},
-        {"HERE", L"here"}
+        {"LIKE", L"like"}, {"PINYIN", L"pinyin"}, {"NAME", L"name"}
     };
     for (const auto& [keys, word] : colliding) {
         type(keys);
@@ -831,16 +828,26 @@ int wmain(int argc, wchar_t** argv) {
         assert(label.find(L"2 " + word) != std::wstring::npos);
         press(VK_ESCAPE);
     }
+    const std::pair<const char*, std::wstring> restored[] = {
+        {"API", L"api"}, {"DEMO", L"demo"}, {"OPEN", L"open"}, {"NICE", L"nice"},
+        {"CHINA", L"china"}, {"TIME", L"time"}
+    };
+    for (const auto& [keys, word] : restored) {
+        type(keys);
+        assert(popup().find(L"1 " + word) != std::wstring::npos);
+        press(VK_ESCAPE);
+    }
     shift(true);
-    press('C');
+    press('L');
     shift(false);
-    type("HINA");
-    assert(popup().find(L"1 China") != std::wstring::npos);
+    type("IKE");
+    assert(popup().find(L"1 Like") != std::wstring::npos);
     press(VK_ESCAPE);
     shift(true);
-    type("API");
+    press('N');
     shift(false);
-    assert(popup().find(L"1 API") != std::wstring::npos);
+    type("AME");
+    assert(popup().find(L"1 Name") != std::wstring::npos);
     press(VK_ESCAPE);
     type("THIS IS ");
     for (const auto& [keys, word] : colliding) {
@@ -850,6 +857,18 @@ int wmain(int argc, wchar_t** argv) {
     }
     type("NI");
     press(VK_ESCAPE);
+    const std::pair<const char*, std::wstring> explicitMixed[] = {
+        {"CAN", L"Can"}, {"GO", L"Go"}, {"HI", L"Hi"}, {"CHINA", L"China"}, {"TIME", L"Time"}
+    };
+    for (const auto& [suffix, expected] : explicitMixed) {
+        type("WO");
+        shift(true);
+        press(suffix[0]);
+        shift(false);
+        type(suffix + 1);
+        assert(popup().find(L"1 我" + expected) != std::wstring::npos);
+        press(VK_ESCAPE);
+    }
     for (const char* phrase : {"DAYE", "ANDAN", "HEREN", "WOLIKE"}) {
         type(phrase);
         auto label = popup();

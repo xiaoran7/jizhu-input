@@ -220,7 +220,7 @@ private:
         return text;
     }
 
-    std::string mixed(std::string_view lower) {
+    std::string mixed(std::string_view lower, bool fullPinyin) {
         auto join = [&](size_t start, size_t length) -> std::string {
             auto left = start ? translate(std::string(lower.substr(0, start))) : "";
             if (start && left.empty()) return {};
@@ -240,14 +240,14 @@ private:
                 if (!result.empty()) return result;
             }
         }
-        if (fullSyllables(preedit_)) return {};
         for (size_t n = lower.size() - 1; n >= 2; --n) {
             for (bool front : {true, false}) {
                 size_t offset = front ? 0 : lower.size() - n;
                 auto token = lower.substr(offset, n);
                 if (!english(token)) continue;
                 auto word = std::string_view(raw_).substr(offset, n);
-                if (word == token && (n < 3 || contains(adaptiveWords, token))) continue;
+                // Guard lowercase full-syllable pinyin and adaptiveWords while allowing explicit capitalized mixed input.
+                if (word == token && (fullPinyin || n < 3 || contains(adaptiveWords, token))) continue;
                 auto result = join(offset, n);
                 if (!result.empty()) return result;
             }
@@ -257,6 +257,7 @@ private:
                 if (word.size() < 4) continue;
                 auto pos = lower.find(word, 2);
                 if (pos == std::string::npos || pos + word.size() + 2 > lower.size()) continue;
+                if (fullPinyin && std::string_view(raw_).substr(pos, word.size()) == word) continue;
                 auto result = join(pos, word.size());
                 if (!result.empty()) return result;
             }
@@ -315,7 +316,7 @@ private:
                     ((upper || !fullPinyin) && englishCompound(lower));
         auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_);
         bool englishTypo = extra.kind == "english";
-        auto combination = word || englishTypo || lower.size() > 64 ? "" : mixed(lower);
+        auto combination = word || englishTypo || lower.size() > 64 ? "" : mixed(lower, fullPinyin);
         bool literal = false;
         if (!combination.empty()) {
             preedit_ = raw_;
@@ -337,8 +338,12 @@ private:
         }
         auto [exact, alternative] = history.predict(raw_);
         if (!exact.text.empty()) {
-            bool preferChinese = !englishContext_ && exact.preferred && !upper && fullPinyin;
-            add(exact, !literal || preferChinese);
+            if (!combination.empty()) {
+                if (exact.text != combination) add(exact, exact.preferred && !upper);
+            } else {
+                bool preferChinese = !englishContext_ && exact.preferred && !upper && fullPinyin;
+                add(exact, !literal || preferChinese);
+            }
             if (!literal && alternative.kind == "completion") add(alternative, false);
         } else if (!extra.spelling.empty() && (extra.preferred || alternative.text.empty())) {
             auto learned = history.predict(extra.spelling).exact;
