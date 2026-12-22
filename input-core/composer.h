@@ -246,7 +246,7 @@ private:
                 auto token = lower.substr(offset, n);
                 if (!english(token)) continue;
                 auto word = std::string_view(raw_).substr(offset, n);
-                if (word == token && (n < 3 || contains(adaptiveWords, token))) continue;
+                if (word == token && (n < 3 || containsSorted(adaptiveWords, token))) continue;
                 auto result = join(offset, n);
                 if (!result.empty()) return result;
             }
@@ -307,7 +307,7 @@ private:
         if (segmentStart_) return;
 
         const bool full = fullSyllables(preedit_);
-        bool shortWord = contains(contextWords, lower);
+        bool shortWord = containsSorted(contextWords, lower);
         bool upper = lower != raw_;
         bool word = english(lower) || (shortWord && englishContext_) ||
                     ((upper || !full) && englishCompound(lower));
@@ -334,7 +334,7 @@ private:
         }
         auto [exact, alternative] = history.predict(raw_);
         if (!exact.text.empty()) {
-            bool preferChinese = !englishContext_ && exact.preferred && contains(adaptiveWords, raw_);
+            bool preferChinese = !englishContext_ && exact.preferred && containsSorted(adaptiveWords, raw_);
             add(exact, !literal || preferChinese);
             if (!literal && alternative.kind == "completion") add(alternative, false);
         } else if (!extra.spelling.empty() && (extra.preferred || alternative.text.empty())) {

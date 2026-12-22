@@ -117,13 +117,14 @@ inline bool looksEnglish(std::string_view word, bool full) {
     return false;
 }
 
+// Requires `words` to be sorted in ascending lexicographical order.
 template <size_t N>
-inline bool contains(const std::string_view (&words)[N], std::string_view word) {
+inline bool containsSorted(const std::string_view (&words)[N], std::string_view word) {
     return std::binary_search(std::begin(words), std::end(words), word);
 }
 
 inline bool english(std::string_view word) {
-    return contains(englishWords, word);
+    return containsSorted(englishWords, word);
 }
 
 inline bool englishCompound(std::string_view input) {

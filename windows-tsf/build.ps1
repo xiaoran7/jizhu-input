@@ -28,6 +28,11 @@ Write-Output "Built $output"
 & (Join-Path $voiceRoot 'build.ps1') -OutputDirectory (Join-Path $OutputDirectory 'voice')
 
 if ($Test) {
+    $predictionTest = Join-Path $OutputDirectory 'prediction_test.exe'
+    & g++ -std=c++20 -static "-I$core" "-I$api" (Join-Path $core 'test\prediction_test.cpp') -o $predictionTest
+    if ($LASTEXITCODE -ne 0) { throw 'Prediction test build failed' }
+    & $predictionTest
+    if ($LASTEXITCODE -ne 0) { throw "Prediction test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }

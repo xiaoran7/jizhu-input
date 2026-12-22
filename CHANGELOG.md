@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试与 64 字符微基准测试。
+- 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
 - 两端共用英文词表、依赖下载源和语音模型配置。Android 版本名和 Windows 语音请求的客户端版本从 package.json 读取。
 - Windows 听写按本机用户目录生成随机设备标识。自定义模型支持独立标识和版本，记录中省略模型路径。环境令牌仅发往配对的服务地址。
 - 扩展本地密钥、录音、词典和输入账本的 Git 忽略规则。服务鉴权测试每次生成临时令牌。
