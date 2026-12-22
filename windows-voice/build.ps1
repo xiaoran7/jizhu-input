@@ -1,0 +1,28 @@
+param(
+    [switch]$Test,
+    [string]$TestWav,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'build')
+)
+$ErrorActionPreference = 'Stop'
+$repository = Split-Path -Parent $PSScriptRoot
+$deps = Join-Path $repository '.deps\windows-voice'
+$sdk = Join-Path $deps 'sdk'
+$output = Join-Path $OutputDirectory 'jizhu-voice.exe'
+
+& node (Join-Path $repository 'input-core\prepare.mjs') windows-voice $OutputDirectory
+if ($LASTEXITCODE -ne 0) { throw 'Windows voice dependency preparation failed' }
+
+& g++ -std=c++20 -O1 -Wall -Wextra -municode -DUNICODE -D_UNICODE -static `
+    "-I$sdk" "-I$deps" (Join-Path $PSScriptRoot 'jizhu_voice.cpp') `
+    (Join-Path $PSScriptRoot 'microphone.cpp') (Join-Path $PSScriptRoot 'voice_log.cpp') `
+    (Join-Path $sdk 'libvosk.lib') -o $output -lwinhttp -lwinmm -lole32
+if ($LASTEXITCODE -ne 0) { throw "Windows voice build failed with exit code $LASTEXITCODE" }
+Write-Output "Built $output"
+
+if ($Test) {
+    if (-not $TestWav) {
+        $TestWav = & (Join-Path $PSScriptRoot 'test\make-wav.ps1') $OutputDirectory
+    }
+    & node (Join-Path $PSScriptRoot 'verify.mjs') $output $TestWav
+    if ($LASTEXITCODE -ne 0) { throw 'Windows voice tests failed' }
+}

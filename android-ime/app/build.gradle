@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+}
+
+def json = new groovy.json.JsonSlurper()
+def product = json.parse(rootProject.file('../package.json'))
+def voice = json.parse(rootProject.file('../input-core/dependencies.json')).voice
+
+def rimeAssets = layout.buildDirectory.dir('generated/jizhuAssets')
+def prepareRime = tasks.register('prepareRime', Exec) {
+    workingDir rootProject.file('..')
+    commandLine 'node', 'input-core/prepare.mjs', 'android'
+}
+def copyRime = tasks.register('copyRime', Sync) {
+    dependsOn prepareRime
+    from rootProject.file('../input-core/THIRD_PARTY_NOTICES.txt')
+    from rootProject.file("../.deps/shared/${voice.model}-${voice.version}.zip")
+    into('rime') {
+        from rootProject.file('../input-core/rime')
+        from rootProject.file('../.deps/shared/pinyin_simp.dict.yaml')
+    }
+    into rimeAssets
+}
+
+android {
+    namespace 'dev.tanner.jizhu'
+    compileSdk 37
+    ndkVersion '28.2.13676358'
+    buildFeatures { buildConfig = true }
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+    sourceSets.main.assets.srcDir rimeAssets.get().asFile
+
+    defaultConfig {
+        applicationId 'dev.tanner.jizhu'
+        minSdk 26
+        targetSdk 37
+        versionCode 9
+        versionName product.version
+        buildConfigField 'String', 'VOICE_MODEL', groovy.json.JsonOutput.toJson(voice.model)
+        buildConfigField 'String', 'VOICE_VERSION', groovy.json.JsonOutput.toJson(voice.version)
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation "com.alphacephei:vosk-android:${voice.androidSdk}"
+    testImplementation 'junit:junit:4.13.2'
+}
+
+tasks.configureEach {
+    if (name == 'preBuild' || name.startsWith('configureCMake')) dependsOn copyRime
+}

@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(jizhu LANGUAGES CXX)
+
+get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.." ABSOLUTE)
+set(PREBUILT "${ROOT}/.deps/android")
+add_library(jizhu SHARED rime_jni.cpp)
+target_compile_features(jizhu PRIVATE cxx_std_17)
+target_include_directories(jizhu PRIVATE "${ROOT}/input-core" "${PREBUILT}")
+target_link_options(jizhu PRIVATE "-Wl,--exclude-libs,ALL")
+foreach(lib rime leveldb marisa opencc yaml-cpp glog)
+    target_link_libraries(jizhu PRIVATE "${PREBUILT}/${ANDROID_ABI}-lib${lib}.a")
+endforeach()
+target_link_libraries(jizhu PRIVATE log z)

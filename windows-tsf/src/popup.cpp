@@ -1,0 +1,379 @@
+#include "engine.h"
+#include <commctrl.h>
+#include <gdiplus.h>
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace jizhu {
+namespace {
+using namespace Gdiplus;
+
+constexpr UINT_PTR focusTimer = 2;
+constexpr int shadow = 10;
+constexpr int margin = 8;
+constexpr int digitWidth = 15;
+constexpr int gap = 2;
+constexpr int rowHeight = 36;
+
+void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color border = Color(0u)) {
+    GraphicsPath path;
+    const REAL d = 2 * radius;
+    path.AddArc(box.X, box.Y, d, d, 180, 90);
+    path.AddArc(box.GetRight() - d, box.Y, d, d, 270, 90);
+    path.AddArc(box.GetRight() - d, box.GetBottom() - d, d, d, 0, 90);
+    path.AddArc(box.X, box.GetBottom() - d, d, d, 90, 90);
+    path.CloseFigure();
+    SolidBrush brush(fill);
+    graphics.FillPath(&brush, &path);
+    if (border.GetA()) {
+        Pen pen(border);
+        graphics.DrawPath(&pen, &path);
+    }
+}
+
+struct Choice {
+    std::wstring word;
+    RectF box;
+};
+
+void drawInput(Graphics& graphics, const std::wstring& preedit, size_t caretIndex, const Font& font,
+               const RectF& bounds, const StringFormat& format, const SolidBrush& ink) {
+    if (preedit.empty()) return;
+    graphics.DrawString(preedit.c_str(), -1, &font, bounds, &format, &ink);
+    const bool atEnd = caretIndex >= preedit.size();
+    CharacterRange last(int(atEnd ? preedit.size() - 1 : caretIndex), 1);
+    StringFormat position(&format);
+    position.SetMeasurableCharacterRanges(1, &last);
+    Region region;
+    if (graphics.MeasureCharacterRanges(preedit.c_str(), -1, &font, bounds, &position, 1, &region) != Ok) return;
+    RectF tail;
+    region.GetBounds(&tail, &graphics);
+    Pen caret(Color(192, 124, 26), 1.6f);
+    REAL x = atEnd ? tail.GetRight() + 3 : tail.X - 1;
+    graphics.DrawLine(&caret, x, tail.Y + 3, x, tail.GetBottom() - 2);
+}
+
+HBITMAP render(const std::wstring& title, const std::wstring& hint, const View& view, WPARAM hover,
+               float scale, int limit, SIZE& size, std::wstring& label,
+               std::vector<std::pair<RECT, WPARAM>>& targets) {
+    auto target = [&](RectF box, WPARAM key) {
+        targets.push_back({{LONG((box.X + shadow) * scale), LONG((box.Y + shadow) * scale),
+                            LONG((box.GetRight() + shadow) * scale), LONG((box.GetBottom() + shadow) * scale)}, key});
+    };
+    Font body(L"Microsoft YaHei UI", 18, FontStyleRegular, UnitPixel);
+    Font small(L"Microsoft YaHei UI", 14, FontStyleRegular, UnitPixel);
+    Font pinyin(L"Segoe UI", 16, FontStyleRegular, UnitPixel);
+    Font number(L"Segoe UI Semibold", 13, FontStyleRegular, UnitPixel);
+    // MinGW caches GenericTypographic across GDI+ shutdown and TSF reactivation.
+    StringFormat format(StringFormatFlagsNoFitBlackBox | StringFormatFlagsLineLimit | StringFormatFlagsNoClip);
+    format.SetTrimming(StringTrimmingEllipsisCharacter);
+    Bitmap sample(1, 1);
+    Graphics metrics(&sample);
+    metrics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    metrics.ScaleTransform(scale, scale);
+    auto measure = [&](const std::wstring& text, const Font& font, int width) {
+        RectF bounds;
+        metrics.MeasureString(text.c_str(), -1, &font, RectF(0, 0, REAL(width), 0), &format, &bounds);
+        return SIZE{LONG(std::ceil(bounds.Width)), LONG(std::ceil(bounds.Height))};
+    };
+
+    std::vector<Choice> choices;
+    int naturalWidth = 2 * margin - gap;
+    for (const auto& candidate : view.candidates) {
+        auto word = wide(candidate);
+        const int span = measure(word, body, 0).cx + digitWidth;
+        choices.push_back({word, RectF(0, 0, REAL(span), rowHeight)});
+        naturalWidth += span + gap;
+    }
+    // Tighten the side padding only when that keeps the entire page on one row.
+    int inset = 10;
+    if (!choices.empty()) {
+        int room = (limit - naturalWidth) / (2 * int(choices.size()));
+        if (room >= 6) inset = std::min(inset, room);
+    }
+    const int padding = margin + inset;
+    const bool paging = view.previous || view.next;
+    const int arrows = paging ? 60 : 0;
+    const int available = limit - 2 * padding;
+    const int inputWidth = available - arrows - 6;
+    const auto preedit = wide(view.preedit);
+    auto caret = view.caret;
+    if (caret != std::string::npos) caret = wide(view.preedit.substr(0, caret)).size();
+    const auto heading = measure(title, body, available);
+    const auto help = measure(hint, small, available);
+    auto note = wide(view.hint);
+    auto noteSize = measure(note, small, inputWidth);
+    const auto input = measure(preedit, pinyin, inputWidth);
+    bool inlineNote = !note.empty() && input.cx + 20 + noteSize.cx <= inputWidth;
+    int width = 2 * padding + std::max({heading.cx, help.cx, input.cx + arrows + 6});
+    if (inlineNote) width = std::max(width, int(2 * padding + input.cx + 20 + noteSize.cx + arrows));
+    int y = 9;
+    const int titleY = y;
+    if (!title.empty()) y += heading.cy + 3;
+    const int hintY = y;
+    if (!hint.empty()) y += help.cy + 3;
+    const int inputY = y;
+    if (!preedit.empty()) y += input.cy + 8;
+    if (!note.empty() && !inlineNote) y += noteSize.cy + 4;
+    label = L"  " + title;
+    if (!hint.empty()) label += L"\r\n  " + hint;
+    if (!preedit.empty()) label += (title.empty() && hint.empty() ? L"" : L"\r\n  ") + preedit;
+
+    if (!note.empty()) label += L"    " + note;
+    if (view.highlighted) label += L"    选中 " + std::to_wstring(view.highlighted + 1);
+    int x = margin;
+    for (size_t i = 0; i < choices.size(); ++i) {
+        auto& [word, box] = choices[i];
+        int span = std::min(int(box.Width) + 2 * inset, limit - 2 * margin);
+        int required = span;
+        if (i + 2 == choices.size()) {
+            int pair = span + gap + int(choices.back().box.Width) + 2 * inset;
+            if (pair <= limit - 2 * margin) required = pair;
+        }
+        if (x > margin && x + required > limit - margin) {
+            x = margin;
+            y += rowHeight + gap;
+        }
+        box = RectF(REAL(x), REAL(y), REAL(span), rowHeight);
+        label += L"    " + std::to_wstring(i + 1) + L" " + word;
+        width = std::max(width, x + span + margin);
+        x += span + gap;
+    }
+    if (view.previous) label += L"    ‹";
+    if (view.next) label += L"    ›";
+    int height = y + (choices.empty() ? 5 : rowHeight + margin);
+    size = {LONG(std::ceil((width + 2 * shadow) * scale)), LONG(std::ceil((height + 2 * shadow) * scale))};
+    Bitmap frame(size.cx, size.cy, PixelFormat32bppPARGB);
+    Graphics graphics(&frame);
+    graphics.SetSmoothingMode(SmoothingModeAntiAlias);
+    graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    graphics.ScaleTransform(scale, scale);
+    graphics.TranslateTransform(shadow, shadow);
+    for (int blur = 7; blur >= 1; --blur) {
+        rounded(graphics, RectF(-blur, 2 - blur, width + 2 * blur, height + 2 * blur),
+                12 + blur, Color(9 - blur, 54, 38, 24));
+    }
+    rounded(graphics, RectF(0, 0, REAL(width), REAL(height)), 12, Color(255, 253, 249), Color(226, 218, 206));
+    SolidBrush ink(Color(47, 39, 36)), muted(Color(126, 114, 103)), accent(Color(133, 82, 19));
+    if (!title.empty()) graphics.DrawString(title.c_str(), -1, &body,
+        RectF(padding, titleY, available, heading.cy), &format, &ink);
+    if (!hint.empty()) graphics.DrawString(hint.c_str(), -1, &small,
+        RectF(padding, hintY, available, help.cy), &format, &muted);
+    if (!note.empty()) {
+        int noteX = inlineNote ? padding + input.cx + 16 : padding;
+        int noteY = inlineNote ? inputY + 1 : inputY + input.cy + 3;
+        graphics.DrawString(note.c_str(), -1, &small, RectF(noteX, noteY, noteSize.cx + 2, noteSize.cy + 1),
+                            &format, &accent);
+    }
+    drawInput(graphics, preedit, caret, pinyin, RectF(padding, inputY, inputWidth, input.cy), format, ink);
+    if (paging) {
+        auto arrow = [&](int x, int direction, bool enabled) {
+            Pen pen(enabled ? Color(108, 91, 75) : Color(212, 204, 194), 1.6f);
+            int center = inputY + 11;
+            WPARAM key = direction < 0 ? VK_PRIOR : VK_NEXT;
+            RectF hit(x + direction * 2 - 13, center - 13, 26, 26);
+            if (enabled) target(hit, key);
+            if (enabled && key == hover) rounded(graphics, hit, 7, Color(251, 238, 214));
+            const Point points[] = {{x, center - 4}, {x + 4 * direction, center}, {x, center + 4}};
+            graphics.DrawLines(&pen, points, 3);
+        };
+        arrow(width - padding - 29, -1, view.previous);
+        arrow(width - padding - 5, 1, view.next);
+    }
+    format.SetLineAlignment(StringAlignmentCenter);
+    format.SetFormatFlags(format.GetFormatFlags() | StringFormatFlagsNoWrap);
+    for (size_t i = 0; i < choices.size(); ++i) {
+        const auto& [word, box] = choices[i];
+        target(box, VK_NUMPAD1 + i);
+        bool selected = i == view.highlighted;
+        if (selected) rounded(graphics, box, 8, Color(255, 228, 167));
+        else if (hover == VK_NUMPAD1 + i) rounded(graphics, box, 8, Color(251, 238, 214));
+        RectF digit(box.X + inset, box.Y, digitWidth, rowHeight);
+        graphics.DrawString(std::to_wstring(i + 1).c_str(), -1, &number, digit, &format, selected ? &accent : &muted);
+        RectF text(digit.GetRight(), box.Y, box.Width - 2 * inset - digitWidth, rowHeight);
+        graphics.DrawString(word.c_str(), -1, &body, text, &format, &ink);
+    }
+    HBITMAP bitmap = nullptr;
+    frame.GetHBITMAP(Color(0u), &bitmap);
+    return bitmap;
+}
+}  // namespace
+
+Editor::~Editor() {
+    if (popup_) DestroyWindow(popup_);
+    if (frame_) DeleteObject(frame_);
+    if (graphics_) Gdiplus::GdiplusShutdown(graphics_);
+}
+
+LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    auto editor = reinterpret_cast<Editor*>(data);
+    if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (message == WM_TIMER && w == focusTimer && editor->status_.empty()) {
+        RECT before = editor->caret;
+        if (!editor->focused()) editor->reset();
+        else if (!EqualRect(&before, &editor->caret)) editor->display();
+        return 0;
+    }
+    if (message == WM_NCDESTROY) editor->popup_ = nullptr;
+    if (message == WM_CAPTURECHANGED) editor->pressed_ = 0;
+    if (message == WM_MOUSEWHEEL && IsWindowVisible(window) && editor->composing()) {
+        if (!editor->focused()) {
+            editor->reset();
+            return 0;
+        }
+        if (!editor->view_.previous && !editor->view_.next) return 0;
+        editor->wheel_ += GET_WHEEL_DELTA_WPARAM(w);
+        while (std::abs(editor->wheel_) >= WHEEL_DELTA) {
+            bool previous = editor->wheel_ > 0;
+            editor->wheel_ += previous ? -WHEEL_DELTA : WHEEL_DELTA;
+            editor->click(previous ? VK_PRIOR : VK_NEXT);
+        }
+        return 0;
+    }
+    if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+         message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) && IsWindowVisible(window)) {
+        POINT point{short(LOWORD(l)), short(HIWORD(l))};
+        WPARAM hit = 0;
+        if (message != WM_MOUSELEAVE) {
+            for (const auto& [box, key] : editor->targets_) {
+                if (PtInRect(&box, point)) {
+                    hit = key;
+                    break;
+                }
+            }
+        }
+        if (message == WM_LBUTTONDOWN) {
+            if (hit) {
+                editor->pressed_ = hit;
+                SetCapture(window);
+            }
+        } else if (message == WM_LBUTTONUP) {
+            bool select = hit && hit == editor->pressed_;
+            editor->pressed_ = 0;
+            if (GetCapture() == window) ReleaseCapture();
+            if (!editor->focused()) editor->reset();
+            else if (select) editor->click(hit);
+        } else if (hit != editor->hover_) {
+            if (hit) {
+                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+                TrackMouseEvent(&track);
+            }
+            editor->hover_ = hit;
+            editor->draw();
+        }
+        return 0;
+    }
+    if (message != WM_PRINTCLIENT) return DefSubclassProc(window, message, w, l);
+    auto bitmap = editor->frame_;
+    if (!bitmap) return 0;
+    RECT rect{};
+    GetClientRect(window, &rect);
+    HDC source = CreateCompatibleDC(nullptr);
+    auto old = SelectObject(source, bitmap);
+    AlphaBlend(reinterpret_cast<HDC>(w), 0, 0, rect.right, rect.bottom, source, 0, 0, rect.right, rect.bottom,
+               {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
+    SelectObject(source, old);
+    DeleteDC(source);
+    return 0;
+}
+
+void Editor::display(const std::wstring& status, const std::wstring& hint) {
+    status_ = status;
+    hint_ = hint;
+    hover_ = pressed_ = 0;
+    if (popup_ && GetCapture() == popup_) ReleaseCapture();
+    if (!composing() && status.empty()) {
+        anchor_ = {};
+        wheel_ = 0;
+        if (popup_) {
+            KillTimer(popup_, focusTimer);
+            ShowWindow(popup_, SW_HIDE);
+            SetWindowTextW(popup_, L"");
+        }
+        if (frame_) {
+            DeleteObject(frame_);
+            frame_ = nullptr;
+        }
+        return;
+    }
+    draw();
+    if (popup_ && status.empty()) SetTimer(popup_, focusTimer, 150, nullptr);
+}
+
+void Editor::draw() {
+    // A browser or custom editor can expose a TSF caret without a Win32 caret.
+    RECT bounds = caret;
+    if (bounds.bottom <= bounds.top) {
+        GUITHREADINFO info{sizeof(info)};
+        if (GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndCaret) {
+            bounds = info.rcCaret;
+            MapWindowPoints(info.hwndCaret, nullptr, reinterpret_cast<POINT*>(&bounds), 2);
+        }
+    }
+    if (bounds.bottom > bounds.top) anchor_ = {bounds.left, bounds.bottom};
+    else if (!popup_ || !IsWindowVisible(popup_)) GetCursorPos(&anchor_);
+    POINT anchor = anchor_;
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const RECT& area = monitor.rcWork;
+    if (!graphics_) {
+        Gdiplus::GdiplusStartupInput startup;
+        if (Gdiplus::GdiplusStartup(&graphics_, &startup, nullptr) != Gdiplus::Ok) return;
+    }
+    HWND field = GetFocus();
+    HWND owner = GetAncestor(field, GA_ROOT);
+    if (popup_ && GetWindow(popup_, GW_OWNER) != owner) {
+        SetWindowLongPtrW(popup_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    }
+    if (!popup_) {
+        popup_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                                 L"STATIC", L"", WS_POPUP | SS_NOPREFIX | SS_NOTIFY, anchor.x, anchor.y, 0, 0,
+                                 owner, nullptr, nullptr, nullptr);
+        if (!popup_) return;
+        if (!SetWindowSubclass(popup_, popupMessage, 1, reinterpret_cast<DWORD_PTR>(this))) {
+            DestroyWindow(popup_);
+            popup_ = nullptr;
+            return;
+        }
+    }
+    const float scale = GetDpiForWindow(field ? field : popup_) / 96.f;
+    const int limit = std::min(820, int((area.right - area.left) / scale) - 2 * shadow);
+    std::wstring label;
+    SIZE size{};
+    targets_.clear();
+    auto bitmap = text_.empty() ? render(status_, hint_, view_, hover_, scale, limit, size, label, targets_)
+                                : render(wide(text_), L"上屏失败    空格重试    Esc 取消", {}, 0, scale, limit, size, label, targets_);
+    if (!bitmap) {
+        ShowWindow(popup_, SW_HIDE);
+        return;
+    }
+    size.cx = std::min(size.cx, area.right - area.left);
+    size.cy = std::min(size.cy, area.bottom - area.top);
+    const LONG offset = LONG(shadow * scale);
+    const LONG spacing = LONG(5 * scale);
+    POINT target{anchor.x - offset, anchor.y + spacing - offset};
+    if (target.y + size.cy > area.bottom) {
+        LONG caretHeight = bounds.bottom > bounds.top ? bounds.bottom - bounds.top : LONG(19 * scale);
+        target.y = anchor.y - caretHeight - spacing - size.cy + offset;
+    }
+    target.x = std::clamp(target.x, area.left, area.right - size.cx);
+    target.y = std::clamp(target.y, area.top, area.bottom - size.cy);
+    HDC source = CreateCompatibleDC(nullptr);
+    auto old = SelectObject(source, bitmap);
+    POINT origin{};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    BOOL updated = UpdateLayeredWindow(popup_, nullptr, &target, &size, source, &origin, 0, &blend, ULW_ALPHA);
+    SelectObject(source, old);
+    DeleteDC(source);
+    if (frame_) DeleteObject(frame_);
+    frame_ = bitmap;
+    SetWindowTextW(popup_, label.c_str());
+    if (!updated) ShowWindow(popup_, SW_HIDE);
+    else if (!IsWindowVisible(popup_)) {
+        SetWindowPos(popup_, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+}
+}  // namespace jizhu

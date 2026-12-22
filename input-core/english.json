@@ -1,0 +1,39 @@
+{
+  "englishWords": [
+    "hello", "world", "china", "welcome", "beautiful", "amazing", "awesome", "programming", "language", "support",
+    "inputmethod", "thanks", "thank", "you", "please", "sorry", "good", "morning", "afternoon", "night",
+    "day", "today", "tomorrow", "yesterday", "happy", "birthday", "love", "nice", "meet", "see",
+    "bye", "yes", "okay", "ok", "this", "that", "these", "those", "what", "where",
+    "when", "how", "why", "who", "which", "with", "from", "and", "the", "for",
+    "your", "have", "are", "was", "were", "will", "would", "could", "should", "can",
+    "like", "want", "need", "help", "open", "close", "save", "file", "edit", "copy",
+    "paste", "search", "text", "input", "keyboard", "english", "chinese", "pinyin", "chat", "message",
+    "email", "work", "home", "school", "time", "name", "first", "last", "test", "testing",
+    "code", "coding", "computer", "software", "developer", "windows", "android", "linux", "macos", "iphone",
+    "apple", "google", "microsoft", "github", "git", "python", "java", "javascript", "typescript", "react",
+    "node", "server", "client", "data", "model", "project", "build", "debug", "release", "chatgpt",
+    "openai", "codex", "api", "usb", "wifi", "office", "excel", "word", "design", "demo",
+    "version", "example", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "abc",
+    "cool", "great", "best", "friend", "i'm", "i'll", "i've", "i'd", "it's", "that's",
+    "let's", "don't", "can't", "won't", "isn't", "didn't", "haven't", "you're", "you'll", "you've",
+    "we're", "we'll", "they're", "there's", "what's", "how's", "i", "it", "is", "in",
+    "if", "us", "we", "hi", "to", "of", "go", "no", "fine", "come",
+    "let", "not", "very", "really", "later", "now", "again", "here", "there", "ready",
+    "all", "about", "people", "his", "her"
+  ],
+  "contextWords": [
+    "a", "an", "am", "as", "at", "be", "by", "do", "he", "me",
+    "my", "on", "or", "she", "so", "up"
+  ],
+  "adaptiveWords": [
+    "you", "can"
+  ],
+  "englishPatterns": [
+    "th", "ck", "ph", "wh", "ght", "tion", "ment", "ness", "able", "ous",
+    "tr", "pr", "pl", "br", "cr", "dr", "fr", "gr", "cl", "fl",
+    "bl", "st", "ss", "tt", "ll", "ff", "oo", "ee"
+  ],
+  "compoundSuffixes": [
+    "ai"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "jizhu-input",
+  "version": "0.8.1",
+  "private": true,
+  "type": "module",
+  "description": "机杼个人输入平台的事件、统计和训练数据核心",
+  "license": "MIT",
+  "author": "Tanner",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "check": "node --check src/db.js && node --check src/server.js && node --check src/time-weight.js"
+  }
+}

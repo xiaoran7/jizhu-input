@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jizhu.input/schemas/voice-event.schema.json",
+  "type": "object",
+  "required": ["event_type", "occurred_at"],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "event_type": { "enum": ["partial_transcript", "final_transcript", "user_correction", "session_completed"] },
+    "occurred_at": { "type": ["string", "number"] },
+    "streaming_text": { "type": ["string", "null"] },
+    "final_text": { "type": ["string", "null"] },
+    "corrected_text": { "type": ["string", "null"] },
+    "payload": { "type": ["object", "array", "string", "number", "boolean", "null"] }
+  },
+  "additionalProperties": false
+}

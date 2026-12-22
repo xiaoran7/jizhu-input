@@ -1,0 +1,14 @@
+---
+name: jizhu
+version: '1.1'
+sort: by_weight
+import_tables: [pinyin_simp]
+...
+机杼	ji zhu	30000
+机杼输入法	ji zhu shu ru fa	20000
+机主	ji zhu	1200
+言灵	yan ling	1000
+Osmat	osmat	1000
+Osmat	ao si ma te	1000
+AgentHub	agenthub	800
+小红书	xiao hong shu	2000

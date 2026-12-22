@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jizhu.input/schemas/input-event.schema.json",
+  "type": "object",
+  "required": ["event_type", "device_id"],
+  "anyOf": [{ "required": ["occurred_at"] }, { "required": ["occurred_at_ms"] }],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "event_type": { "type": "string", "minLength": 1 },
+    "device_id": { "type": "string", "minLength": 1 },
+    "session_id": { "type": ["string", "null"] },
+    "app_id": { "type": ["string", "null"] },
+    "language": { "type": ["string", "null"] },
+    "occurred_at": { "type": ["string", "number"] },
+    "occurred_at_ms": { "type": "integer" },
+    "timezone": { "type": ["string", "null"] },
+    "model_id": { "type": ["string", "null"] },
+    "model_version": { "type": ["string", "null"] },
+    "payload": { "type": ["object", "array", "string", "number", "boolean", "null"] }
+  },
+  "additionalProperties": false
+}

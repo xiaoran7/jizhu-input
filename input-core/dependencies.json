@@ -1,0 +1,38 @@
+{
+  "voice": {
+    "model": "vosk-model-small-cn",
+    "version": "0.22",
+    "windowsSdk": "0.3.45",
+    "androidSdk": "0.3.75"
+  },
+  "sources": {
+    "android": "https://raw.githubusercontent.com/fcitx5-android/prebuilt/3f987c60ae1485a7b2a2cf7db301726af4700f29/",
+    "shared/pinyin_simp.dict.yaml": "https://raw.githubusercontent.com/rime/rime-pinyin-simp/615f87326eb3a03bc529c1e0c63b2f6bd30fa456/pinyin_simp.dict.yaml",
+    "windows/win.7z": "https://github.com/rime/librime/releases/download/1.19.0/rime-1.19.0-Windows-msvc-x64.7z",
+    "models": "https://alphacephei.com/vosk/models/",
+    "windowsSdk": "https://github.com/alphacep/vosk-api/releases/download/",
+    "windows-voice/json.hpp": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp",
+    "windows-voice/json.LICENSE": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT"
+  },
+  "sha256": {
+    "shared/pinyin_simp.dict.yaml": "e341598343a0f0f2035bb1aafc34a7f3bb7887deeecb3f60796262aaa2983e6b",
+    "shared/vosk-model-small-cn-0.22.zip": "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba",
+    "windows-voice/vosk-win64-0.3.45.zip": "f1dcc9cca460630f81ea8f71794f69c80bed6556d2a4e6237b5785e1d2dff34b",
+    "windows-voice/json.hpp": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63",
+    "windows-voice/json.LICENSE": "46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603",
+    "windows/win.7z": "bbe49f598d85f6877637ddc912eb2915cc9e0d3901cf0853d64296ae6606e124",
+    "android/arm64-v8a-libglog.a": "e795b0f687fa221bf1f4d24718b06c5c347859ba9e2a4cfe9f92469f23ffd27d",
+    "android/arm64-v8a-libleveldb.a": "e070afd4eff2392a96976a17c69c66694d6f891ac0177a96b91e9edb4cf6781a",
+    "android/arm64-v8a-libmarisa.a": "572eae47d67aa6915a999658ab7671c99430c9446f8813615a19a0c53dc777a6",
+    "android/arm64-v8a-libopencc.a": "e5f889175425165c4a78d9ecee9b3cd90b0daba15764c0813a2888a725b633e7",
+    "android/arm64-v8a-librime.a": "27c157d9080fabf5ab0261d3fdb40e02ba0c177c3db24196f7c5217e6be72db8",
+    "android/arm64-v8a-libyaml-cpp.a": "5a3a443dd099e543db6e5a79f1bd01258b52c379d4c20394ae81396c8a941ba0",
+    "android/rime_api.h": "6eb5629162c44761e7b878f1b122f464de5c8685bd3cd5ac1e8519badc6d6424",
+    "android/x86_64-libglog.a": "7825fa0cfcdd9890a7215e95428ef2b185c30012a40437e5513a8f607c10633a",
+    "android/x86_64-libleveldb.a": "b2b545ff3b5dda82d959196f91e16aebca3e5aaaeb3a274c6a353fd4bd2905ad",
+    "android/x86_64-libmarisa.a": "121ea01c7997f333a16646b581259196ae4fd6b6b6284e56a9d49f6cb8d4b368",
+    "android/x86_64-libopencc.a": "74fc96b9303c92dbed06f7919e32aebe584a7571c17b1db143cd13e628873d33",
+    "android/x86_64-librime.a": "2be593298baf9b017befb61d6a94263fb6649dbd8d45c43ae1119b3c3ee3f91a",
+    "android/x86_64-libyaml-cpp.a": "039ab3ad0eff99daf3c1d6e710483cab4079f6b6f7d6fd58b81f8899c849d68a"
+  }
+}

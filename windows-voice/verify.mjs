@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import dependencies from '../input-core/dependencies.json' with { type: 'json' };
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { closeDatabase, getStatistics, getVoiceSession, listVoiceEvents, openDatabase } from '../src/db.js';
+import { createInputServer } from '../src/server.js';
+
+const { voice: config } = dependencies;
+const modelName = config.model + '-' + config.version;
+const [program, wav, tsfHost] = process.argv.slice(2);
+const sandbox = mkdtempSync(path.join(tmpdir(), 'jizhu-voice-'));
+const ledger = path.join(sandbox, 'Jizhu', 'Input', 'voice-events.ndjson');
+const bundles = () => readFileSync(ledger, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+const database = openDatabase(path.join(sandbox, 'server'));
+const token = 'voice-test-' + crypto.randomUUID();
+const service = createInputServer({ database, token });
+const run = promisify(execFile);
+let calls = 0;
+let disconnectAt = 0;
+let badReceipt = false;
+let onFirstUpload;
+
+// Exercise real WinHTTP and the production handlers. Lose the connection
+// after accepting the transcript, before acknowledging the correction.
+const endpoint = createServer((request, response) => {
+  if (++calls === disconnectAt) {
+    request.socket.destroy();
+  } else if (badReceipt) {
+    request.resume();
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end('{"session_id":"not-the-sent-session"}');
+  } else if (onFirstUpload) {
+    onFirstUpload();
+    onFirstUpload = undefined;
+    setTimeout(() => service.emit('request', request, response), 500);
+  } else {
+    service.emit('request', request, response);
+  }
+});
+endpoint.listen(0, '127.0.0.1');
+await once(endpoint, 'listening');
+const server = 'http://127.0.0.1:' + endpoint.address().port;
+
+function voice(args, url = server, credential = token, modelEnv = {}) {
+  return run(program, args, {
+    windowsHide: true, timeout: 45000, encoding: 'utf8',
+    env: { ...process.env, LOCALAPPDATA: sandbox, JIZHU_VOICE_SERVER: url,
+      JIZHU_API_TOKEN: credential, JIZHU_VOICE_MODEL: '', JIZHU_VOICE_WAV: '',
+      JIZHU_VOICE_MODEL_ID: '', JIZHU_VOICE_MODEL_VERSION: '', ...modelEnv }
+  });
+}
+
+function assertDelivered(bundle) {
+  const { session, events } = bundle;
+  const stored = getVoiceSession(database, session.session_id);
+  assert.equal(stored.status, 'completed');
+  assert.equal(stored.started_at_ms, Date.parse(session.started_at));
+  assert.equal(stored.model_id, config.model);
+  assert.equal(stored.model_version, 'vosk-' + config.windowsSdk + '+' + modelName);
+  const actual = listVoiceEvents(database, session.session_id, { toMs: Date.now() + 1000 });
+  assert.deepEqual(actual.map(e => e.event_id), events.map(e => e.event_id));
+  assert.deepEqual(actual.map(e => e.occurred_at_ms), events.map(e => Date.parse(e.occurred_at)));
+  assert.equal(actual[0].final_text, events[0].final_text);
+  assert.equal(actual[1].corrected_text, events[1].corrected_text ?? null);
+}
+
+try {
+  const audio = ['--wav', wav];
+  const edit = [...audio, '--edit', '机杼，今天下午开会。 "资料" \\'];
+  const local = await voice(audio, '');
+  assert.match(local.stdout, /^\[partial\] .+/m);
+  assert.equal(calls, 0);
+  const [onlyHere] = bundles();
+  assert.equal(onlyHere.sync_server, undefined);
+  assert.deepEqual(onlyHere.events.map(e => e.event_type), ['final_transcript', 'session_completed']);
+
+  disconnectAt = 3;
+  await voice(edit, server + '/');
+  const interrupted = bundles()[1];
+  assert.match(onlyHere.session.device_id, /^\{[0-9a-f-]{36}\}$/i);
+  assert.equal(interrupted.session.device_id, onlyHere.session.device_id);
+  assert.equal(interrupted.sync_server, server);
+  assert.equal(interrupted.events[1].corrected_text, edit.at(-1));
+  assert.equal(calls, 7);
+  assertDelivered(interrupted);
+  assert.equal(getVoiceSession(database, onlyHere.session.session_id), null);
+
+  await assert.rejects(voice(edit, server, 'invalid'), /denied access/);
+  const failed = bundles()[2];
+  assert.equal(getVoiceSession(database, failed.session.session_id), null);
+  assert.equal(calls, 8);
+  await voice(['--sync'], server + '/different-installation');
+  assert.equal(calls, 8);
+  await assert.rejects(voice(['--sync', '--server', server], server + '/different-installation'), /denied access/);
+  await assert.rejects(voice(['--sync', '--server', server], ''), /denied access/);
+  badReceipt = true;
+  await assert.rejects(voice(['--sync']), /upload pending/);
+  badReceipt = false;
+
+  // A later ordinary invocation replays the original IDs without a manual retry.
+  await voice(audio);
+  assertDelivered(failed);
+  assertDelivered(bundles()[3]);
+  assert.equal(bundles().length, 4);
+  assert.equal(getStatistics(database, { toMs: Date.now() + 1000 }).voice.event_count, 8);
+  const requests = calls;
+  await voice(['--sync']);
+  assert.equal(calls, requests);
+  assert.ok(!readFileSync(ledger, 'utf8').includes(token));
+
+  // Start a second process while the first session POST is awaiting its receipt.
+  await assert.rejects(voice(audio, server, 'invalid'), /denied access/);
+  const pending = bundles().at(-1);
+  const before = calls;
+  const started = Promise.withResolvers();
+  onFirstUpload = started.resolve;
+  const first = voice(['--sync']);
+  await Promise.race([started.promise, first]);
+  assert.equal(onFirstUpload, undefined);
+  await Promise.all([first, voice(['--sync'])]);
+  assert.equal(calls - before, 1 + pending.events.length);
+  assertDelivered(pending);
+  const receipts = readFileSync(path.join(path.dirname(ledger), 'voice-uploaded.ids'), 'utf8');
+  assert.equal(receipts.split(/\r?\n/).filter(id => id === pending.session.session_id).length, 1);
+  const modelPath = path.join(path.dirname(program), 'model', modelName);
+  await voice([...audio, '--model', modelPath], '');
+  const custom = bundles().at(-1).session;
+  assert.equal(custom.model_id, 'vosk-custom');
+  assert.equal(custom.model_version, undefined);
+  assert.ok(!JSON.stringify(custom).includes(path.basename(modelPath)));
+  await voice(audio, '', token, {
+    JIZHU_VOICE_MODEL: modelPath, JIZHU_VOICE_MODEL_ID: 'test-model', JIZHU_VOICE_MODEL_VERSION: 'test-version'
+  });
+  const labeled = bundles().at(-1).session;
+  assert.equal(labeled.model_id, 'test-model');
+  assert.equal(labeled.model_version, 'test-version');
+  console.log('Vosk, recovery, isolation, 401, receipt validation and concurrent sync passed');
+
+  if (tsfHost) {
+    // The editor must be usable and the DLL unloadable during a retry.
+    const start = calls;
+    disconnectAt = start + 3;
+    const result = await run(path.resolve(tsfHost), [path.resolve(wav), server], {
+      cwd: path.dirname(path.resolve(tsfHost)), windowsHide: true, timeout: 60000,
+      env: { ...process.env, JIZHU_API_TOKEN: token }
+    });
+    assert.equal(calls, start + 7);
+    const rows = database.prepare('SELECT * FROM voice_sessions WHERE app_id = ?').all('composer_test.exe');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].status, 'completed');
+    const events = listVoiceEvents(database, rows[0].session_id, { toMs: Date.now() + 1000 });
+    assert.deepEqual(events.map(event => event.event_type), ['final_transcript', 'user_correction', 'session_completed']);
+    assert.equal(events[1].corrected_text, '机杼，' + events[0].final_text);
+    process.stdout.write(result.stdout);
+  }
+} finally {
+  await new Promise(resolve => endpoint.close(resolve));
+  closeDatabase(database);
+  rmSync(sandbox, { recursive: true, force: true });
+}

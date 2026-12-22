@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jizhu.input/schemas/osmat-manifest.schema.json",
+  "type": "object",
+  "required": ["protocol", "service", "version", "access", "raw_data", "capabilities", "endpoints"],
+  "properties": {
+    "protocol": { "const": "jizhu-input.osmat.v1" },
+    "service": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "minLength": 1 },
+    "access": { "const": "user_authorized_bearer" },
+    "raw_data": {
+      "type": "object",
+      "required": ["immutable", "occurred_at", "received_at"],
+      "properties": {
+        "immutable": { "const": true },
+        "occurred_at": { "const": "preserved_on_events" },
+        "received_at": { "const": "preserved_on_server" }
+      },
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "object",
+      "required": ["input_events", "voice_sessions", "statistics", "training_samples"],
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string" }
+      }
+    },
+    "endpoints": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    }
+  },
+  "additionalProperties": false
+}

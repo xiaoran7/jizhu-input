@@ -1,0 +1,838 @@
+#include "jizhu_tsf.h"
+#include "text_store.h"
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+namespace fs = std::filesystem;
+
+// Supply foreground routing locally without registering or changing the user's IME.
+struct Host final : ITfThreadMgr, ITfKeystrokeMgr {
+    ITfKeyEventSink* sink = nullptr;
+    EditorContext* current = nullptr;
+    bool preserved = false;
+    ULONG references = 1;
+    HRESULT QueryInterface(REFIID id, void** out) override {
+        if (id == IID_ITfKeystrokeMgr) *out = static_cast<ITfKeystrokeMgr*>(this);
+        else if (id == IID_ITfThreadMgr || id == IID_IUnknown) *out = static_cast<ITfThreadMgr*>(this);
+        else return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    ULONG AddRef() override { return ++references; }
+    ULONG Release() override { return --references; }
+    HRESULT AdviseKeyEventSink(TfClientId id, ITfKeyEventSink* target, BOOL foreground) override {
+        assert(id == 42 && foreground && !sink);
+        sink = target;
+        sink->AddRef();
+        return S_OK;
+    }
+    HRESULT UnadviseKeyEventSink(TfClientId id) override {
+        assert(id == 42 && sink);
+        sink->Release();
+        sink = nullptr;
+        return S_OK;
+    }
+    HRESULT Activate(TfClientId*) override { return E_NOTIMPL; }
+    HRESULT Deactivate() override { return E_NOTIMPL; }
+    HRESULT CreateDocumentMgr(ITfDocumentMgr**) override { return E_NOTIMPL; }
+    HRESULT EnumDocumentMgrs(IEnumTfDocumentMgrs**) override { return E_NOTIMPL; }
+    HRESULT GetFocus(ITfDocumentMgr** out) override {
+        *out = current ? current->document : nullptr;
+        if (*out) (*out)->AddRef();
+        return *out ? S_OK : S_FALSE;
+    }
+    HRESULT SetFocus(ITfDocumentMgr*) override { return E_NOTIMPL; }
+    HRESULT AssociateFocus(HWND, ITfDocumentMgr*, ITfDocumentMgr**) override { return E_NOTIMPL; }
+    HRESULT IsThreadFocus(BOOL* focused) override { *focused = current != nullptr; return S_OK; }
+    HRESULT GetFunctionProvider(REFCLSID, ITfFunctionProvider**) override { return E_NOTIMPL; }
+    HRESULT EnumFunctionProviders(IEnumTfFunctionProviders**) override { return E_NOTIMPL; }
+    HRESULT GetGlobalCompartment(ITfCompartmentMgr**) override { return E_NOTIMPL; }
+    HRESULT GetForeground(CLSID*) override { return E_NOTIMPL; }
+    HRESULT TestKeyDown(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    HRESULT TestKeyUp(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    HRESULT KeyDown(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    HRESULT KeyUp(WPARAM, LPARAM, BOOL*) override { return E_NOTIMPL; }
+    HRESULT GetPreservedKey(ITfContext*, const TF_PRESERVEDKEY*, GUID*) override { return E_NOTIMPL; }
+    HRESULT IsPreservedKey(REFGUID, const TF_PRESERVEDKEY*, BOOL*) override { return E_NOTIMPL; }
+    HRESULT PreserveKey(TfClientId client, REFGUID id, const TF_PRESERVEDKEY* key, const WCHAR*, ULONG) override {
+        assert(!preserved && client == 42 && id == GUID_JIZHU_DICTATION);
+        assert(key->uVKey == 'J' && key->uModifiers == (TF_MOD_CONTROL | TF_MOD_ALT));
+        preserved = true;
+        return S_OK;
+    }
+    HRESULT UnpreserveKey(REFGUID id, const TF_PRESERVEDKEY*) override {
+        assert(preserved && id == GUID_JIZHU_DICTATION);
+        preserved = false;
+        return S_OK;
+    }
+    HRESULT SetPreservedKeyDescription(REFGUID, const WCHAR*, ULONG) override { return E_NOTIMPL; }
+    HRESULT GetPreservedKeyDescription(REFGUID, BSTR*) override { return E_NOTIMPL; }
+    HRESULT SimulatePreservedKey(ITfContext*, REFGUID, BOOL*) override { return E_NOTIMPL; }
+};
+
+HWND popupWindow() {
+    HWND found = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM data) -> BOOL {
+        if (!IsWindowVisible(window) || !(GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) return TRUE;
+        *reinterpret_cast<HWND*>(data) = window;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+
+std::wstring popup() {
+    wchar_t buffer[512]{};
+    if (auto window = popupWindow()) GetWindowTextW(window, buffer, std::size(buffer));
+    return buffer;
+}
+
+template <typename Check>
+void waitFor(Check check) {
+    const auto deadline = GetTickCount64() + 25000;
+    while (!check()) {
+        if (GetTickCount64() >= deadline) {
+            std::wcerr << L"Timed out, popup: " << popup() << L'\n';
+            std::abort();
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+    }
+}
+
+int wmain(int argc, wchar_t** argv) {
+    assert((argc == 2 || argc == 3) && fs::is_regular_file(argv[1]));
+    assert(SetEnvironmentVariableW(L"JIZHU_VOICE_WAV", fs::absolute(argv[1]).c_str()));
+    if (argc == 3) {
+        assert(std::wstring(argv[2]).starts_with(L"http://127.0.0.1:"));
+        assert(SetEnvironmentVariableW(L"JIZHU_VOICE_SERVER", argv[2]));
+    } else {
+        SetEnvironmentVariableW(L"JIZHU_VOICE_SERVER", nullptr);
+        SetEnvironmentVariableW(L"JIZHU_API_TOKEN", nullptr);
+    }
+    SetEnvironmentVariableW(L"JIZHU_VOICE_MODEL", nullptr);
+    assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
+    const auto sandbox = fs::current_path() / ("test-profile-" + std::to_string(GetCurrentProcessId()));
+    assert(fs::create_directory(sandbox));
+    assert(SetEnvironmentVariableW(L"LOCALAPPDATA", sandbox.c_str()));
+    auto library = LoadLibraryW((fs::current_path() / "jizhu-tsf.dll").c_str());
+    assert(library);
+    auto factory = reinterpret_cast<HRESULT (*)(REFCLSID, REFIID, void**)>(GetProcAddress(library, "DllGetClassObject"));
+    auto unload = reinterpret_cast<HRESULT (*)()>(GetProcAddress(library, "DllCanUnloadNow"));
+    assert(factory && unload && GetProcAddress(library, "DllRegisterServer") && GetProcAddress(library, "DllUnregisterServer"));
+    IClassFactory* creator = nullptr;
+    assert(factory(CLSID_JIZHU_TSF, IID_IClassFactory, reinterpret_cast<void**>(&creator)) == S_OK);
+    ITfTextInputProcessor* ime = nullptr;
+    assert(creator->CreateInstance(nullptr, IID_ITfTextInputProcessor, reinterpret_cast<void**>(&ime)) == S_OK);
+    creator->Release();
+    Host manager;
+    assert(ime->Activate(&manager, 42) == S_OK);
+    auto keys = manager.sink;
+    assert(keys);
+    ITfThreadMgrEx* native = nullptr;
+    assert(CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfThreadMgrEx,
+                            reinterpret_cast<void**>(&native)) == S_OK);
+    TfClientId owner = 0;
+    assert(native->ActivateEx(&owner, TF_TMAE_NOACTIVATETIP | TF_TMAE_NOACTIVATEKEYBOARDLAYOUT) == S_OK);
+    EditorContext first(native, owner), second(native, owner);
+    auto press = [&](WPARAM key, bool expect = true) {
+        BOOL eaten = FALSE;
+        assert(keys->OnTestKeyDown(first.context, key, 0, &eaten) == S_OK);
+        if (bool(eaten) != expect) std::cerr << "Unexpected key " << key << " eaten=" << eaten << '\n';
+        assert(bool(eaten) == expect);
+        if (expect) {
+            assert(keys->OnKeyDown(first.context, key, 0, &eaten) == S_OK && eaten);
+        }
+    };
+    auto type = [&](const std::string& pinyin) { for (char key : pinyin) press(key); };
+    press(VK_SPACE, false);
+    press(VK_BACK, false);
+    press(VK_F1, false);
+    first.deny_lock = true;
+    press('X', false);
+    first.deny_lock = false;
+    const auto field = GetFocus();
+    manager.current = &first;
+    RECT area{};
+    assert(SystemParametersInfo(SPI_GETWORKAREA, 0, &area, 0));
+    first.caret = {area.right - 20, area.bottom - 32, area.right - 19, area.bottom - 12};
+    type("TUCNEG");
+    assert(popup().find(L"2 纠错 tuceng") != std::wstring::npos && popup().find(L"2 图层") != std::wstring::npos);
+    press(VK_ESCAPE);
+    type("NIIHAO");
+    auto panel = popupWindow();
+    RECT rect{};
+    assert(panel && GetWindowRect(panel, &rect));
+    assert(!(GetWindowLong(panel, GWL_EXSTYLE) & WS_EX_TOPMOST));
+    assert(rect.right <= area.right && rect.left >= area.left && rect.bottom <= first.caret.bottom);
+    assert(popup().find(L"1 纠错 nihao") != std::wstring::npos && popup().find(L"1 你好") != std::wstring::npos);
+    press(VK_ESCAPE);
+    first.caret = {area.left + 60, area.top + 60, area.left + 61, area.top + 80};
+    type("NIHAOSHIIJIE");
+    assert(GetWindowRect(panel, &rect) && rect.top >= first.caret.top && rect.left < first.caret.left);
+    assert(popup().find(L"1 你好世界") != std::wstring::npos);
+    OffsetRect(&first.caret, 40, 30);
+    RECT moved{};
+    waitFor([&] { return GetWindowRect(panel, &moved) && moved.top == rect.top + 30; });
+    assert(moved.left == rect.left + 40 && GetFocus() == field);
+    first.scope = IS_PASSWORD;
+    waitFor([] { return popup().empty(); });
+    first.scope = IS_DEFAULT;
+    type("ZHONGGUOO");
+    assert(popup().find(L"1 中国    2 中国哦") != std::wstring::npos);
+    press(VK_BACK);
+    assert(popup().find(L"1 中国 ") != std::wstring::npos && popup().find(L"纠错") == std::wstring::npos);
+    press(VK_ESCAPE);
+    type("JINTTIAN");
+    assert(popup().find(L"1 今天 ") != std::wstring::npos);
+    manager.current = &second;
+    waitFor([] { return popup().empty(); });
+    manager.current = &first;
+    first.caret = {};
+    type("WDWDAD");
+    const auto window = popupWindow();
+    assert(window && GetFocus() == field);
+    const auto firstPage = popup();
+    assert(firstPage.find(L"w d w da d") != std::wstring::npos);
+    assert(firstPage.find(L"1 我的伟大的") != std::wstring::npos && firstPage.find(L"9 ") != std::wstring::npos);
+    assert(firstPage.find(L"‹") == std::wstring::npos && firstPage.ends_with(L"›"));
+    press(VK_NEXT);
+    assert(popup().find(L"‹") != std::wstring::npos && GetFocus() == field);
+    press(VK_PRIOR);
+    assert(popup() == firstPage);
+    press(VK_ESCAPE);
+    assert(!IsWindowVisible(window) && GetWindowTextLengthW(window) == 0);
+    type("NIHAOSHIJIE");
+    press('2');
+    assert(first.contents().empty());
+    press(VK_LEFT);
+    press(VK_LEFT);
+    assert(popup().find(L"1 世界 ") != std::wstring::npos);
+    press(VK_BACK);
+    assert(popup().find(L"你好shiie") != std::wstring::npos);
+    press('J');
+    assert(popup().find(L"1 世界 ") != std::wstring::npos);
+    press(VK_NEXT);
+    press(VK_DOWN);
+    auto segmentPage = popup();
+    assert(segmentPage.find(L"‹") != std::wstring::npos && segmentPage.find(L"选中 2") != std::wstring::npos);
+    press(VK_END);
+    assert(popup() == segmentPage);
+    press(VK_PRIOR);
+    press(VK_SPACE);
+    assert(first.contents() == L"你好世界");
+    type("JI");
+    BOOL eaten = FALSE;
+    assert(keys->OnTestKeyDown(second.context, VK_SPACE, 0, &eaten) == S_OK && !eaten);
+    press(VK_SPACE, false);
+    type("JIZHI");
+    press(VK_BACK);
+    press('U');
+    press(VK_NEXT);
+    press(VK_PRIOR);
+    first.reject = true;
+    press('1');
+    assert(first.contents() == L"你好世界" && popup().find(L"空格重试") != std::wstring::npos);
+    first.reject = false;
+    press(VK_SPACE);
+    assert(first.contents() == L"你好世界机杼");
+    type("JINTIANXIAWUKAIHUI");
+    press(VK_SPACE);
+    assert(first.contents() == L"你好世界机杼今天下午开会");
+    type("ABC");
+    press(VK_RETURN);
+    assert(first.contents().ends_with(L"abc"));
+    type("OSMAT");
+    press(VK_ESCAPE);
+    press(VK_SPACE, false);
+    const auto ledger = sandbox / "Jizhu/Input/voice-events.ndjson";
+    const auto baseline = first.contents();
+    manager.current = &first;
+    assert(manager.preserved);
+    auto shortcut = [&](bool expected = true) {
+        BOOL handled = FALSE;
+        assert(keys->OnPreservedKey(first.context, GUID_JIZHU_DICTATION, &handled) == S_OK && bool(handled) == expected);
+    };
+    assert(keys->OnPreservedKey(first.context, GUID_JIZHU_PROFILE, &eaten) == S_OK && !eaten);
+    first.deny_lock = true;
+    shortcut(false);
+    first.deny_lock = false;
+    for (auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN,
+                       IS_ALPHANUMERIC_PIN_SET, IS_LOGINNAME, IS_EMAIL_USERNAME, IS_EMAIL_SMTPEMAILADDRESS,
+                       IS_EMAILNAME_OR_ADDRESS, IS_URL, IS_PHRASELIST, static_cast<InputScope>(99)}) {
+        first.scope = scope;
+        shortcut(false);
+        press('A', false);
+    }
+    first.scope = IS_DEFAULT;
+    using ScopeResult = EditorContext::ScopeResult;
+    for (auto result : {ScopeResult::missing, ScopeResult::emptyValue, ScopeResult::wrongType,
+                        ScopeResult::failed, ScopeResult::emptyList, ScopeResult::mixed}) {
+        first.scopeResult = result;
+        shortcut(false);
+        press('A', false);
+    }
+    first.scopeResult = ScopeResult::normal;
+    first.scope = IS_TEXT;
+    type("JI");
+    shortcut(false);
+    assert(!popup().empty());
+    first.scopeResult = ScopeResult::missing;
+    shortcut(false);
+    assert(popup().empty());
+    first.scopeResult = ScopeResult::normal;
+    type("JI");
+    assert(keys->OnTestKeyDown(first.context, VK_SPACE, 0, &eaten) == S_OK && eaten);
+    first.scopeResult = ScopeResult::missing;
+    assert(keys->OnKeyDown(first.context, VK_SPACE, 0, &eaten) == S_OK && !eaten);
+    first.scopeResult = ScopeResult::normal;
+    press(VK_SPACE, false);
+    assert(popup().empty());
+    shortcut();
+    first.scopeResult = ScopeResult::emptyList;
+    press(VK_RETURN, false);
+    first.scopeResult = ScopeResult::normal;
+    assert(popup().empty() && first.contents() == baseline && !fs::exists(ledger));
+    first.scope = IS_DEFAULT;
+    shortcut();
+    press(VK_ESCAPE);
+    assert(popup().empty());
+    shortcut();
+    manager.current = &second;
+    waitFor([] { return popup().empty(); });
+    manager.current = &first;
+    assert(first.contents() == baseline && second.contents().empty() && !fs::exists(ledger));
+
+    BYTE state[256]{};
+    assert(GetKeyboardState(state));
+    auto shift = [&](bool pressed) {
+        state[VK_SHIFT] = pressed ? 128 : 0;
+        assert(SetKeyboardState(state));
+    };
+    auto releaseShift = [&](WPARAM key, bool expected) {
+        shift(false);
+        auto before = first.contents();
+        assert(keys->OnTestKeyUp(first.context, key, 0, &eaten) == S_OK && bool(eaten) == expected);
+        assert(first.contents() == before);
+        if (expected) assert(keys->OnKeyUp(first.context, key, 0, &eaten) == S_OK && eaten);
+    };
+
+    auto dictate = [&] {
+        shortcut();
+        waitFor([] {
+            const auto label = popup();
+            return label.find(L"说完了") != std::wstring::npos && label.find(L"正在听") == std::wstring::npos;
+        });
+        assert(first.contents() == baseline);
+        press(VK_RETURN);
+        waitFor([] { return popup().find(L"改稿") != std::wstring::npos; });
+    };
+    dictate();
+    assert(keys->OnTestKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && eaten);
+    first.scopeResult = ScopeResult::wrongType;
+    assert(keys->OnKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && !eaten);
+    assert(first.contents() == baseline && popup().empty() && !fs::exists(ledger));
+    first.scopeResult = ScopeResult::normal;
+    dictate();
+    assert(keys->OnKeyDown(first.context, VK_RETURN, 1L << 30, &eaten) == S_OK && eaten);
+    auto preview = popup();
+    const auto original = preview.substr(2, preview.find(L"│") - 2);
+    assert(!original.empty() && !fs::exists(ledger));
+    press(VK_HOME);
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    type("NI");
+    shift(true);
+    press(VK_SHIFT);
+    releaseShift(VK_SHIFT, true);
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    assert(popup().find(L"“ni”") != std::wstring::npos && first.contents() == baseline);
+    for (int i = 0; i < 4; ++i) press(VK_BACK);
+    type("JIZHU");
+    press(VK_SPACE);
+    press(VK_OEM_COMMA);
+    press(VK_END);
+    press(VK_OEM_PERIOD);
+    press(VK_BACK);
+    const auto edited = L"机杼，" + original;
+    assert(popup().find(edited) != std::wstring::npos && first.contents() == baseline);
+    first.deny_lock = true;
+    press(VK_RETURN);
+    assert(first.contents() == baseline && !fs::exists(ledger) && popup().find(L"重试") != std::wstring::npos);
+    first.deny_lock = false;
+    first.reject = true;
+    press(VK_RETURN);
+    assert(first.contents() == baseline && !fs::exists(ledger) && popup().find(L"重试") != std::wstring::npos);
+    first.reject = false;
+    press(VK_RETURN);
+    assert(first.contents() == baseline + edited && second.contents().empty());
+    type("NI");
+    press(VK_ESCAPE);
+    waitFor([&] { return fs::exists(ledger) && fs::file_size(ledger) > 0; });
+    std::ifstream voices(ledger);
+    std::string bundle;
+    assert(std::getline(voices, bundle));
+    assert(bundle.find("\"corrected_text\":\"机杼，") != std::string::npos);
+    assert(bundle.find("\"app_id\":\"composer_test.exe\"") != std::string::npos);
+    assert(bundle.find("session_completed") != std::string::npos && !std::getline(voices, bundle));
+    voices.close();
+    std::ifstream events(sandbox / "Jizhu/Input/input-events.ndjson");
+    std::string row;
+    int count = 0;
+    while (std::getline(events, row)) {
+        assert(row.find("\"candidate_accepted\"") != std::string::npos && row.find("\"model_id\":\"librime\"") != std::string::npos);
+        if (count == 1) assert(row.find("\"candidate\":\"机杼\"") != std::string::npos);
+        count++;
+    }
+    events.close();
+    assert(count == 3);
+
+    auto click = [&](int x, int y, bool dragOut = false) {
+        auto window = popupWindow();
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        float scale = GetDpiForWindow(window) / 96.f;
+        int left = (x < 0 ? bounds.right : 0) + int(x * scale);
+        assert(SendMessage(window, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE);
+        LPARAM point = MAKELPARAM(left, int(y * scale));
+        auto before = popup();
+        SendMessage(window, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        assert(popup() == before);
+        SendMessage(window, WM_LBUTTONUP, 0, dragOut ? MAKELPARAM(-2, -2) : point);
+        assert(GetFocus() == field && GetCapture() != window);
+    };
+    assert(!(GetWindowLong(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT));
+    type("WDWDAD");
+    click(-33, 30, true);
+    assert(popup().find(L"‹") == std::wstring::npos);
+    click(-33, 30);
+    assert(popup().find(L"1 我对") != std::wstring::npos);
+    click(35, 65);
+    assert(popup().find(L"我对w") != std::wstring::npos);
+    press(VK_BACK);
+    assert(popup().find(L"1 我的伟大的") != std::wstring::npos);
+    press(VK_NEXT);
+    press('1');
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"我对伟大的"));
+    type("ER");
+    press(VK_NEXT);
+    for (int i = 0; i < 20 && popup().ends_with(L"›"); ++i) press(VK_NEXT);
+    assert(!popup().ends_with(L"›"));
+    auto last = popup();
+    press(VK_NEXT);
+    assert(last == popup());
+    auto pos = last.find(L"    1 ") + 6;
+    auto expected = last.substr(pos, last.find(L"    ", pos) - pos);
+    click(35, 65);
+    assert(!expected.empty() && first.contents().ends_with(expected));
+    type("ER");
+    first.scope = IS_PASSWORD;
+    click(35, 65);
+    assert(popup().empty() && first.contents().ends_with(expected));
+    first.scope = IS_TEXT;
+    type("HELLO");
+    press(VK_SPACE);
+    type("WORLD");
+    press('1');
+    assert(first.contents().ends_with(L"hello world"));
+    type("TEST");
+    press(VK_OEM_PERIOD);
+    assert(first.contents().ends_with(L"test."));
+    type("YOU");
+    press('2');
+    assert(first.contents().ends_with(L"有"));
+    type("NIHAOHELLO");
+    press(VK_SPACE);
+    type("HELLOZHONGGUO");
+    press('1');
+    assert(first.contents().ends_with(L"你好hellohello中国"));
+    shift(true);
+    press('H');
+    shift(false);
+    type("ELLO");
+    press(VK_RETURN);
+    assert(first.contents().ends_with(L"Hello"));
+    type("HE");
+    assert(popup().find(L"1 he ") != std::wstring::npos);
+    press(VK_ESCAPE);
+    type("JIZHI");
+    assert(popup().find(L"1 机制") != std::wstring::npos);
+    assert(popup().find(L"2 纠错 jizhu") != std::wstring::npos);
+    press('2');
+    assert(first.contents().ends_with(L"Hello机杼"));
+    type("JIZHI");
+    press(VK_ESCAPE);
+    assert(first.contents().ends_with(L"Hello机杼"));
+    type("JIZHUSHURUFA");
+    press(VK_SPACE);
+    type("JIZHUSH");
+    auto completion = popup().find(L" 补全 jizhushurufa");
+    assert(completion != std::wstring::npos);
+    press(popup()[completion - 1]);
+    assert(first.contents().ends_with(L"机杼输入法机杼输入法"));
+    auto choose = [&](const std::wstring& word) {
+        auto label = popup();
+        auto pos = label.find(L" " + word + L"    ");
+        assert(pos != std::wstring::npos && pos && label[pos - 1] >= '1' && label[pos - 1] <= '9');
+        press(label[pos - 1]);
+    };
+    type("JIZHU");
+    choose(L"记住");
+    assert(first.contents().ends_with(L"记住"));
+    type("JIZHU");
+    choose(L"记住");
+    assert(first.contents().ends_with(L"记住记住"));
+    type("JIZHU");
+    assert(popup().find(L"1 记住") != std::wstring::npos);
+    press(VK_ESCAPE);
+    ime->Deactivate();
+    assert(ime->Activate(&manager, 42) == S_OK);
+    keys = manager.sink;
+    type("JIZU");
+    assert(popup().find(L"纠错 jizhu") != std::wstring::npos);
+    assert(popup().find(L"2 记住") != std::wstring::npos);
+    press('2');
+    assert(first.contents().ends_with(L"记住记住记住"));
+    type("JIZHUU");
+    assert(popup().find(L"1 记住") != std::wstring::npos);
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"记住记住记住记住"));
+    type("TUUCENG");
+    first.reject = true;
+    press(VK_OEM_COMMA);
+    assert(popup().find(L"图层，") != std::wstring::npos);
+    first.reject = false;
+    press(VK_SPACE);
+    press(VK_OEM_PERIOD);
+    assert(first.contents().ends_with(L"图层，。"));
+    type("TUCENG");
+    press(VK_DOWN);
+    press(VK_LEFT);
+    press(VK_RIGHT);
+    press(VK_PRIOR);
+    press(VK_F1, false);
+    assert(popup().find(L"选中 2") != std::wstring::npos);
+    shift(true);
+    press(VK_SPACE);
+    shift(false);
+    assert(first.contents().ends_with(L"涂层"));
+    type("NIHXAO");
+    press(VK_LEFT);
+    press(VK_LEFT);
+    press(VK_BACK);
+    assert(popup().find(L"1 你好 ") != std::wstring::npos);
+    press(VK_END);
+    press(VK_SPACE);
+    type("NIHAOS");
+    assert(popup().find(L"纠错 nihao") == std::wstring::npos);
+    choose(L"你好");
+    assert(popup().find(L"你好s") != std::wstring::npos);
+    type("HIJIE");
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"你好世界"));
+    type("XTUCENG");
+    press(VK_HOME);
+    press(VK_BACK);
+    press(VK_DELETE);
+    press(VK_END);
+    press(VK_DELETE);
+    press(VK_RETURN);
+    assert(first.contents().ends_with(L"你好世界tuceng"));
+    type("HAO");
+    press(VK_HOME);
+    press('N');
+    press('I');
+    press(VK_RIGHT);
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"你好"));
+    type("ER");
+    auto scroll = [&](int delta) { SendMessage(popupWindow(), WM_MOUSEWHEEL, MAKEWPARAM(0, delta), 0); };
+    scroll(-WHEEL_DELTA / 8);
+    assert(popup().find(L"‹") == std::wstring::npos);
+    scroll(-7 * WHEEL_DELTA / 8);
+    assert(popup().find(L"‹") != std::wstring::npos);
+    press(VK_OEM_MINUS);
+    assert(popup().find(L"‹") == std::wstring::npos);
+    press(VK_OEM_PLUS);
+    press(VK_UP);
+    assert(popup().find(L"选中 9") != std::wstring::npos);
+    press(VK_DOWN);
+    auto secondPage = popup();
+    auto start = secondPage.find(L"    1 ") + 6;
+    auto tenth = secondPage.substr(start, secondPage.find(L"    ", start) - start);
+    press(VK_NUMPAD1);
+    assert(first.contents().ends_with(tenth) && popup().empty());
+    type("TUCNEG");
+    assert(popup().find(L"纠错 tuceng") != std::wstring::npos);
+    press(VK_ESCAPE);
+    type("HELLOO");
+    press('2');
+    assert(first.contents().ends_with(L"hello"));
+    type("XI");
+    press(VK_OEM_7);
+    press(VK_OEM_7);
+    type("AN");
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"西安"));
+    type("NIHAO");
+    shift(true);
+    press(VK_OEM_2);
+    shift(false);
+    assert(first.contents().ends_with(L"你好？"));
+    type("HELLO");
+    press(VK_OEM_2);
+    type("DON");
+    press(VK_OEM_7);
+    press('T');
+    press(VK_SPACE);
+    type("CODE");
+    shift(true);
+    press('2');
+    press('A');
+    press('I');
+    shift(false);
+    press('0');
+    assert(first.contents().ends_with(L"hello/don't code@AI0"));
+    type("THIS IS A TEST ");
+    assert(first.contents().ends_with(L"this is a test "));
+    type("HE");
+    assert(popup().find(L"1 he ") != std::wstring::npos);
+    press(VK_ESCAPE);
+    type("HE");
+    assert(popup().find(L"1 和 ") != std::wstring::npos);
+    press(VK_ESCAPE);
+
+    type("WOAI");
+    shift(true);
+    type("AI");
+    shift(false);
+    type("ZHUSHOU");
+    assert(popup().find(L"woaiAIzhushou") != std::wstring::npos);
+    press(VK_SPACE);
+    type("NIHAOHELLOSHIJIE");
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"我爱AI助手你好hello世界"));
+    type("NIHAO");
+    shift(true);
+    click(35, 65);
+    shift(false);
+    assert(first.contents().ends_with(L"你好"));
+    type("ZHONGGUOREN");
+    assert(popup().find(L"2 中国 ") != std::wstring::npos);
+    press(VK_DOWN);
+    first.reject = true;
+    press(VK_OEM_PERIOD);
+    scroll(-WHEEL_DELTA);
+    assert(popup().find(L"中国人。") != std::wstring::npos);
+    first.reject = false;
+    type("NIHAO");
+    press(VK_OEM_4);
+    press(VK_OEM_6);
+    assert(first.contents().ends_with(L"中国人。你好【】"));
+    auto beforeMove = first.contents();
+    type("SHIJIE");
+    SendMessage(first.field, EM_SETSEL, 0, 0);
+    click(35, 65);
+    assert(popup().empty() && first.contents() == beforeMove);
+    SendMessage(first.field, EM_SETSEL, beforeMove.size(), beforeMove.size());
+    std::ifstream selections(sandbox / "Jizhu/Input/input-events.ndjson");
+    int fixes = 0;
+    int sentences = 0;
+    while (std::getline(selections, row)) {
+        assert(row.find(R"("kind":"english")") == std::string::npos);
+        if (row.find(R"("candidate":"中国人")") != std::string::npos) ++sentences;
+        if (row.find(R"("input":"tuuceng")") == std::string::npos) continue;
+        assert(row.find(R"("candidate":"图层")") != std::string::npos);
+        assert(row.find(R"("spelling":"tuceng")") != std::string::npos);
+        assert(row.find(R"("ranker_version":4)") != std::string::npos);
+        ++fixes;
+    }
+    selections.close();
+    assert(fixes == 1 && sentences == 1);
+
+    type("HELLOWORLD ");
+    shift(true);
+    press('H');
+    shift(false);
+    type("ELLO");
+    shift(true);
+    press('C');
+    shift(false);
+    type("HINA ");
+    assert(first.contents().ends_with(L"helloworld HelloChina "));
+    type("XIAOHONGSHU ");
+    assert(first.contents().ends_with(L"小红书"));
+    type("SHIJIE");
+    auto busy = [&] {
+        auto before = popup();
+        first.deny_lock = true;
+        SendMessage(popupWindow(), WM_TIMER, 2, 0);
+        press(VK_SPACE, false);
+        first.deny_lock = false;
+        assert(!before.empty() && popup() == before);
+    };
+    busy();
+    first.reject = true;
+    press(VK_SPACE);
+    busy();
+    press(VK_OEM_COMMA);
+    assert(popup().find(L"世界，") != std::wstring::npos);
+    first.reject = false;
+    press(VK_OEM_COMMA);
+    assert(first.contents().ends_with(L"小红书世界，"));
+    std::ifstream retries(sandbox / "Jizhu/Input/input-events.ndjson");
+    int successes = 0;
+    while (std::getline(retries, row)) {
+        if (row.find(R"("input":"shijie")") == std::string::npos) continue;
+        assert(row.find(R"("candidate":"世界")") != std::string::npos);
+        ++successes;
+    }
+    retries.close();
+    assert(successes == 1);
+    type("NIHAI NIHAI NIHAI ");
+    type("NIHAO");
+    assert(popup().find(L"1 你好    2 你好世界") != std::wstring::npos);
+    assert(popup().find(L"2 补全 nihaoshijie") != std::wstring::npos);
+    press('2');
+    assert(first.contents().ends_with(L"你好世界"));
+    type("YOU");
+    press('2');
+    assert(first.contents().ends_with(L"你好世界有"));
+    ime->Deactivate();
+    assert(ime->Activate(&manager, 42) == S_OK);
+    keys = manager.sink;
+    type("YOU");
+    assert(popup().find(L"1 有    2 you") != std::wstring::npos);
+    press(VK_SPACE);
+    type("THANK YOU ");
+    assert(first.contents().ends_with(L"有有thank you "));
+    type("HELLOAI ");
+    assert(first.contents().ends_with(L"helloai "));
+    type("NIHAO");
+    first.reject = true;
+    press(VK_SPACE);
+    first.reject = false;
+    first.scope = IS_PASSWORD;
+    press(VK_OEM_COMMA, false);
+    assert(popup().empty() && first.contents().ends_with(L"helloai "));
+    first.scope = IS_TEXT;
+
+    const auto typing = sandbox / "Jizhu/Input/input-events.ndjson";
+    auto bytes = fs::file_size(typing);
+    auto beforeShift = first.contents();
+    press(VK_SHIFT, false);
+    releaseShift(VK_SHIFT, false);
+    press(VK_OEM_COMMA);
+    type("WDESHIJIE");
+    shift(true);
+    press(VK_SHIFT);
+    assert(first.contents() == beforeShift + L"，" && !popup().empty());
+    releaseShift(VK_SHIFT, true);
+    releaseShift(VK_SHIFT, false);
+    press(VK_OEM_PERIOD);
+    assert(first.contents() == beforeShift + L"，wdeshijie。" && popup().empty());
+
+    type("OPEN");
+    shift(true);
+    press(VK_LSHIFT);
+    type("AI");
+    releaseShift(VK_LSHIFT, false);
+    assert(!popup().empty());
+    shift(true);
+    press(VK_RSHIFT);
+    first.reject = true;
+    releaseShift(VK_RSHIFT, true);
+    assert(popup().find(L"openAI") != std::wstring::npos);
+    first.reject = false;
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"wdeshijie。openAI"));
+    type("NIHAOSHIJIE");
+    press('2');
+    press(VK_SHIFT);
+    releaseShift(VK_SHIFT, true);
+    assert(first.contents().ends_with(L"openAInihaoshijie"));
+    type("NIHAO");
+    press(VK_SHIFT);
+    first.scope = IS_PASSWORD;
+    releaseShift(VK_SHIFT, false);
+    assert(popup().empty());
+    first.scope = IS_TEXT;
+    type("NIHAO");
+    press(VK_SHIFT);
+    assert(keys->OnSetFocus(FALSE) == S_OK);
+    releaseShift(VK_SHIFT, false);
+    assert(popup().empty() && first.contents().ends_with(L"openAInihaoshijie"));
+    type("WDESHIJIE");
+    press(VK_SHIFT);
+    assert(keys->OnTestKeyUp(first.context, VK_SHIFT, 0, &eaten) == S_OK && eaten);
+    // A host can change the TSF document before notifying the sink of lost focus.
+    manager.current = &second;
+    assert(keys->OnKeyUp(first.context, VK_SHIFT, 0, &eaten) == S_OK && !eaten);
+    manager.current = &first;
+    assert(popup().empty() && first.contents().ends_with(L"openAInihaoshijie") && second.contents().empty());
+    assert(fs::file_size(typing) == bytes);
+
+    press(VK_OEM_7);
+    press(VK_OEM_7);
+    press(VK_OEM_1);
+    shift(true);
+    const WPARAM shifted[] = {VK_OEM_1, '9', '0', VK_OEM_COMMA, VK_OEM_PERIOD, '6', VK_OEM_MINUS};
+    for (WPARAM key : shifted) press(key);
+    first.reject = true;
+    press(VK_OEM_7);
+    first.reject = false;
+    press(VK_OEM_7);
+    shift(false);
+    type("NIHAO");
+    shift(true);
+    press(VK_SHIFT);
+    press('1');
+    releaseShift(VK_SHIFT, false);
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    assert(first.contents().ends_with(L"‘’；：（）《》……——“你好！”"));
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    type("TEST");
+    shift(true);
+    press(VK_SHIFT);
+    press(VK_OEM_7);
+    releaseShift(VK_SHIFT, false);
+    assert(first.contents().ends_with(L"“test”"));
+    press('3', false);
+    press(VK_OEM_PERIOD, false);
+    press(VK_NUMPAD1, false);
+    press(VK_DECIMAL, false);
+    type("HELLO");
+    press('1');
+    press(VK_OEM_COMMA);
+    assert(first.contents().ends_with(L"“test”hello，"));
+    shortcut();
+    ime->Deactivate();
+    assert(!manager.preserved && popup().empty());
+    ime->Release();
+    first.close();
+    second.close();
+    native->Deactivate();
+    native->Release();
+    assert(!manager.sink && manager.references == 1);
+    assert(unload() == S_OK);
+    FreeLibrary(library);
+    CoUninitialize();
+    if (argc == 3) {
+        const auto receipts = ledger.parent_path() / "voice-uploaded.ids";
+        waitFor([&] { return fs::exists(receipts) && fs::file_size(receipts) > 0; });
+    }
+    fs::remove_all(sandbox);
+    std::cout << "TSF DLL, native edit sessions, privacy, Rime, streaming, correction, retry, focus and cancel passed\n";
+    return 0;
+}

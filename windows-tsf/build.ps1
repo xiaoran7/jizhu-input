@@ -1,0 +1,42 @@
+param(
+    [switch]$Test,
+    [string]$TestWav,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'build')
+)
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$core = Join-Path $root '..\input-core'
+$api = Join-Path $root '..\.deps\windows\dist\include'
+$include = Join-Path $root 'include'
+$output = Join-Path $OutputDirectory 'jizhu-tsf.dll'
+$voiceRoot = Join-Path $root '..\windows-voice'
+
+& node (Join-Path $core 'prepare.mjs') windows $OutputDirectory
+if ($LASTEXITCODE -ne 0) { throw 'Rime preparation failed' }
+
+& g++ -std=c++20 -shared -municode -DUNICODE -D_UNICODE -static `
+    "-I$include" "-I$core" "-I$api" (Join-Path $root 'src\jizhu_tsf.cpp') (Join-Path $root 'src\engine.cpp') -o $output `
+    (Join-Path $root 'src\dictation.cpp') (Join-Path $root 'src\popup.cpp') `
+    -lole32 -loleaut32 -luuid -ladvapi32 -luser32 -lgdi32 -lcomctl32 -lgdiplus -lmsimg32
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Windows TSF build failed with exit code $LASTEXITCODE"
+}
+
+Write-Output "Built $output"
+& (Join-Path $voiceRoot 'build.ps1') -OutputDirectory (Join-Path $OutputDirectory 'voice')
+
+if ($Test) {
+    if (-not $TestWav) {
+        $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
+    }
+    $TestWav = (Resolve-Path -LiteralPath $TestWav).Path
+    $testProgram = Join-Path $OutputDirectory 'composer_test.exe'
+    & g++ -std=c++20 -municode -DUNICODE -D_UNICODE -static "-I$include" (Join-Path $root 'test\composer_test.cpp') `
+        -o $testProgram -lole32 -luuid -luser32
+    if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
+    $voice = Join-Path $OutputDirectory 'voice\jizhu-voice.exe'
+    & node (Join-Path $voiceRoot 'verify.mjs') $voice $TestWav $testProgram
+    if ($LASTEXITCODE -ne 0) { throw "TSF test failed: $LASTEXITCODE" }
+}

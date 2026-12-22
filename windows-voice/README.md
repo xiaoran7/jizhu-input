@@ -1,0 +1,53 @@
+# 机杼 Windows 语音
+
+在 [Windows TSF](../windows-tsf/README.md) 中按 **Ctrl+Alt+J** 即可听写。默认使用 Windows 录音设备，本机 Vosk 识别，Enter 停止后可用拼音改稿。确认上屏后记录原文、改稿、发生时间、宿主进程名和模型版本。音频和中间预览只在内存里处理。
+
+## 同步与补传
+
+默认只保存到 `%LOCALAPPDATA%\Jizhu\Input\voice-events.ndjson`。同步时，在要运行的程序环境中设置以下变量。
+
+| 变量 | 用途 |
+| --- | --- |
+| `JIZHU_VOICE_SERVER` | 自建服务的基地址，可包含路径前缀。远程使用 HTTPS，本机调试可用 `http://127.0.0.1:4393` |
+| `JIZHU_API_TOKEN` | 对应服务的 Bearer 令牌，保存在进程环境里 |
+| `JIZHU_VOICE_MODEL` | 自定义 Vosk 中文模型目录，终端可用 `--model` 指定 |
+| `JIZHU_VOICE_MODEL_ID` | 自定义模型的公开标识，默认 `vosk-custom` |
+| `JIZHU_VOICE_MODEL_VERSION` | 自定义模型的版本，留空时省略该字段 |
+
+TSF 从宿主应用继承环境变量。修改配置后重新启动该应用。环境令牌只随匹配 `JIZHU_VOICE_SERVER` 的请求发送。在终端单独指定 `--server` 时，如需认证请同时指定 `--token`，或在进程环境中配对设置地址和令牌。
+
+首次确认听写时，机杼在账本目录生成随机设备标识 `voice-device.id`。以后确认的听写复用此标识。旧记录补传时沿用原设备标识。自定义模型只记录上表所列标识和版本，模型目录留在本机。
+
+每次确认后，语音程序先追加本地记录，再补传当前地址下所有待确认的会话。每条可同步记录带有 `sync_server`。仅本机保存的记录以及 0.7.0 缺少目标地址的历史记录保留在本机。
+
+- 遇到断网、超时、HTTP 408、429 或 5xx，TSF 的语音进程依次等待 2、6、30 和 120 秒重试。终端模式和 `--sync` 依次等待 2 和 6 秒。
+- 鉴权失败、内容冲突或回执不匹配时保留原记录。修复后，下次向相同地址确认听写时自动补传。也可用下方的 `--sync` 立即处理积压记录。
+- 重试复用原会话、事件 ID 和发生时间。整段会话收到匹配回执后才把 ID 追加到 `voice-uploaded.ids`。备份或迁移时请一起保留这两个文件。
+- 多个 TSF 宿主和终端同时补传时，按账本目录共用 `voice-upload.lock`。等待者取得锁后重新读取回执，跳过已经完成的会话。退避期间释放锁。请求已送达但进程在写回执前退出时，下一轮仍会用原 ID 重发。
+
+TSF 构建后可从仓库根目录运行
+
+```powershell
+.\windows-tsf\build\voice\jizhu-voice.exe --sync
+```
+
+## 独立运行
+
+仅构建语音程序时使用 Windows PowerShell、Node 24、MSYS2 UCRT64 的 g++、curl.exe 和 tar.exe。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\windows-voice\build.ps1 -Test
+.\windows-voice\build\jizhu-voice.exe --microphone
+```
+
+按 Enter 停止，按 Esc 取消。停止后直接回车保留原文，或输入修正文本后回车。终端输出 `[partial]` 预览和一行最终 JSON。同步失败时进程返回非零退出码，原记录可继续补传。
+
+也可以指定 16 kHz、单声道、16 位 PCM 的 WAV 文件。
+
+```powershell
+.\windows-voice\build\jizhu-voice.exe --wav .\sample.wav --edit '今天下午开会，请记得带上资料。'
+```
+
+`-Test` 用中文 SAPI 生成测试录音。也可以传 `-TestWav .\sample.wav`。TSF 隔离测试为子进程设置 `JIZHU_VOICE_WAV`，让同一套识别和改稿流程从 WAV 读取声音。日常使用麦克风时将该变量留空。
+
+并发回归使用临时回环 HTTP 服务。第一个 `--sync` 的会话请求到达后，服务延迟返回并启动第二个 `--sync`。测试核对请求总数等于一次创建会话加每条事件各一次，本机完成回执只有一行。临时服务只用于本机验证，生产鉴权、反向代理和外网中断恢复需独立验收。

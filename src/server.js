@@ -1,0 +1,223 @@
+import http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import project from '../package.json' with { type: 'json' };
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from './db.js';
+import { parseTimestamp } from './time-weight.js';
+
+const host = process.env.JIZHU_HOST ?? '127.0.0.1';
+const port = Number(process.env.JIZHU_PORT ?? 4393);
+const dataDirectory = process.env.JIZHU_DATA_DIR ?? fileURLToPath(new URL('../data/', import.meta.url));
+
+function sendJson(response, statusCode, body) {
+  const payload = JSON.stringify(body);
+  response.writeHead(statusCode, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(payload)
+  });
+  response.end(payload);
+}
+
+async function readJson(request) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > 1024 * 1024) throw new RangeError('JSON body exceeds 1 MiB');
+    chunks.push(chunk);
+  }
+  if (chunks.length === 0) return {};
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function errorStatus(error) {
+  if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError || error instanceof URIError) return 400;
+  if (error.message?.startsWith('voice session not found')) return 404;
+  if (error.code === 'JIZHU_CONFLICT' || error.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' || error.code === 'SQLITE_CONSTRAINT_UNIQUE') return 409;
+  return 500;
+}
+
+function queryLimit(url, defaultValue, maximum) {
+  const value = Number(url.searchParams.get('limit') ?? defaultValue);
+  if (!Number.isInteger(value) || value < 1 || value > maximum) {
+    throw new RangeError(`limit must be an integer between 1 and ${maximum}`);
+  }
+  return value;
+}
+
+function queryRange(url) {
+  return {
+    fromMs: url.searchParams.has('from') ? parseTimestamp(url.searchParams.get('from'), 'from') : 0,
+    toMs: url.searchParams.has('to') ? parseTimestamp(url.searchParams.get('to'), 'to') : Date.now()
+  };
+}
+
+function sendCreated(response, result) {
+  sendJson(response, result.created ? 201 : 200, result.event ?? result.session);
+}
+
+export function createInputServer({ database, token = '', listenHost = '127.0.0.1' }) {
+  const expected = token.trim() ? Buffer.from('Bearer ' + token.trim()) : null;
+  if (!expected && !['127.0.0.1', '::1', 'localhost'].includes(listenHost)) {
+    throw new Error('Set JIZHU_API_TOKEN before listening on a non-loopback address');
+  }
+  return http.createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url, 'http://localhost');
+      if (request.method === 'GET' && url.pathname === '/health') {
+        sendJson(response, 200, { ok: true, service: project.name, version: project.version });
+        return;
+      }
+
+      if (!expected && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
+        sendJson(response, 403, { error: 'loopback_only' });
+        return;
+      }
+      if (expected) {
+        const provided = Buffer.from(request.headers.authorization ?? '');
+        if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+          response.setHeader('www-authenticate', 'Bearer');
+          sendJson(response, 401, { error: 'unauthorized' });
+          return;
+        }
+      }
+
+      if (request.method === 'GET' && url.pathname === '/v1/osmat/manifest') {
+        sendJson(response, 200, {
+          protocol: 'jizhu-input.osmat.v1',
+          service: project.name,
+          version: project.version,
+          access: 'user_authorized_bearer',
+          raw_data: {
+            immutable: true,
+            occurred_at: 'preserved_on_events',
+            received_at: 'preserved_on_server'
+          },
+          capabilities: {
+            input_events: ['read', 'append'],
+            voice_sessions: ['read', 'append'],
+            statistics: ['read'],
+            selection_samples: ['read'],
+            training_samples: ['read', 'generate']
+          },
+          endpoints: {
+            overview: 'GET /v1/osmat/overview',
+            input_events: 'GET /v1/input/events',
+            voice_sessions: 'GET /v1/input/voice-sessions/{session_id}',
+            statistics: 'GET /v1/input/statistics',
+            selection_samples: 'GET /v1/input/training/selections',
+            training_samples: 'GET|POST /v1/input/training/samples'
+          }
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/v1/osmat/overview') {
+        sendJson(response, 200, getOsmatOverview(database, queryRange(url)));
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/v1/input/events') {
+        sendCreated(response, insertInputEvent(database, await readJson(request)));
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/v1/input/voice-sessions') {
+        const result = createVoiceSession(database, await readJson(request));
+        sendJson(response, result.created ? 201 : 200, result.session);
+        return;
+      }
+
+      const voiceEventsMatch = url.pathname.match(/^\/v1\/input\/voice-sessions\/([^/]+)\/events$/);
+      if (request.method === 'POST' && voiceEventsMatch) {
+        sendCreated(response, insertVoiceEvent(database, decodeURIComponent(voiceEventsMatch[1]), await readJson(request)));
+        return;
+      }
+
+      const voiceSessionMatch = url.pathname.match(/^\/v1\/input\/voice-sessions\/([^/]+)$/);
+      if (request.method === 'GET' && voiceSessionMatch) {
+        const sessionId = decodeURIComponent(voiceSessionMatch[1]);
+        const session = getVoiceSession(database, sessionId);
+        if (!session) {
+          sendJson(response, 404, { error: 'voice_session_not_found', session_id: sessionId });
+          return;
+        }
+        sendJson(response, 200, session);
+        return;
+      }
+
+      if (request.method === 'GET' && voiceEventsMatch) {
+        const sessionId = decodeURIComponent(voiceEventsMatch[1]);
+        if (!getVoiceSession(database, sessionId)) {
+          sendJson(response, 404, { error: 'voice_session_not_found', session_id: sessionId });
+          return;
+        }
+        sendJson(response, 200, {
+          session_id: sessionId,
+          events: listVoiceEvents(database, sessionId, { ...queryRange(url), limit: queryLimit(url, 200, 500) })
+        });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/v1/input/training/samples') {
+        sendJson(response, 201, generateTrainingSamples(database, await readJson(request)));
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/v1/input/events') {
+        sendJson(response, 200, {
+          events: listInputEvents(database, {
+            ...queryRange(url),
+            eventType: url.searchParams.get('event_type'),
+            deviceId: url.searchParams.get('device_id'),
+            limit: queryLimit(url, 50, 500)
+          })
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/v1/input/training/selections') {
+        sendJson(response, 200, selectionSamples(database, { ...queryRange(url), limit: queryLimit(url, 200, 1000) }));
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/v1/input/training/samples') {
+        sendJson(response, 200, {
+          samples: listTrainingSamples(database, {
+            datasetVersion: url.searchParams.get('dataset_version'),
+            limit: queryLimit(url, 200, 1000)
+          })
+        });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/v1/input/statistics') {
+        sendJson(response, 200, getStatistics(database, queryRange(url)));
+        return;
+      }
+
+      sendJson(response, 404, { error: 'route_not_found' });
+    } catch (error) {
+      sendJson(response, errorStatus(error), { error: error.message ?? 'internal_error' });
+    }
+  });
+}
+
+const entryUrl = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;
+
+if (import.meta.url === entryUrl) {
+  const database = openDatabase(dataDirectory);
+  const server = createInputServer({ database, token: process.env.JIZHU_API_TOKEN, listenHost: host });
+  server.listen(port, host, () => {
+    console.log(`jizhu-input listening on http://${host}:${port}`);
+  });
+  const shutdown = () => {
+    server.close(() => {
+      closeDatabase(database);
+      process.exit(0);
+    });
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
