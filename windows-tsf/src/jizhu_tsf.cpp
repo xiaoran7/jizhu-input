@@ -274,7 +274,10 @@ private:
         *eaten = TRUE;
         if (key == VK_RETURN && (flags & (1L << 30))) return;
         if (key == VK_ESCAPE) {
-            if (!test) dictation_->cancel();
+            if (!test) {
+                if (editor_->composing()) dictation_->press(key);
+                else dictation_->cancel();
+            }
             return;
         }
         bool commit = dictation_->confirming(key);

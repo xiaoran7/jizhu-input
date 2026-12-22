@@ -154,21 +154,25 @@ static bool preserves_quotes(WPARAM key) {
     }
 }
 
+void Editor::clearComposition() {
+    if (engine_ && engine_->ready()) engine_->clear();
+    source_.clear();
+    text_.clear();
+    view_ = {};
+    pending_english_ = false;
+    wheel_ = 0;
+}
+
 bool Editor::idle() const {
     return !composing() && source_.empty() && !pending_english_ &&
-           status_.empty() && hint_.empty() && (!popup_ || !IsWindowVisible(popup_)) && !frame_ &&
+           status_.empty() && hint_.empty() && status_caret_ == std::wstring::npos &&
+           (!popup_ || !IsWindowVisible(popup_)) && !frame_ &&
            !(engine_ && engine_->englishContext());
 }
 
 void Editor::reset(WPARAM passthrough, bool keep_quotes) {
     const bool was_idle = idle();
-    if (!was_idle) {
-        if (engine_ && engine_->ready()) engine_->clear();
-        source_.clear();
-        text_.clear();
-        view_ = {};
-        pending_english_ = false;
-    }
+    if (!was_idle) clearComposition();
     const bool shift = GetKeyState(VK_SHIFT) & 0x8000;
     const bool digit = (!shift && passthrough >= '0' && passthrough <= '9') ||
                        (passthrough >= VK_NUMPAD0 && passthrough <= VK_NUMPAD9);
