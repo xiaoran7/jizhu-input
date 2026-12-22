@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "popup_layout.h"
 #include <commctrl.h>
 #include <gdiplus.h>
 
@@ -16,6 +17,30 @@ constexpr int margin = 8;
 constexpr int digitWidth = 15;
 constexpr int gap = 2;
 constexpr int rowHeight = 36;
+
+LayoutRect toLayoutRect(const RECT& rect) {
+    return {rect.left, rect.top, rect.right, rect.bottom};
+}
+
+UINT queryMonitorDpi(HMONITOR monitor, HWND field, HWND popup) {
+    UINT monitorDpi = 0;
+    if (monitor) {
+        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+        static const auto getDpiForMonitor = []() -> GetDpiForMonitorFn {
+            HMODULE module = GetModuleHandleW(L"shcore.dll");
+            if (!module) module = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            return module ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(module, "GetDpiForMonitor")) : nullptr;
+        }();
+        UINT dpiX = 0;
+        UINT dpiY = 0;
+        if (getDpiForMonitor && SUCCEEDED(getDpiForMonitor(monitor, 0, &dpiX, &dpiY))) {
+            monitorDpi = dpiX ? dpiX : dpiY;
+        }
+    }
+    const UINT fieldDpi = field ? GetDpiForWindow(field) : 0;
+    const UINT popupDpi = popup ? GetDpiForWindow(popup) : 0;
+    return resolveDpi(monitorDpi, fieldDpi, popupDpi);
+}
 
 void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color border = Color(0u)) {
     GraphicsPath path;
@@ -212,8 +237,9 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (message == WM_TIMER && w == focusTimer && editor->status_.empty()) {
         RECT before = editor->caret;
+        RECT beforeScreen = editor->screen;
         if (!editor->focused()) editor->reset();
-        else if (!EqualRect(&before, &editor->caret)) editor->display();
+        else if (!EqualRect(&before, &editor->caret) || !EqualRect(&beforeScreen, &editor->screen)) editor->display();
         return 0;
     }
     if (message == WM_NCDESTROY) editor->popup_ = nullptr;
@@ -286,6 +312,7 @@ void Editor::display(const std::wstring& status, const std::wstring& hint) {
     if (popup_ && GetCapture() == popup_) ReleaseCapture();
     if (!composing() && status.empty()) {
         anchor_ = {};
+        has_anchor_ = false;
         wheel_ = 0;
         if (popup_) {
             KillTimer(popup_, focusTimer);
@@ -304,34 +331,49 @@ void Editor::display(const std::wstring& status, const std::wstring& hint) {
 
 void Editor::draw() {
     // A browser or custom editor can expose a TSF caret without a Win32 caret.
-    RECT bounds = caret;
-    if (bounds.bottom <= bounds.top) {
-        GUITHREADINFO info{sizeof(info)};
-        if (GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndCaret) {
-            bounds = info.rcCaret;
-            MapWindowPoints(info.hwndCaret, nullptr, reinterpret_cast<POINT*>(&bounds), 2);
-        }
+    HWND field = GetFocus();
+    RECT win32Caret{};
+    GUITHREADINFO info{sizeof(info)};
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndCaret &&
+        info.rcCaret.right >= info.rcCaret.left && info.rcCaret.bottom > info.rcCaret.top) {
+        win32Caret = info.rcCaret;
+        MapWindowPoints(info.hwndCaret, nullptr, reinterpret_cast<POINT*>(&win32Caret), 2);
     }
-    if (bounds.bottom > bounds.top) anchor_ = {bounds.left, bounds.bottom};
-    else if (!popup_ || !IsWindowVisible(popup_)) GetCursorPos(&anchor_);
-    POINT anchor = anchor_;
+    RECT windowRect{};
+    HWND fallbackWindow = field ? field : GetForegroundWindow();
+    if (fallbackWindow && !GetWindowRect(fallbackWindow, &windowRect)) {
+        windowRect = {};
+    }
+    const AnchorProbe probe = selectAnchorProbe({
+        toLayoutRect(caret),
+        toLayoutRect(win32Caret),
+        has_anchor_,
+        {anchor_.x, anchor_.y},
+        toLayoutRect(screen),
+        toLayoutRect(windowRect),
+    });
+    const POINT probePoint{probe.point.x, probe.point.y};
+    HMONITOR monitorHandle = MonitorFromPoint(
+        probePoint, probe.hasProbePoint ? MONITOR_DEFAULTTONEAREST : MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
-    if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    if (!monitorHandle || !GetMonitorInfoW(monitorHandle, &monitor)) return;
     const RECT& area = monitor.rcWork;
+    const LayoutRect work = toLayoutRect(area);
+    const ResolvedAnchor resolved = resolveAnchorInWorkArea(probe, work);
+    const POINT anchor{resolved.anchor.x, resolved.anchor.y};
+    if (resolved.rememberAnchor) {
+        anchor_ = anchor;
+        has_anchor_ = true;
+    }
     if (!graphics_) {
         Gdiplus::GdiplusStartupInput startup;
         if (Gdiplus::GdiplusStartup(&graphics_, &startup, nullptr) != Gdiplus::Ok) return;
     }
-    HWND field = GetFocus();
-    HWND owner = GetAncestor(field, GA_ROOT);
-    if (popup_ && GetWindow(popup_, GW_OWNER) != owner) {
-        SetWindowLongPtrW(popup_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
-    }
     if (!popup_) {
-        popup_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+        popup_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                                  L"STATIC", L"", WS_POPUP | SS_NOPREFIX | SS_NOTIFY, anchor.x, anchor.y, 0, 0,
-                                 owner, nullptr, nullptr, nullptr);
+                                 nullptr, nullptr, nullptr, nullptr);
         if (!popup_) return;
         if (!SetWindowSubclass(popup_, popupMessage, 1, reinterpret_cast<DWORD_PTR>(this))) {
             DestroyWindow(popup_);
@@ -339,8 +381,8 @@ void Editor::draw() {
             return;
         }
     }
-    const float scale = GetDpiForWindow(field ? field : popup_) / 96.f;
-    const int limit = std::min(820, int((area.right - area.left) / scale) - 2 * shadow);
+    const float scale = dpiScale(queryMonitorDpi(monitorHandle, field, popup_));
+    const int limit = popupLayoutLimit(work, scale, shadow);
     std::wstring label;
     SIZE size{};
     targets_.clear();
@@ -352,15 +394,9 @@ void Editor::draw() {
     }
     size.cx = std::min(size.cx, area.right - area.left);
     size.cy = std::min(size.cy, area.bottom - area.top);
-    const LONG offset = LONG(shadow * scale);
-    const LONG spacing = LONG(5 * scale);
-    POINT target{anchor.x - offset, anchor.y + spacing - offset};
-    if (target.y + size.cy > area.bottom) {
-        LONG caretHeight = bounds.bottom > bounds.top ? bounds.bottom - bounds.top : LONG(19 * scale);
-        target.y = anchor.y - caretHeight - spacing - size.cy + offset;
-    }
-    target.x = std::clamp(target.x, area.left, area.right - size.cx);
-    target.y = std::clamp(target.y, area.top, area.bottom - size.cy);
+    const LayoutPoint originPoint =
+        computePopupOrigin(resolved.anchor, resolved.caretHeight, size.cx, size.cy, work, scale, shadow);
+    POINT target{originPoint.x, originPoint.y};
     HDC source = CreateCompatibleDC(nullptr);
     auto old = SelectObject(source, bitmap);
     POINT origin{};
@@ -372,8 +408,8 @@ void Editor::draw() {
     frame_ = bitmap;
     SetWindowTextW(popup_, label.c_str());
     if (!updated) ShowWindow(popup_, SW_HIDE);
-    else if (!IsWindowVisible(popup_)) {
-        SetWindowPos(popup_, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    else {
+        SetWindowPos(popup_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     }
 }
 }  // namespace jizhu

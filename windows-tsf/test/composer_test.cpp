@@ -166,10 +166,24 @@ int wmain(int argc, wchar_t** argv) {
     auto panel = popupWindow();
     RECT rect{};
     assert(panel && GetWindowRect(panel, &rect));
-    assert(!(GetWindowLong(panel, GWL_EXSTYLE) & WS_EX_TOPMOST));
+    assert(GetWindowLong(panel, GWL_EXSTYLE) & WS_EX_TOPMOST);
+    assert(GetWindow(panel, GW_OWNER) == nullptr);
     assert(rect.right <= area.right && rect.left >= area.left && rect.bottom <= first.caret.bottom);
     assert(popup().find(L"1 纠错 nihao") != std::wstring::npos && popup().find(L"1 你好") != std::wstring::npos);
     press(VK_ESCAPE);
+    first.clipped = true;
+    first.caret = {area.left - 40, area.top + 80, area.left - 39, area.top + 100};
+    type("NIHAO");
+    assert(GetWindowRect(panel, &rect) && rect.left == area.left && rect.top >= area.top && rect.bottom <= area.bottom);
+    press(VK_ESCAPE);
+    first.clipped = false;
+    first.caret = {};
+    first.screen = {area.left + 120, area.top + 140, area.left + 420, area.top + 180};
+    type("NIHAO");
+    assert(GetWindowRect(panel, &rect) && rect.left >= area.left && rect.left <= first.screen.left &&
+           rect.top >= first.screen.top && rect.bottom <= area.bottom);
+    press(VK_ESCAPE);
+    first.screen = {};
     first.caret = {area.left + 60, area.top + 60, area.left + 61, area.top + 80};
     type("NIHAOSHIIJIE");
     assert(GetWindowRect(panel, &rect) && rect.top >= first.caret.top && rect.left < first.caret.left);

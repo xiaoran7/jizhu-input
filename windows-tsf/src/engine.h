@@ -34,6 +34,7 @@ public:
     std::function<void(WPARAM)> click;
     std::function<bool()> focused;
     RECT caret{};
+    RECT screen{};
     const std::string& commit() const { return text_; }
     void inserted();
     void finishCommit();
@@ -55,6 +56,7 @@ private:
     bool double_quote_open_ = false;
     bool single_quote_open_ = false;
     POINT anchor_{};
+    bool has_anchor_ = false;
     WPARAM hover_ = 0;
     WPARAM pressed_ = 0;
     int wheel_ = 0;
