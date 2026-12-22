@@ -110,8 +110,16 @@ final class Ui {
         button.setMinimumHeight(0);
         button.setPadding(0, 0, 0, 0);
         button.setBackground(ripple(color, color == INK ? 14 : 10));
+        button.setTag(color);
         button.setOnClickListener(action);
         return button;
+    }
+
+    void setButtonColor(Button button, int color) {
+        if (button.getTag() instanceof Integer current && current == color) return;
+        button.setTextColor(color == INK ? PAPER : INK);
+        button.setBackground(ripple(color, color == INK ? 14 : 10));
+        button.setTag(color);
     }
 
     LinearLayout.LayoutParams cell(float weight, int height) {
