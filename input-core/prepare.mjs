@@ -69,8 +69,10 @@ if (target === 'windows') {
 if (target !== 'windows-voice') {
   const include = target === 'android' ? 'android' : 'windows/dist/include';
   const lines = ['#pragma once', '#include <string_view>', 'namespace jizhu {'];
+  const sorted = new Set(['englishWords', 'contextWords', 'adaptiveWords']);
   for (const [name, words] of Object.entries(english)) {
-    const entries = words.map(word => JSON.stringify(word)).join(', ');
+    const list = sorted.has(name) ? [...words].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : words;
+    const entries = list.map(word => JSON.stringify(word)).join(', ');
     lines.push('inline constexpr std::string_view ' + name + '[] = {' + entries + '};');
   }
   lines.push('}', '');

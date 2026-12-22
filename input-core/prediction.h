@@ -90,9 +90,9 @@ inline bool fullSyllables(std::string_view preedit) {
     return true;
 }
 
-inline bool looksEnglish(std::string_view word, std::string_view preedit) {
+inline bool looksEnglish(std::string_view word, bool full) {
     if (word.size() < 4 || word.find('\'') != std::string_view::npos ||
-        word.find_first_of("aeiou") == std::string_view::npos || fullSyllables(preedit)) return false;
+        word.find_first_of("aeiou") == std::string_view::npos || full) return false;
     for (auto pattern : englishPatterns) {
         if (word.find(pattern) != std::string_view::npos) return true;
     }
@@ -101,7 +101,7 @@ inline bool looksEnglish(std::string_view word, std::string_view preedit) {
 
 template <size_t N>
 inline bool contains(const std::string_view (&words)[N], std::string_view word) {
-    return std::find(std::begin(words), std::end(words), word) != std::end(words);
+    return std::binary_search(std::begin(words), std::end(words), word);
 }
 
 inline bool english(std::string_view word) {
@@ -148,7 +148,7 @@ public:
         return !weights_.empty();
     }
 
-    Suggestion correction(const std::string& input, const std::string& preedit) const {
+    Suggestion correction(const std::string& input, const std::string& preedit, bool full) const {
         if (input.size() < 4 || input.size() > 64 || weights_.count(input) ||
             input.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) return {};
         Suggestion best;
@@ -162,7 +162,7 @@ public:
             auto it = weights_.find(code);
             int frequency = it == weights_.end() ? 0 : it->second;
             // A doubled consonant at a syllable boundary can be intentional (fang gan).
-            bool strong = repeated && (!fullSyllables(preedit) ||
+            bool strong = repeated && (!full ||
                 preedit.find(std::string(2, input[i])) != std::string::npos ||
                 (i + 2 == input.size() && preedit.size() > 2 && preedit[preedit.size() - 2] == ' '));
             if (!frequency && !(strong && code.size() >= 6)) continue;
@@ -173,7 +173,7 @@ public:
         }
         // Adjacent keys typed out of order can look like several initials.
         // Keep regular candidates first and leave a new final initial alone.
-        if (!best.preferred && !fullSyllables(preedit) && !weights_.count(input.substr(0, input.size() - 1))) {
+        if (!best.preferred && !full && !weights_.count(input.substr(0, input.size() - 1))) {
             auto code = input;
             for (size_t i = 1; i < code.size(); ++i) {
                 std::swap(code[i - 1], code[i]);

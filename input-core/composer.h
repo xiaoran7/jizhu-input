@@ -82,15 +82,18 @@ public:
         }
     }
 
+    static constexpr size_t maxInputLength = 64;
+
     bool key(int code) {
         // At the end Backspace undoes the last selection. Inside a segment it edits a letter.
-        if (code == 0xff08 && segmentStart_ && caret_ > 0 && caret_ < raw_.size()) {
+        if (code == 0xff08 && segmentStart_ && segmentCaret_ > segmentStart_ && caret_ > 0 && caret_ < raw_.size()) {
             --caret_;
             code = 0xffff;
         }
         const bool back = code == 0xff08;
         const bool del = code == 0xffff;
         if ((back && !caret_) || (del && caret_ == raw_.size())) return true;
+        if (!back && !del && raw_.size() >= maxInputLength) return true;
         if (code == '\'' && (!caret_ || raw_[caret_ - 1] == '\'' || raw_[caret_] == '\'')) return true;
         if (caret_ != api_->get_caret_pos(session_)) api_->set_caret_pos(session_, caret_);
         const bool upper = code >= 'A' && code <= 'Z';
@@ -220,7 +223,7 @@ private:
         return text;
     }
 
-    std::string mixed(std::string_view lower) {
+    std::string mixed(std::string_view lower, bool full) {
         auto join = [&](size_t start, size_t length) -> std::string {
             auto left = start ? translate(std::string(lower.substr(0, start))) : "";
             if (start && left.empty()) return {};
@@ -251,7 +254,7 @@ private:
                 if (!result.empty()) return result;
             }
         }
-        if (lower.size() >= 8 && !fullSyllables(preedit_)) {
+        if (lower.size() >= 8 && !full) {
             for (auto word : englishWords) {
                 if (word.size() < 4) continue;
                 auto pos = lower.find(word, 2);
@@ -307,13 +310,14 @@ private:
         fill();
         if (segmentStart_) return;
 
+        const bool full = fullSyllables(preedit_);
         bool shortWord = contains(contextWords, lower);
         bool upper = lower != raw_;
         bool word = english(lower) || (shortWord && englishContext_) ||
-                    ((upper || !fullSyllables(preedit_)) && englishCompound(lower));
-        auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_);
+                    ((upper || !full) && englishCompound(lower));
+        auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_, full);
         bool englishTypo = extra.kind == "english";
-        auto combination = word || englishTypo || lower.size() > 64 ? "" : mixed(lower);
+        auto combination = word || englishTypo || lower.size() > maxInputLength ? "" : mixed(lower, full);
         if (!combination.empty()) {
             preedit_ = raw_;
             add({combination, "mixed", raw_}, true);
@@ -321,7 +325,7 @@ private:
             return;
         }
         bool literal = word || upper || englishTypo ||
-                       (!extra.preferred && (choices_.empty() || looksEnglish(lower, preedit_)));
+                       (!extra.preferred && (choices_.empty() || looksEnglish(lower, full)));
         if (literal) {
             add({raw_, "english", raw_}, true);
             preedit_ = raw_;
