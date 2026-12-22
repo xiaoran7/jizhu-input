@@ -438,9 +438,10 @@ public final class JizhuInputMethodService extends InputMethodService {
             var connection = getCurrentInputConnection();
             if (connection == null) return;
             if (selection.hasSelection()) commit("");
+            else if (connection.deleteSurroundingTextInCodePoints(1, 0)) selection.onBackspace();
             else {
-                if (!connection.deleteSurroundingTextInCodePoints(1, 0)) sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
-                selection.onBackspace();
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
+                selection.onKeyBackspace();
             }
         }
     }
@@ -464,7 +465,10 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void enter() {
         if (state.active() || !pending.isEmpty()) flushRaw();
         else if (transcript != null) confirmVoice();
-        else if (!sendDefaultEditorAction(true)) sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+        else if (!sendDefaultEditorAction(true)) {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+            selection.onEnter();
+        }
     }
 
     private void replaceDraft(String text) {
