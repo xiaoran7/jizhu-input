@@ -22,24 +22,27 @@ LayoutRect toLayoutRect(const RECT& rect) {
     return {rect.left, rect.top, rect.right, rect.bottom};
 }
 
-UINT queryMonitorDpi(HMONITOR monitor, HWND field, HWND popup) {
+UINT queryPopupDpi(HMONITOR monitor, HWND field, HWND popup) {
+    const UINT fieldDpi = field ? GetDpiForWindow(field) : 0;
+    const bool perMonitorAware =
+        GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) == DPI_AWARENESS_PER_MONITOR_AWARE;
     UINT monitorDpi = 0;
-    if (monitor) {
-        using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
-        static const auto getDpiForMonitor = []() -> GetDpiForMonitorFn {
-            HMODULE module = GetModuleHandleW(L"shcore.dll");
-            if (!module) module = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-            return module ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(module, "GetDpiForMonitor")) : nullptr;
-        }();
-        UINT dpiX = 0;
-        UINT dpiY = 0;
-        if (getDpiForMonitor && SUCCEEDED(getDpiForMonitor(monitor, 0, &dpiX, &dpiY))) {
-            monitorDpi = dpiX ? dpiX : dpiY;
+    if (!fieldDpi && perMonitorAware && monitor) {
+        if (HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+            if (auto getDpiForMonitor =
+                    reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"))) {
+                UINT dpiX = 0;
+                UINT dpiY = 0;
+                if (SUCCEEDED(getDpiForMonitor(monitor, 0, &dpiX, &dpiY))) {
+                    monitorDpi = dpiX ? dpiX : dpiY;
+                }
+            }
+            FreeLibrary(shcore);
         }
     }
-    const UINT fieldDpi = field ? GetDpiForWindow(field) : 0;
     const UINT popupDpi = popup ? GetDpiForWindow(popup) : 0;
-    return resolveDpi(monitorDpi, fieldDpi, popupDpi);
+    return resolveDpi(fieldDpi, monitorDpi, popupDpi, perMonitorAware);
 }
 
 void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color border = Color(0u)) {
@@ -237,9 +240,11 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (message == WM_TIMER && w == focusTimer && editor->status_.empty()) {
         RECT before = editor->caret;
+        bool beforeClipped = editor->caret_clipped;
         RECT beforeScreen = editor->screen;
         if (!editor->focused()) editor->reset();
-        else if (!EqualRect(&before, &editor->caret) || !EqualRect(&beforeScreen, &editor->screen)) editor->display();
+        else if (!EqualRect(&before, &editor->caret) || beforeClipped != editor->caret_clipped ||
+                 !EqualRect(&beforeScreen, &editor->screen)) editor->display();
         return 0;
     }
     if (message == WM_NCDESTROY) editor->popup_ = nullptr;
@@ -287,7 +292,7 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
                 TrackMouseEvent(&track);
             }
             editor->hover_ = hit;
-            editor->draw();
+            editor->draw(false);
         }
         return 0;
     }
@@ -329,7 +334,7 @@ void Editor::display(const std::wstring& status, const std::wstring& hint) {
     if (popup_ && status.empty()) SetTimer(popup_, focusTimer, 150, nullptr);
 }
 
-void Editor::draw() {
+void Editor::draw(bool raise) {
     // A browser or custom editor can expose a TSF caret without a Win32 caret.
     HWND field = GetFocus();
     RECT win32Caret{};
@@ -344,17 +349,33 @@ void Editor::draw() {
     if (fallbackWindow && !GetWindowRect(fallbackWindow, &windowRect)) {
         windowRect = {};
     }
+    POINT cursorPos{};
+    const bool hasCursorPos = GetCursorPos(&cursorPos) != FALSE;
     const AnchorProbe probe = selectAnchorProbe({
         toLayoutRect(caret),
+        caret_clipped,
         toLayoutRect(win32Caret),
         has_anchor_,
         {anchor_.x, anchor_.y},
         toLayoutRect(screen),
         toLayoutRect(windowRect),
+        hasCursorPos,
+        {cursorPos.x, cursorPos.y},
     });
-    const POINT probePoint{probe.point.x, probe.point.y};
-    HMONITOR monitorHandle = MonitorFromPoint(
-        probePoint, probe.hasProbePoint ? MONITOR_DEFAULTTONEAREST : MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR monitorHandle = nullptr;
+    if (probe.lockMonitorToHost) {
+        if (validAreaRect(toLayoutRect(screen))) {
+            monitorHandle = MonitorFromRect(&screen, MONITOR_DEFAULTTONEAREST);
+        } else if (fallbackWindow) {
+            monitorHandle = MonitorFromWindow(fallbackWindow, MONITOR_DEFAULTTONEAREST);
+        } else {
+            monitorHandle = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        }
+    } else {
+        const POINT probePoint{probe.point.x, probe.point.y};
+        monitorHandle = MonitorFromPoint(
+            probePoint, probe.hasProbePoint ? MONITOR_DEFAULTTONEAREST : MONITOR_DEFAULTTOPRIMARY);
+    }
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
     if (!monitorHandle || !GetMonitorInfoW(monitorHandle, &monitor)) return;
@@ -381,7 +402,7 @@ void Editor::draw() {
             return;
         }
     }
-    const float scale = dpiScale(queryMonitorDpi(monitorHandle, field, popup_));
+    const float scale = dpiScale(queryPopupDpi(monitorHandle, field, popup_));
     const int limit = popupLayoutLimit(work, scale, shadow);
     std::wstring label;
     SIZE size{};
@@ -408,7 +429,7 @@ void Editor::draw() {
     frame_ = bitmap;
     SetWindowTextW(popup_, label.c_str());
     if (!updated) ShowWindow(popup_, SW_HIDE);
-    else {
+    else if (raise || !IsWindowVisible(popup_)) {
         SetWindowPos(popup_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     }
 }

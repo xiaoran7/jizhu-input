@@ -34,6 +34,7 @@ public:
     std::function<void(WPARAM)> click;
     std::function<bool()> focused;
     RECT caret{};
+    bool caret_clipped = false;
     RECT screen{};
     const std::string& commit() const { return text_; }
     void inserted();
@@ -61,7 +62,7 @@ private:
     WPARAM pressed_ = 0;
     int wheel_ = 0;
     std::wstring status_, hint_;
-    void draw();
+    void draw(bool raise = true);
     ULONG_PTR graphics_ = 0;
     HBITMAP frame_ = nullptr;
     std::string text_;

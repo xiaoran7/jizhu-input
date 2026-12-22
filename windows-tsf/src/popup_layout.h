@@ -40,8 +40,28 @@ inline LayoutPoint clampPoint(LayoutPoint point, LayoutRect work) {
     };
 }
 
-inline unsigned resolveDpi(unsigned monitorDpi, unsigned fieldDpi, unsigned popupDpi) {
-    unsigned dpi = monitorDpi ? monitorDpi : (fieldDpi ? fieldDpi : popupDpi);
+inline bool rectsIntersect(LayoutRect a, LayoutRect b) {
+    return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
+}
+
+inline bool pointInRect(LayoutPoint point, LayoutRect rect) {
+    return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+}
+
+inline bool isLocalScreenExt(LayoutRect screenExt, LayoutRect windowRect) {
+    if (!validAreaRect(screenExt)) return false;
+    const long long sw = static_cast<long long>(screenExt.right) - screenExt.left;
+    const long long sh = static_cast<long long>(screenExt.bottom) - screenExt.top;
+    if (validAreaRect(windowRect)) {
+        const long long ww = static_cast<long long>(windowRect.right) - windowRect.left;
+        const long long wh = static_cast<long long>(windowRect.bottom) - windowRect.top;
+        return !(sw * 10 >= ww * 8 && sh * 10 >= wh * 6);
+    }
+    return !(sw >= 800 && sh >= 500);
+}
+
+inline unsigned resolveDpi(unsigned fieldDpi, unsigned monitorDpi, unsigned popupDpi, bool perMonitorAware) {
+    unsigned dpi = fieldDpi ? fieldDpi : ((perMonitorAware && monitorDpi) ? monitorDpi : popupDpi);
     return dpi >= 96u ? dpi : 96u;
 }
 
@@ -57,17 +77,21 @@ inline int popupLayoutLimit(LayoutRect work, float scale, int shadow) {
 
 struct AnchorInput {
     LayoutRect tsfCaret{};
+    bool tsfCaretClipped = false;
     LayoutRect win32Caret{};
     bool hasLastAnchor = false;
     LayoutPoint lastAnchor{};
     LayoutRect screenExt{};
     LayoutRect windowRect{};
+    bool hasCursorPos = false;
+    LayoutPoint cursorPos{};
 };
 
 enum class AnchorSource {
     caret,
     lastAnchor,
     editorBounds,
+    cursor,
     workArea,
 };
 
@@ -76,17 +100,36 @@ struct AnchorProbe {
     LayoutRect bounds{};
     LayoutPoint point{};
     bool hasProbePoint = false;
+    bool lockMonitorToHost = false;
+    bool hasClampBounds = false;
+    LayoutRect clampBounds{};
 };
 
 inline AnchorProbe selectAnchorProbe(const AnchorInput& input) {
     if (validCaretRect(input.tsfCaret)) {
-        return {AnchorSource::caret, input.tsfCaret, {input.tsfCaret.left, input.tsfCaret.bottom}, true};
+        const bool lockToHost = input.tsfCaretClipped;
+        const bool clampToScreen = input.tsfCaretClipped && validAreaRect(input.screenExt);
+        return {
+            AnchorSource::caret,
+            input.tsfCaret,
+            {input.tsfCaret.left, input.tsfCaret.bottom},
+            true,
+            lockToHost,
+            clampToScreen,
+            clampToScreen ? input.screenExt : LayoutRect{},
+        };
     }
     if (validCaretRect(input.win32Caret)) {
         return {AnchorSource::caret, input.win32Caret, {input.win32Caret.left, input.win32Caret.bottom}, true};
     }
     if (input.hasLastAnchor) {
         return {AnchorSource::lastAnchor, {}, input.lastAnchor, true};
+    }
+    if (isLocalScreenExt(input.screenExt, input.windowRect)) {
+        return {AnchorSource::editorBounds, input.screenExt, {input.screenExt.left, input.screenExt.bottom}, true};
+    }
+    if (input.hasCursorPos && (!validAreaRect(input.windowRect) || pointInRect(input.cursorPos, input.windowRect))) {
+        return {AnchorSource::cursor, {}, input.cursorPos, true};
     }
     if (validAreaRect(input.screenExt)) {
         return {AnchorSource::editorBounds, input.screenExt, {input.screenExt.left, input.screenExt.bottom}, true};
@@ -107,7 +150,8 @@ struct ResolvedAnchor {
 inline ResolvedAnchor resolveAnchorInWorkArea(const AnchorProbe& probe, LayoutRect work) {
     switch (probe.source) {
         case AnchorSource::caret: {
-            const LayoutRect clamped = clampRect(probe.bounds, work);
+            const LayoutRect constrained = probe.hasClampBounds ? clampRect(probe.bounds, probe.clampBounds) : probe.bounds;
+            const LayoutRect clamped = clampRect(constrained, work);
             const long rawHeight = probe.bounds.bottom - probe.bounds.top;
             const long clampedHeight = clamped.bottom - clamped.top;
             const long workHeight = std::max(0L, work.bottom - work.top);
@@ -116,6 +160,8 @@ inline ResolvedAnchor resolveAnchorInWorkArea(const AnchorProbe& probe, LayoutRe
         }
         case AnchorSource::lastAnchor:
             return {AnchorSource::lastAnchor, clampPoint(probe.point, work), 0, false};
+        case AnchorSource::cursor:
+            return {AnchorSource::cursor, clampPoint(probe.point, work), 0, true};
         case AnchorSource::editorBounds: {
             const LayoutRect clamped = clampRect(probe.bounds, work);
             return {AnchorSource::editorBounds, {clamped.left, clamped.bottom}, 0, false};

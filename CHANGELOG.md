@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Windows 候选窗改为无宿主置顶工具窗（`WS_EX_TOPMOST` / `HWND_TOPMOST`），移除创建后的 `GWLP_HWNDPARENT` 修改；按插入点所在显示器动态查询 DPI 并以 96 DPI 兜底；接受 `GetTextExt` 裁剪矩形并限制在工作区内，无插入点时依次回退到当前组词锚点、`GetScreenExt` 与焦点窗口边界，不再跳到鼠标位置。
+- Windows 候选窗改为无宿主置顶工具窗（`WS_EX_TOPMOST` / `HWND_TOPMOST`），移除创建后的 `GWLP_HWNDPARENT` 修改并仅在首次显示或状态切换时置顶；优先按焦点窗口 DPI 缩放，仅在无焦点窗口且线程为 Per-Monitor Aware 时按引用计数安全调用 `shcore.dll` 查询显示器 DPI（96 DPI 兜底）；接受 `GetTextExt` 裁剪矩形时锁定宿主显示器与 `GetScreenExt` 范围，无插入点时依次回退到当前组词锚点、局部 `GetScreenExt`、窗口内起始鼠标位置与窗口边界。
 - 两端共用英文词表、依赖下载源和语音模型配置。Android 版本名和 Windows 语音请求的客户端版本从 package.json 读取。
 - Windows 听写按本机用户目录生成随机设备标识。自定义模型支持独立标识和版本，记录中省略模型路径。环境令牌仅发往配对的服务地址。
 - 扩展本地密钥、录音、词典和输入账本的 Git 忽略规则。服务鉴权测试每次生成临时令牌。

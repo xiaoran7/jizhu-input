@@ -176,9 +176,14 @@ int wmain(int argc, wchar_t** argv) {
     type("NIHAO");
     assert(GetWindowRect(panel, &rect) && rect.left == area.left && rect.top >= area.top && rect.bottom <= area.bottom);
     press(VK_ESCAPE);
+    first.screen = {area.left + 120, area.top + 140, area.left + 420, area.top + 180};
+    first.caret = {area.left - 200, area.top + 150, area.left - 199, area.top + 170};
+    type("NIHAO");
+    assert(GetWindowRect(panel, &rect) && rect.left >= area.left && rect.left <= first.screen.left &&
+           rect.top >= first.screen.top && rect.bottom <= area.bottom);
+    press(VK_ESCAPE);
     first.clipped = false;
     first.caret = {};
-    first.screen = {area.left + 120, area.top + 140, area.left + 420, area.top + 180};
     type("NIHAO");
     assert(GetWindowRect(panel, &rect) && rect.left >= area.left && rect.left <= first.screen.left &&
            rect.top >= first.screen.top && rect.bottom <= area.bottom);
