@@ -143,12 +143,12 @@ static bool preserves_quotes(WPARAM key) {
     if ((key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z') ||
         (key >= VK_NUMPAD0 && key <= VK_NUMPAD9)) return true;
     switch (key) {
-        case VK_SPACE: case VK_BACK: case VK_DELETE:
+        case VK_SPACE:
         case VK_MULTIPLY: case VK_ADD: case VK_SEPARATOR:
         case VK_SUBTRACT: case VK_DECIMAL: case VK_DIVIDE:
         case VK_OEM_1: case VK_OEM_PLUS: case VK_OEM_COMMA: case VK_OEM_MINUS:
         case VK_OEM_PERIOD: case VK_OEM_2: case VK_OEM_3: case VK_OEM_4:
-        case VK_OEM_5: case VK_OEM_6: case VK_OEM_7: case VK_OEM_8: case VK_OEM_102:
+        case VK_OEM_5: case VK_OEM_6: case VK_OEM_8: case VK_OEM_102:
             return true;
         default: return false;
     }
@@ -163,8 +163,10 @@ void Editor::reset(WPARAM passthrough, bool keep_quotes) {
     const bool shift = GetKeyState(VK_SHIFT) & 0x8000;
     const bool digit = (!shift && passthrough >= '0' && passthrough <= '9') ||
                        (passthrough >= VK_NUMPAD0 && passthrough <= VK_NUMPAD9);
-    after_digit_ = digit && focused();
-    if (!keep_quotes && !preserves_quotes(passthrough)) {
+    const bool keep = keep_quotes || preserves_quotes(passthrough);
+    const bool active = (digit || keep) && focused && focused();
+    after_digit_ = digit && active;
+    if (!keep || !active) {
         double_quote_open_ = single_quote_open_ = false;
     }
     display();
