@@ -240,6 +240,7 @@ private:
                 if (!result.empty()) return result;
             }
         }
+        if (fullSyllables(preedit_)) return {};
         for (size_t n = lower.size() - 1; n >= 2; --n) {
             for (bool front : {true, false}) {
                 size_t offset = front ? 0 : lower.size() - n;
@@ -251,7 +252,7 @@ private:
                 if (!result.empty()) return result;
             }
         }
-        if (lower.size() >= 8 && !fullSyllables(preedit_)) {
+        if (lower.size() >= 8) {
             for (auto word : englishWords) {
                 if (word.size() < 4) continue;
                 auto pos = lower.find(word, 2);
@@ -307,40 +308,42 @@ private:
         fill();
         if (segmentStart_) return;
 
+        bool fullPinyin = fullSyllables(preedit_);
         bool shortWord = contains(contextWords, lower);
         bool upper = lower != raw_;
         bool word = english(lower) || (shortWord && englishContext_) ||
-                    ((upper || !fullSyllables(preedit_)) && englishCompound(lower));
+                    ((upper || !fullPinyin) && englishCompound(lower));
         auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_);
         bool englishTypo = extra.kind == "english";
         auto combination = word || englishTypo || lower.size() > 64 ? "" : mixed(lower);
+        bool literal = false;
         if (!combination.empty()) {
             preedit_ = raw_;
             add({combination, "mixed", raw_}, true);
             if (upper) add({raw_, "english", raw_}, false);
-            return;
-        }
-        bool literal = word || upper || englishTypo ||
-                       (!extra.preferred && (choices_.empty() || looksEnglish(lower, preedit_)));
-        if (literal) {
-            add({raw_, "english", raw_}, true);
-            preedit_ = raw_;
-        } else if (shortWord) {
-            add({raw_, "english", raw_}, false);
-        }
-        if (englishTypo) {
-            add(extra, false);
-            return;
+        } else {
+            literal = word || upper || englishTypo ||
+                      (!extra.preferred && (choices_.empty() || looksEnglish(lower, preedit_)));
+            if (literal) {
+                add({raw_, "english", raw_}, true);
+                preedit_ = raw_;
+            } else if (shortWord) {
+                add({raw_, "english", raw_}, false);
+            }
+            if (englishTypo) {
+                add(extra, false);
+                return;
+            }
         }
         auto [exact, alternative] = history.predict(raw_);
         if (!exact.text.empty()) {
-            bool preferChinese = !englishContext_ && exact.preferred && contains(adaptiveWords, raw_);
+            bool preferChinese = !englishContext_ && exact.preferred && !upper && fullPinyin;
             add(exact, !literal || preferChinese);
             if (!literal && alternative.kind == "completion") add(alternative, false);
         } else if (!extra.spelling.empty() && (extra.preferred || alternative.text.empty())) {
             auto learned = history.predict(extra.spelling).exact;
             extra.text = learned.text.empty() ? translate(extra.spelling) : learned.text;
-            if (!extra.text.empty()) add(extra, extra.preferred && !literal);
+            if (!extra.text.empty()) add(extra, extra.preferred && !literal && combination.empty());
             else if (!alternative.text.empty()) add(alternative, false);
         } else if (!alternative.text.empty()) add(alternative, false);
     }

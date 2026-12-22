@@ -816,6 +816,52 @@ int wmain(int argc, wchar_t** argv) {
     press('1');
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"“test”hello，"));
+    type("NI");
+    press(VK_ESCAPE);
+    const std::pair<const char*, std::wstring> colliding[] = {
+        {"CHINA", L"china"}, {"NICE", L"nice"}, {"SEE", L"see"}, {"ARE", L"are"},
+        {"LIKE", L"like"}, {"OPEN", L"open"}, {"PINYIN", L"pinyin"}, {"TIME", L"time"},
+        {"NAME", L"name"}, {"DATA", L"data"}, {"API", L"api"}, {"DEMO", L"demo"},
+        {"HERE", L"here"}
+    };
+    for (const auto& [keys, word] : colliding) {
+        type(keys);
+        auto label = popup();
+        assert(label.find(L"1 " + word + L" ") == std::wstring::npos);
+        assert(label.find(L"2 " + word) != std::wstring::npos);
+        press(VK_ESCAPE);
+    }
+    shift(true);
+    press('C');
+    shift(false);
+    type("HINA");
+    assert(popup().find(L"1 China") != std::wstring::npos);
+    press(VK_ESCAPE);
+    shift(true);
+    type("API");
+    shift(false);
+    assert(popup().find(L"1 API") != std::wstring::npos);
+    press(VK_ESCAPE);
+    type("THIS IS ");
+    for (const auto& [keys, word] : colliding) {
+        type(keys);
+        assert(popup().find(L"1 " + word) != std::wstring::npos);
+        press(VK_SPACE);
+    }
+    type("NI");
+    press(VK_ESCAPE);
+    for (const char* phrase : {"DAYE", "ANDAN", "HEREN", "WOLIKE"}) {
+        type(phrase);
+        auto label = popup();
+        auto firstPos = label.find(L"    1 ");
+        assert(firstPos != std::wstring::npos);
+        firstPos += 6;
+        auto endPos = label.find(L"    ", firstPos);
+        auto top = label.substr(firstPos, endPos == std::wstring::npos ? std::wstring::npos : endPos - firstPos);
+        assert(!top.empty());
+        for (wchar_t ch : top) assert(!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z')));
+        press(VK_ESCAPE);
+    }
     shortcut();
     ime->Deactivate();
     assert(!manager.preserved && popup().empty());
