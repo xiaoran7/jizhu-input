@@ -28,8 +28,9 @@ export function openDatabase(dataDirectory) {
 
     CREATE INDEX IF NOT EXISTS idx_input_events_occurred_at
       ON input_events (occurred_at_ms);
-    CREATE INDEX IF NOT EXISTS idx_input_events_type
-      ON input_events (event_type);
+    DROP INDEX IF EXISTS idx_input_events_type;
+    CREATE INDEX IF NOT EXISTS idx_input_events_type_occurred_id
+      ON input_events (event_type, occurred_at_ms, event_id);
 
     CREATE TABLE IF NOT EXISTS voice_sessions (
       session_id TEXT PRIMARY KEY,
@@ -42,6 +43,9 @@ export function openDatabase(dataDirectory) {
       model_version TEXT,
       status TEXT NOT NULL
     ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_voice_sessions_started_at
+      ON voice_sessions (started_at_ms);
 
     CREATE TABLE IF NOT EXISTS voice_events (
       event_id TEXT PRIMARY KEY,
@@ -57,6 +61,8 @@ export function openDatabase(dataDirectory) {
 
     CREATE INDEX IF NOT EXISTS idx_voice_events_occurred_at
       ON voice_events (occurred_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_voice_events_session_occurred
+      ON voice_events (session_id, occurred_at_ms);
 
     CREATE TABLE IF NOT EXISTS training_datasets (
       dataset_version TEXT PRIMARY KEY,
@@ -75,6 +81,11 @@ export function openDatabase(dataDirectory) {
       created_at_ms INTEGER NOT NULL,
       UNIQUE (source_event_id, dataset_version)
     ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_training_samples_dataset_sample_at
+      ON training_samples (dataset_version, sample_at_ms, sample_id);
+    CREATE INDEX IF NOT EXISTS idx_training_samples_sample_at
+      ON training_samples (sample_at_ms, sample_id);
   `);
   return database;
 }
@@ -428,16 +439,27 @@ export function listVoiceEvents(database, sessionId, { fromMs = 0, toMs = Date.n
 }
 
 export function listTrainingSamples(database, { datasetVersion = null, limit = 200 } = {}) {
-  const rows = database.prepare(`
-    SELECT s.*, d.as_of_ms, d.half_life_days, v.model_id, v.model_version
-    FROM training_samples s
-    LEFT JOIN training_datasets d USING (dataset_version)
-    LEFT JOIN voice_events e ON e.event_id = s.source_event_id
-    LEFT JOIN voice_sessions v ON v.session_id = e.session_id
-    WHERE ? IS NULL OR s.dataset_version = ?
-    ORDER BY s.sample_at_ms ASC, s.sample_id ASC
-    LIMIT ?
-  `).all(datasetVersion, datasetVersion, limit);
+  const hasDatasetVersion = datasetVersion !== null && datasetVersion !== undefined;
+  const rows = hasDatasetVersion
+    ? database.prepare(`
+        SELECT s.*, d.as_of_ms, d.half_life_days, v.model_id, v.model_version
+        FROM training_samples s
+        LEFT JOIN training_datasets d USING (dataset_version)
+        LEFT JOIN voice_events e ON e.event_id = s.source_event_id
+        LEFT JOIN voice_sessions v ON v.session_id = e.session_id
+        WHERE s.dataset_version = ?
+        ORDER BY s.sample_at_ms ASC, s.sample_id ASC
+        LIMIT ?
+      `).all(datasetVersion, limit)
+    : database.prepare(`
+        SELECT s.*, d.as_of_ms, d.half_life_days, v.model_id, v.model_version
+        FROM training_samples s
+        LEFT JOIN training_datasets d USING (dataset_version)
+        LEFT JOIN voice_events e ON e.event_id = s.source_event_id
+        LEFT JOIN voice_sessions v ON v.session_id = e.session_id
+        ORDER BY s.sample_at_ms ASC, s.sample_id ASC
+        LIMIT ?
+      `).all(limit);
   return rows.map(mapTrainingSample);
 }
 

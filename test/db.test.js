@@ -220,3 +220,78 @@ test('Osmat overview exposes time-bounded aggregates and model metadata', () => 
     closeDatabase(database);
   }
 });
+
+test('openDatabase creates composite indexes idempotently on new and reopened databases', t => {
+  const { directory, database } = createTestDatabase();
+  const expectedIndexes = [
+    'idx_input_events_type_occurred_id',
+    'idx_voice_events_session_occurred',
+    'idx_voice_sessions_started_at',
+    'idx_training_samples_dataset_sample_at',
+    'idx_training_samples_sample_at'
+  ];
+  const indexNames = db => new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(row => row.name)
+  );
+  try {
+    const initial = indexNames(database);
+    for (const name of expectedIndexes) {
+      assert.ok(initial.has(name), `expected index ${name} on fresh database`);
+    }
+    assert.equal(initial.has('idx_input_events_type'), false, 'expected redundant idx_input_events_type to be absent');
+    database.exec('CREATE INDEX idx_input_events_type ON input_events (event_type)');
+    assert.equal(indexNames(database).has('idx_input_events_type'), true);
+  } finally {
+    closeDatabase(database);
+  }
+
+  const reopened = openDatabase(directory);
+  t.after(() => closeDatabase(reopened));
+  const afterReopen = indexNames(reopened);
+  for (const name of expectedIndexes) {
+    assert.ok(afterReopen.has(name), `expected index ${name} after reopening database`);
+  }
+  assert.equal(afterReopen.has('idx_input_events_type'), false, 'expected redundant idx_input_events_type to be dropped on reopen');
+});
+
+test('Osmat overview reports zero and non-zero training dataset sample counts', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+  createVoiceSession(database, {
+    session_id: 'overview-voice-01',
+    device_id: 'android-01',
+    started_at_ms: baseMs,
+    model_id: 'vosk-model-small-cn',
+    model_version: '0.22'
+  });
+  insertVoiceEvent(database, 'overview-voice-01', {
+    event_id: 'overview-ve-01',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 10_000,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  generateTrainingSamples(database, {
+    dataset_version: 'ds-empty',
+    as_of_ms: baseMs,
+    half_life_days: 45
+  });
+  generateTrainingSamples(database, {
+    dataset_version: 'ds-populated',
+    as_of_ms: baseMs + 20_000,
+    half_life_days: 45
+  });
+
+  const overview = getOsmatOverview(database, {
+    fromMs: baseMs - 1000,
+    toMs: baseMs + 30_000
+  });
+  assert.deepEqual(
+    overview.training_datasets.map(d => ({ dataset_version: d.dataset_version, sample_count: d.sample_count })),
+    [
+      { dataset_version: 'ds-populated', sample_count: 1 },
+      { dataset_version: 'ds-empty', sample_count: 0 }
+    ]
+  );
+});
