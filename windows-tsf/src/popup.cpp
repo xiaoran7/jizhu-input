@@ -38,24 +38,42 @@ struct Choice {
     RectF box;
 };
 
-void drawInput(Graphics& graphics, const std::wstring& preedit, size_t caretIndex, const Font& font,
-               const RectF& bounds, const StringFormat& format, const SolidBrush& ink) {
-    if (preedit.empty()) return;
-    graphics.DrawString(preedit.c_str(), -1, &font, bounds, &format, &ink);
-    const bool atEnd = caretIndex >= preedit.size();
-    CharacterRange last(int(atEnd ? preedit.size() - 1 : caretIndex), 1);
+void drawCaret(Graphics& graphics, const std::wstring& text, size_t caretIndex, const Font& font,
+               const RectF& bounds, const StringFormat& format) {
+    if (caretIndex == std::wstring::npos) return;
+    Pen caret(Color(192, 124, 26), 1.6f);
+    if (text.empty()) {
+        graphics.DrawLine(&caret, bounds.X, bounds.Y + 3, bounds.X, bounds.GetBottom() - 2);
+        return;
+    }
+    const bool atEnd = caretIndex >= text.size();
+    int start = int(atEnd ? text.size() - 1 : caretIndex);
+    int length = 1;
+    if (atEnd && start > 0 && IS_LOW_SURROGATE(text[start])) {
+        --start;
+        length = 2;
+    } else if (!atEnd && start + 1 < int(text.size()) && IS_HIGH_SURROGATE(text[start])) {
+        length = 2;
+    }
+    CharacterRange range(start, length);
     StringFormat position(&format);
-    position.SetMeasurableCharacterRanges(1, &last);
+    position.SetMeasurableCharacterRanges(1, &range);
     Region region;
-    if (graphics.MeasureCharacterRanges(preedit.c_str(), -1, &font, bounds, &position, 1, &region) != Ok) return;
+    if (graphics.MeasureCharacterRanges(text.c_str(), -1, &font, bounds, &position, 1, &region) != Ok) return;
     RectF tail;
     region.GetBounds(&tail, &graphics);
-    Pen caret(Color(192, 124, 26), 1.6f);
     REAL x = atEnd ? tail.GetRight() + 3 : tail.X - 1;
     graphics.DrawLine(&caret, x, tail.Y + 3, x, tail.GetBottom() - 2);
 }
 
-HBITMAP render(const std::wstring& title, const std::wstring& hint, const View& view, WPARAM hover,
+void drawInput(Graphics& graphics, const std::wstring& preedit, size_t caretIndex, const Font& font,
+               const RectF& bounds, const StringFormat& format, const SolidBrush& ink) {
+    if (preedit.empty()) return;
+    graphics.DrawString(preedit.c_str(), -1, &font, bounds, &format, &ink);
+    drawCaret(graphics, preedit, caretIndex == std::wstring::npos ? preedit.size() : caretIndex, font, bounds, format);
+}
+
+HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring& hint, const View& view, WPARAM hover,
                float scale, int limit, SIZE& size, std::wstring& label,
                std::vector<std::pair<RECT, WPARAM>>& targets) {
     auto target = [&](RectF box, WPARAM key) {
@@ -101,17 +119,19 @@ HBITMAP render(const std::wstring& title, const std::wstring& hint, const View& 
     const auto preedit = wide(view.preedit);
     auto caret = view.caret;
     if (caret != std::string::npos) caret = wide(view.preedit.substr(0, caret)).size();
-    const auto heading = measure(title, body, available);
+    const bool hasTitle = !title.empty() || titleCaret != std::wstring::npos;
+    const auto heading = hasTitle ? measure(title.empty() ? L" " : title, body, available) : SIZE{};
     const auto help = measure(hint, small, available);
     auto note = wide(view.hint);
     auto noteSize = measure(note, small, inputWidth);
     const auto input = measure(preedit, pinyin, inputWidth);
     bool inlineNote = !note.empty() && input.cx + 20 + noteSize.cx <= inputWidth;
-    int width = 2 * padding + std::max({heading.cx, help.cx, input.cx + arrows + 6});
+    int width = 2 * padding + std::max({heading.cx + (titleCaret != std::wstring::npos ? 6 : 0),
+                                        help.cx, input.cx + arrows + 6});
     if (inlineNote) width = std::max(width, int(2 * padding + input.cx + 20 + noteSize.cx + arrows));
     int y = 9;
     const int titleY = y;
-    if (!title.empty()) y += heading.cy + 3;
+    if (hasTitle) y += heading.cy + 3;
     const int hintY = y;
     if (!hint.empty()) y += help.cy + 3;
     const int inputY = y;
@@ -157,8 +177,11 @@ HBITMAP render(const std::wstring& title, const std::wstring& hint, const View& 
     }
     rounded(graphics, RectF(0, 0, REAL(width), REAL(height)), 12, Color(255, 253, 249), Color(226, 218, 206));
     SolidBrush ink(Color(47, 39, 36)), muted(Color(126, 114, 103)), accent(Color(133, 82, 19));
-    if (!title.empty()) graphics.DrawString(title.c_str(), -1, &body,
-        RectF(padding, titleY, available, heading.cy), &format, &ink);
+    if (hasTitle) {
+        RectF titleBox(padding, titleY, available, heading.cy);
+        if (!title.empty()) graphics.DrawString(title.c_str(), -1, &body, titleBox, &format, &ink);
+        drawCaret(graphics, title, titleCaret, body, titleBox, format);
+    }
     if (!hint.empty()) graphics.DrawString(hint.c_str(), -1, &small,
         RectF(padding, hintY, available, help.cy), &format, &muted);
     if (!note.empty()) {
@@ -210,7 +233,8 @@ Editor::~Editor() {
 LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
     auto editor = reinterpret_cast<Editor*>(data);
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
-    if (message == WM_TIMER && w == focusTimer && editor->status_.empty()) {
+    if (message == WM_TIMER && w == focusTimer && editor->status_.empty() &&
+        editor->status_caret_ == std::wstring::npos) {
         RECT before = editor->caret;
         if (!editor->focused()) editor->reset();
         else if (!EqualRect(&before, &editor->caret)) editor->display();
@@ -279,12 +303,13 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
     return 0;
 }
 
-void Editor::display(const std::wstring& status, const std::wstring& hint) {
+void Editor::display(const std::wstring& status, const std::wstring& hint, std::size_t caret) {
     status_ = status;
     hint_ = hint;
+    status_caret_ = caret;
     hover_ = pressed_ = 0;
     if (popup_ && GetCapture() == popup_) ReleaseCapture();
-    if (!composing() && status.empty()) {
+    if (!composing() && status.empty() && caret == std::wstring::npos) {
         anchor_ = {};
         wheel_ = 0;
         if (popup_) {
@@ -299,7 +324,7 @@ void Editor::display(const std::wstring& status, const std::wstring& hint) {
         return;
     }
     draw();
-    if (popup_ && status.empty()) SetTimer(popup_, focusTimer, 150, nullptr);
+    if (popup_ && status.empty() && caret == std::wstring::npos) SetTimer(popup_, focusTimer, 150, nullptr);
 }
 
 void Editor::draw() {
@@ -344,8 +369,10 @@ void Editor::draw() {
     std::wstring label;
     SIZE size{};
     targets_.clear();
-    auto bitmap = text_.empty() ? render(status_, hint_, view_, hover_, scale, limit, size, label, targets_)
-                                : render(wide(text_), L"上屏失败    空格重试    Esc 取消", {}, 0, scale, limit, size, label, targets_);
+    auto bitmap = text_.empty()
+                      ? render(status_, status_caret_, hint_, view_, hover_, scale, limit, size, label, targets_)
+                      : render(wide(text_), std::wstring::npos, L"上屏失败    空格重试    Esc 取消", {}, 0, scale, limit,
+                               size, label, targets_);
     if (!bitmap) {
         ShowWindow(popup_, SW_HIDE);
         return;

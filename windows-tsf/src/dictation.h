@@ -15,6 +15,7 @@ public:
     bool start(ITfContext* context);
     void cancel();
     bool active() const { return context_ != nullptr; }
+    bool drafting() const { return active() && phase_ != Phase::saving && phase_ != Phase::error; }
     bool focused() const;
     bool accepts(WPARAM key) const;
     bool confirming(WPARAM key) const;

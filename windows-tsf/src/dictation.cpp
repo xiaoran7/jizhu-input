@@ -215,13 +215,14 @@ void Dictation::display() {
     std::wstring text = begin ? L"…" : L"";
     text += draft_.substr(begin, cursor_ - begin);
     if (phase_ == Phase::editing) {
-        text += L"│";
+        const std::size_t caret = text.size();
         auto end = std::min(cursor_ + 50, draft_.size());
         if (end < draft_.size() && IS_LOW_SURROGATE(draft_[end])) ++end;
         text += draft_.substr(cursor_, end - cursor_);
         if (end < draft_.size()) text += L"…";
         editor_.display(text, retry_ ? L"上屏失败    Enter 重试    Esc 取消"
-                                    : L"← → 改稿    Enter 上屏    Esc 取消");
+                                    : L"← → 改稿    Enter 上屏    Esc 取消",
+                        caret);
     } else {
         if (text.empty()) text = L"正在听…";
         editor_.display(text, phase_ == Phase::stopping ? L"正在识别…    Esc 取消"
@@ -238,7 +239,8 @@ bool Dictation::accepts(WPARAM key) const {
     return editor_.accepts(key) || (key >= '0' && key <= '9') || (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) ||
            key == VK_LEFT || key == VK_RIGHT || key == VK_HOME || key == VK_END ||
            key == VK_BACK || key == VK_DELETE || key == VK_SPACE ||
-           key == VK_OEM_COMMA || key == VK_OEM_PERIOD;
+           key == VK_OEM_COMMA || key == VK_OEM_PERIOD ||
+           key == VK_OEM_MINUS || key == VK_OEM_2 || key == VK_OEM_PLUS;
 }
 
 bool Dictation::confirming(WPARAM key) const {
@@ -257,11 +259,14 @@ void Dictation::press(WPARAM key) {
     if (key == VK_RETURN && !editor_.composing()) return;
     retry_ = false;
     std::wstring insert;
-    if (editor_.accepts(key)) {
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing();
+    if (!period && editor_.accepts(key)) {
         editor_.press(key);
         insert = wide(editor_.commit());
     } else if (!editor_.composing()) {
-        if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) key = '0' + key - VK_NUMPAD0;
+        const bool numpad = key >= VK_NUMPAD0 && key <= VK_NUMPAD9;
+        if (numpad) key = '0' + key - VK_NUMPAD0;
         switch (key) {
             case VK_LEFT: cursor_ = previous(draft_, cursor_); break;
             case VK_RIGHT: cursor_ = next(draft_, cursor_); break;
@@ -276,8 +281,17 @@ void Dictation::press(WPARAM key) {
             case VK_DELETE: draft_.erase(cursor_, next(draft_, cursor_) - cursor_); break;
             case VK_SPACE: insert = L" "; break;
             case VK_OEM_COMMA: insert = L"，"; break;
-            case VK_OEM_PERIOD: insert = L"。"; break;
-            default: insert = static_cast<wchar_t>(key);
+            case VK_OEM_PERIOD: {
+                const bool afterDigit = cursor_ > 0 && draft_[cursor_ - 1] >= L'0' && draft_[cursor_ - 1] <= L'9';
+                insert = afterDigit ? L"." : L"。";
+                break;
+            }
+            case VK_OEM_MINUS: insert = L"-"; break;
+            case VK_OEM_2: insert = L"/"; break;
+            case VK_OEM_PLUS: insert = shift ? L"+" : L"="; break;
+            default:
+                if (shift && !numpad && key >= '2' && key <= '8') insert = std::wstring(1, L"@#$%^&*"[key - '2']);
+                else insert = static_cast<wchar_t>(key);
         }
     }
     if (draft_.size() + insert.size() <= kMaxDraft) {

@@ -40,7 +40,8 @@ public:
     bool preediting() const { return !view_.input.empty(); }
     bool composing() const { return preediting() || !text_.empty(); }
     HWND popup() const { return popup_; }
-    void display(const std::wstring& status = {}, const std::wstring& hint = {});
+    void display(const std::wstring& status = {}, const std::wstring& hint = {},
+                 std::size_t caret = std::wstring::npos);
 
 private:
     std::string punctuation(WPARAM key, bool chinese) const;
@@ -59,6 +60,7 @@ private:
     WPARAM pressed_ = 0;
     int wheel_ = 0;
     std::wstring status_, hint_;
+    std::size_t status_caret_ = std::wstring::npos;
     void draw();
     ULONG_PTR graphics_ = 0;
     HBITMAP frame_ = nullptr;
