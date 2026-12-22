@@ -5,7 +5,6 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.text.InputType;
-import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -32,7 +31,6 @@ public final class JizhuInputMethodService extends InputMethodService {
     private static final String[] CHINESE_SYMBOLS = {SYMBOLS[0], SYMBOLS[1], "（）*：；？！"};
     private static final String[] MORE_CHINESE_SYMBOLS = {SYMBOLS[0], "“”‘’、《》【】～", MORE_SYMBOLS[2]};
     private Ui ui;
-    private KeyPreview keyPreview;
     private LinearLayout keys;
     private LinearLayout letterRows;
     private LinearLayout symbolRows;
@@ -136,19 +134,13 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
-        dismissPreview();
         cancelVoice();
         super.onFinishInputView(finishingInput);
     }
 
     @Override public void onFinishInput() {
-        dismissPreview();
         cancelVoice();
         super.onFinishInput();
-    }
-
-    private void dismissPreview() {
-        if (keyPreview != null) keyPreview.dismiss();
     }
 
     private void reset() {
@@ -177,8 +169,6 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public View onCreateInputView() {
-        dismissPreview();
-        keyPreview = new KeyPreview(ui);
         candidatePool.clear();
         activeCandidates = 0;
         var root = ui.column();
@@ -244,7 +234,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             LinearLayout line = ui.row();
             if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
             if (row == 2) {
-                apostropheKey = addCharKey(line, "'", 1.5f, ROSE, () -> {
+                apostropheKey = add(line, "'", 1.5f, ROSE, v -> {
                     if (state.active()) step('\'', -1);
                     else commit("'");
                 });
@@ -259,11 +249,9 @@ public final class JizhuInputMethodService extends InputMethodService {
                     updateShift();
                     return true;
                 });
-                Ui.hapticOnPress(shiftKey);
             }
             for (char keyChar : LETTERS[row].toCharArray()) {
-                Button key = addCharKey(line, String.valueOf(keyChar), 1, PAPER, null);
-                ui.bindKeyTouch(key, keyPreview, () -> pressLetter(key));
+                Button key = add(line, String.valueOf(keyChar), 1, PAPER, v -> pressLetter((Button) v));
                 letterKeys[letterIndex++] = key;
             }
             if (row == 2) addBackspace(line);
@@ -280,14 +268,12 @@ public final class JizhuInputMethodService extends InputMethodService {
                     moreSymbols = !moreSymbols;
                     updateSymbolKeys();
                 });
-                Ui.hapticOnPress(moreSymbolsKey);
             }
-            int count = row == 1 ? MORE_SYMBOLS[1].length() : SYMBOLS[row].length();
-            symbolKeys[row] = new Button[count];
-            for (int col = 0; col < count; col++) {
-                Button key = addCharKey(line, "", 1, PAPER, null);
-                ui.bindKeyTouch(key, keyPreview, () -> punctuation(key.getText().toString()));
-                symbolKeys[row][col] = key;
+            String template = row == 1 ? MORE_SYMBOLS[1] : SYMBOLS[row];
+            symbolKeys[row] = new Button[template.length()];
+            for (int col = 0; col < template.length(); col++) {
+                symbolKeys[row][col] = add(line, String.valueOf(template.charAt(col)), 1, PAPER,
+                        v -> punctuation(((Button) v).getText().toString()));
             }
             if (row == 2) addBackspace(line);
             symbolRows.addView(line);
@@ -295,7 +281,6 @@ public final class JizhuInputMethodService extends InputMethodService {
 
         var controls = ui.row();
         symbolsKey = add(controls, "123", 1.5f, ROSE, v -> toggleSymbols());
-        Ui.hapticOnPress(symbolsKey);
         langKey = add(controls, "中", 1.25f, ROSE, v -> {
             if (!flushRaw()) return;
             preferChinese = !preferChinese;
@@ -303,8 +288,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             updateKeyboard();
             reset();
         });
-        Ui.hapticOnPress(langKey);
-        comma = addCharKey(controls, ",", 1, PAPER, () -> punctuation(comma.getText().toString()));
+        comma = add(controls, ",", 1, PAPER, v -> punctuation(comma.getText().toString()));
         var space = add(controls, "空格", 3.5f, PAPER, v -> {
             if (!pending.isEmpty()) flushRaw();
             else if (state.active() && state.words().length > 0) step(' ', 0);
@@ -313,9 +297,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         });
         space.setTextColor(MUTED);
         space.setOnTouchListener(this::slideSpace);
-        period = addCharKey(controls, ".", 1, PAPER, () -> punctuation(period.getText().toString()));
+        period = add(controls, ".", 1, PAPER, v -> punctuation(period.getText().toString()));
         enterKey = add(controls, "", 1.85f, INK, v -> enter());
-        Ui.hapticOnPress(enterKey);
 
         keys.addView(letterRows);
         keys.addView(symbolRows);
@@ -337,7 +320,6 @@ public final class JizhuInputMethodService extends InputMethodService {
         });
         back.setOnTouchListener((v, event) -> {
             int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) v.removeCallbacks(repeat);
             return false;
         });
@@ -402,9 +384,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private boolean slideSpace(View key, MotionEvent event) {
-        int action = event.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
         if (engineVersion == null || !state.active() || !pending.isEmpty()) return false;
+        int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             spaceOrigin = event.getX();
             sliding = false;
@@ -436,14 +417,6 @@ public final class JizhuInputMethodService extends InputMethodService {
         int size = title.length() == 1 ? 21 : 15;
         Button key = ui.button(title, color, size, click);
         if (color == PAPER) key.setElevation(ui.dp(1));
-        line.addView(key, ui.cell(weight, keyHeight()));
-        return key;
-    }
-
-    private Button addCharKey(LinearLayout line, String title, float weight, int color, Runnable action) {
-        Button key = ui.button(title, color, 21, null);
-        if (color == PAPER) key.setElevation(ui.dp(1));
-        if (action != null) ui.bindKeyTouch(key, keyPreview, action);
         line.addView(key, ui.cell(weight, keyHeight()));
         return key;
     }
@@ -601,7 +574,6 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         recording = new Dictation();
         listening = false;
-        dismissPreview();
         draft.setText("正在加载离线模型…");
         draft.setVisibility(View.VISIBLE);
         draft.setEnabled(false);
@@ -679,6 +651,8 @@ public final class JizhuInputMethodService extends InputMethodService {
             button.setOnClickListener(action);
             button.setEnabled(true);
             if (button.getVisibility() != View.VISIBLE) button.setVisibility(View.VISIBLE);
+            button.setPressed(false);
+            button.jumpDrawablesToCurrentState();
         } else {
             button = ui.button(text, color, 18, action);
             button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
@@ -782,7 +756,6 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onDestroy() {
         destroyed = true;
-        dismissPreview();
         cancelVoice();
         super.onDestroy();
     }
