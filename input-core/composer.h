@@ -220,7 +220,7 @@ private:
         return text;
     }
 
-    std::string mixed(std::string_view lower) {
+    std::string mixed(std::string_view lower, bool full) {
         auto join = [&](size_t start, size_t length) -> std::string {
             auto left = start ? translate(std::string(lower.substr(0, start))) : "";
             if (start && left.empty()) return {};
@@ -246,14 +246,13 @@ private:
                 auto token = lower.substr(offset, n);
                 if (!english(token)) continue;
                 auto word = std::string_view(raw_).substr(offset, n);
-                if (word == token && (n < 3 || contains(adaptiveWords, token))) continue;
+                if (word == token && (n < 3 || containsSorted(adaptiveWords, token))) continue;
                 auto result = join(offset, n);
                 if (!result.empty()) return result;
             }
         }
-        if (lower.size() >= 8 && !fullSyllables(preedit_)) {
-            for (auto word : englishWords) {
-                if (word.size() < 4) continue;
+        if (lower.size() >= 8 && !full) {
+            for (auto word : embeddedEnglishWords) {
                 auto pos = lower.find(word, 2);
                 if (pos == std::string::npos || pos + word.size() + 2 > lower.size()) continue;
                 auto result = join(pos, word.size());
@@ -307,13 +306,14 @@ private:
         fill();
         if (segmentStart_) return;
 
-        bool shortWord = contains(contextWords, lower);
+        const bool full = fullSyllables(preedit_);
+        bool shortWord = containsSorted(contextWords, lower);
         bool upper = lower != raw_;
         bool word = english(lower) || (shortWord && englishContext_) ||
-                    ((upper || !fullSyllables(preedit_)) && englishCompound(lower));
-        auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_);
+                    ((upper || !full) && englishCompound(lower));
+        auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_, full);
         bool englishTypo = extra.kind == "english";
-        auto combination = word || englishTypo || lower.size() > 64 ? "" : mixed(lower);
+        auto combination = word || englishTypo || lower.size() > 64 ? "" : mixed(lower, full);
         if (!combination.empty()) {
             preedit_ = raw_;
             add({combination, "mixed", raw_}, true);
@@ -321,7 +321,7 @@ private:
             return;
         }
         bool literal = word || upper || englishTypo ||
-                       (!extra.preferred && (choices_.empty() || looksEnglish(lower, preedit_)));
+                       (!extra.preferred && (choices_.empty() || looksEnglish(lower, full)));
         if (literal) {
             add({raw_, "english", raw_}, true);
             preedit_ = raw_;
@@ -334,7 +334,7 @@ private:
         }
         auto [exact, alternative] = history.predict(raw_);
         if (!exact.text.empty()) {
-            bool preferChinese = !englishContext_ && exact.preferred && contains(adaptiveWords, raw_);
+            bool preferChinese = !englishContext_ && exact.preferred && containsSorted(adaptiveWords, raw_);
             add(exact, !literal || preferChinese);
             if (!literal && alternative.kind == "completion") add(alternative, false);
         } else if (!extra.spelling.empty() && (extra.preferred || alternative.text.empty())) {
