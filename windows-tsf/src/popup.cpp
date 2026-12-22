@@ -202,6 +202,7 @@ HBITMAP render(const std::wstring& title, const std::wstring& hint, const View& 
 }  // namespace
 
 Editor::~Editor() {
+    if (runtime_) runtime_->flush();
     if (popup_) DestroyWindow(popup_);
     if (frame_) DeleteObject(frame_);
     if (graphics_) Gdiplus::GdiplusShutdown(graphics_);

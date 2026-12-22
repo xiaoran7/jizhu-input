@@ -1,10 +1,12 @@
 #pragma once
 
 #include <windows.h>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <functional>
 #include "composer.h"
+#include "persistence.h"
 
 namespace jizhu {
 std::filesystem::path module_path();
@@ -15,12 +17,17 @@ std::wstring guid_string(REFGUID guid);
 class Runtime {
 public:
     static std::shared_ptr<Runtime> acquire();
+    static size_t active_workers();
     ~Runtime();
+    bool enqueue_event(std::string line);
+    bool copy_loaded_history(PersistenceWorker::HistoryEntries& out) const;
+    bool flush(std::chrono::milliseconds timeout = PersistenceWorker::default_timeout);
     RimeApi* api = nullptr;
     Spellings spellings;
     std::filesystem::path home;
 private:
     HMODULE library_ = nullptr;
+    std::unique_ptr<PersistenceWorker> persistence_;
     bool load();
 };
 
@@ -29,6 +36,7 @@ public:
     ~Editor();
     bool start();
     void reset(WPARAM passthrough = 0);
+    void notePassthrough(WPARAM passthrough);
     bool accepts(WPARAM key) const;
     bool press(WPARAM key);
     std::function<void(WPARAM)> click;
@@ -39,10 +47,12 @@ public:
     void finishCommit();
     bool preediting() const { return !view_.input.empty(); }
     bool composing() const { return preediting() || !text_.empty(); }
+    bool idle() const;
     HWND popup() const { return popup_; }
     void display(const std::wstring& status = {}, const std::wstring& hint = {});
 
 private:
+    void syncHistory();
     std::string punctuation(WPARAM key, bool chinese) const;
     static LRESULT CALLBACK popupMessage(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 
@@ -50,6 +60,7 @@ private:
     std::unique_ptr<Composer> engine_;
     View view_;
     HWND popup_ = nullptr;
+    bool history_synced_ = false;
     bool pending_english_ = false;
     bool after_digit_ = false;
     bool double_quote_open_ = false;

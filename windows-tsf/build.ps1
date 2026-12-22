@@ -28,6 +28,13 @@ Write-Output "Built $output"
 & (Join-Path $voiceRoot 'build.ps1') -OutputDirectory (Join-Path $OutputDirectory 'voice')
 
 if ($Test) {
+    $persistenceTest = Join-Path $OutputDirectory 'persistence_test.exe'
+    & g++ -std=c++20 -static "-I$core" "-I$api" "-I$(Join-Path $root 'src')" (Join-Path $root 'test\persistence_test.cpp') `
+        -o $persistenceTest -pthread
+    if ($LASTEXITCODE -ne 0) { throw 'Persistence test build failed' }
+    & $persistenceTest
+    if ($LASTEXITCODE -ne 0) { throw "Persistence test failed: $LASTEXITCODE" }
+
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }
