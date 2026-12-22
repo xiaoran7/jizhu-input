@@ -154,12 +154,21 @@ static bool preserves_quotes(WPARAM key) {
     }
 }
 
+bool Editor::idle() const {
+    return !composing() && source_.empty() && !pending_english_ &&
+           status_.empty() && hint_.empty() && (!popup_ || !IsWindowVisible(popup_)) && !frame_ &&
+           !(engine_ && engine_->englishContext());
+}
+
 void Editor::reset(WPARAM passthrough, bool keep_quotes) {
-    if (engine_ && engine_->ready()) engine_->clear();
-    source_.clear();
-    text_.clear();
-    view_ = {};
-    pending_english_ = false;
+    const bool was_idle = idle();
+    if (!was_idle) {
+        if (engine_ && engine_->ready()) engine_->clear();
+        source_.clear();
+        text_.clear();
+        view_ = {};
+        pending_english_ = false;
+    }
     const bool shift = GetKeyState(VK_SHIFT) & 0x8000;
     const bool digit = (!shift && passthrough >= '0' && passthrough <= '9') ||
                        (passthrough >= VK_NUMPAD0 && passthrough <= VK_NUMPAD9);
@@ -169,7 +178,7 @@ void Editor::reset(WPARAM passthrough, bool keep_quotes) {
     if (!keep || !active) {
         double_quote_open_ = single_quote_open_ = false;
     }
-    display();
+    if (!was_idle) display();
 }
 
 std::string Editor::punctuation(WPARAM key, bool chinese) const {

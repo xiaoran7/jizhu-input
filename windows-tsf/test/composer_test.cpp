@@ -992,6 +992,61 @@ int wmain(int argc, wchar_t** argv) {
         for (wchar_t ch : top) assert(!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z')));
         press(VK_ESCAPE);
     }
+    // Real TSF protocol: when OnTestKeyDown returns eaten=FALSE, OnKeyDown is never called.
+    // Shortcuts, Tab, and CapsLock during composition must dismiss the popup on OnTestKeyDown.
+    type("NIHAO");
+    assert(!popup().empty());
+    state[VK_CONTROL] = 128;
+    assert(SetKeyboardState(state));
+    press('C', false);
+    state[VK_CONTROL] = 0;
+    assert(SetKeyboardState(state));
+    assert(popup().empty());
+    type("NIHAO");
+    assert(!popup().empty());
+    press(VK_TAB, false);
+    assert(popup().empty());
+    type("NIHAO");
+    assert(!popup().empty());
+    const BYTE saved_capital = state[VK_CAPITAL];
+    state[VK_CAPITAL] = 1;
+    assert(SetKeyboardState(state));
+    press('A', false);
+    state[VK_CAPITAL] = saved_capital;
+    assert(SetKeyboardState(state));
+    assert(popup().empty());
+    // Idle Ctrl+A must reset open quote state on OnTestKeyDown without showing the popup.
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    state[VK_CONTROL] = 128;
+    assert(SetKeyboardState(state));
+    press('A', false);
+    state[VK_CONTROL] = 0;
+    assert(SetKeyboardState(state));
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    assert(first.contents().ends_with(L"““"));
+    for (WPARAM nav : {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN}) press(nav, false);
+    assert(popup().empty());
+    // English context must not leak across focus loss or idle shortcut reset.
+    type("HELLO ");
+    assert(first.contents().ends_with(L"hello "));
+    assert(keys->OnSetFocus(FALSE) == S_OK);
+    type("HE");
+    assert(popup().find(L"1 和 ") != std::wstring::npos);
+    press(VK_ESCAPE);
+    type("HELLO ");
+    assert(first.contents().ends_with(L"hello "));
+    state[VK_CONTROL] = 128;
+    assert(SetKeyboardState(state));
+    press('A', false);
+    state[VK_CONTROL] = 0;
+    assert(SetKeyboardState(state));
+    type("HE");
+    assert(popup().find(L"1 和 ") != std::wstring::npos);
+    press(VK_ESCAPE);
     shortcut();
     ime->Deactivate();
     assert(!manager.preserved && popup().empty());
