@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Windows TSF `Editor::reset()` 增加 `Editor::idle()` 短路，空置按键透传时跳过冗余的组合清空与候选窗重绘，同时保留 `OnTestKeyDown` 对组词态的收起及数字/引号状态更新。
+- Windows TSF `Editor::reset()` 增加 `Editor::idle()` 短路（含 `Composer::englishContext()` 检查），空置按键透传时跳过冗余的组合清空与候选窗重绘，同时保留 `OnTestKeyDown` 对组词态的收起、英文上下文清空及数字/引号状态更新。
 - 两端共用英文词表、依赖下载源和语音模型配置。Android 版本名和 Windows 语音请求的客户端版本从 package.json 读取。
 - Windows 听写按本机用户目录生成随机设备标识。自定义模型支持独立标识和版本，记录中省略模型路径。环境令牌仅发往配对的服务地址。
 - 扩展本地密钥、录音、词典和输入账本的 Git 忽略规则。服务鉴权测试每次生成临时令牌。

@@ -854,6 +854,23 @@ int wmain(int argc, wchar_t** argv) {
     assert(first.contents().ends_with(L"““"));
     for (WPARAM nav : {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN}) press(nav, false);
     assert(popup().empty());
+    // English context must not leak across focus loss or idle shortcut reset.
+    type("HELLO ");
+    assert(first.contents().ends_with(L"hello "));
+    assert(keys->OnSetFocus(FALSE) == S_OK);
+    type("HE");
+    assert(popup().find(L"1 和 ") != std::wstring::npos);
+    press(VK_ESCAPE);
+    type("HELLO ");
+    assert(first.contents().ends_with(L"hello "));
+    state[VK_CONTROL] = 128;
+    assert(SetKeyboardState(state));
+    press('A', false);
+    state[VK_CONTROL] = 0;
+    assert(SetKeyboardState(state));
+    type("HE");
+    assert(popup().find(L"1 和 ") != std::wstring::npos);
+    press(VK_ESCAPE);
     shortcut();
     ime->Deactivate();
     assert(!manager.preserved && popup().empty());

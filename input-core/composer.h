@@ -63,6 +63,7 @@ public:
     }
 
     bool ready() const { return session_ != 0; }
+    bool englishContext() const { return englishContext_; }
     const char* version() const { return api_->get_version(); }
     History history;
     const Suggestion& selection() const { return selection_; }

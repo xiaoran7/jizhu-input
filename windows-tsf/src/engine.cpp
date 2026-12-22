@@ -141,7 +141,8 @@ bool Editor::start() {
 
 bool Editor::idle() const {
     return !composing() && source_.empty() && !pending_english_ &&
-           status_.empty() && hint_.empty() && (!popup_ || !IsWindowVisible(popup_)) && !frame_;
+           status_.empty() && hint_.empty() && (!popup_ || !IsWindowVisible(popup_)) && !frame_ &&
+           !(engine_ && engine_->englishContext());
 }
 
 void Editor::reset(WPARAM passthrough) {
