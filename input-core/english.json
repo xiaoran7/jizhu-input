@@ -6,9 +6,9 @@
     "bye", "yes", "okay", "ok", "this", "that", "these", "those", "what", "where",
     "when", "how", "why", "who", "which", "with", "from", "and", "the", "for",
     "your", "have", "are", "was", "were", "will", "would", "could", "should", "can",
-    "like", "want", "need", "help", "open", "close", "save", "file", "edit", "copy",
-    "paste", "search", "text", "input", "keyboard", "english", "chinese", "pinyin", "chat", "message",
-    "email", "work", "home", "school", "time", "name", "first", "last", "test", "testing",
+    "want", "need", "help", "open", "close", "save", "file", "edit", "copy",
+    "paste", "search", "text", "input", "keyboard", "english", "chinese", "chat", "message",
+    "email", "work", "home", "school", "time", "first", "last", "test", "testing",
     "code", "coding", "computer", "software", "developer", "windows", "android", "linux", "macos", "iphone",
     "apple", "google", "microsoft", "github", "git", "python", "java", "javascript", "typescript", "react",
     "node", "server", "client", "data", "model", "project", "build", "debug", "release", "chatgpt",
@@ -23,7 +23,8 @@
   ],
   "contextWords": [
     "a", "an", "am", "as", "at", "be", "by", "do", "he", "me",
-    "my", "on", "or", "she", "so", "up"
+    "my", "on", "or", "she", "so", "up",
+    "like", "pinyin", "name"
   ],
   "adaptiveWords": [
     "you", "can"

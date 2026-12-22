@@ -129,13 +129,16 @@ inline bool english(std::string_view word) {
 
 inline bool englishCompound(std::string_view input) {
     if (input.size() < 6 || input.size() > 64) return false;
+    auto known = [](std::string_view word) {
+        return english(word) || containsSorted(contextWords, word);
+    };
     for (auto suffix : compoundSuffixes) {
         if (input.size() <= suffix.size()) continue;
         const auto prefix = input.size() - suffix.size();
-        if (input.substr(prefix) == suffix && english(input.substr(0, prefix))) return true;
+        if (input.substr(prefix) == suffix && known(input.substr(0, prefix))) return true;
     }
     for (size_t i = 3; i + 3 <= input.size(); ++i) {
-        if (english(input.substr(0, i)) && english(input.substr(i))) return true;
+        if (known(input.substr(0, i)) && known(input.substr(i))) return true;
     }
     return false;
 }
