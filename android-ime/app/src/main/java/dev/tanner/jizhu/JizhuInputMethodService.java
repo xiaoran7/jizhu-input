@@ -139,14 +139,28 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public boolean onEvaluateFullscreenMode() { return false; }
 
     private void applyKeyboardInsets(View root, WindowInsets insets) {
-        int bottom = 0;
+        int left = 0, right = 0, bottom = 0;
         if (insets != null) {
-            // Android can draw the IME switcher in a caption bar above the gesture area.
-            bottom = android.os.Build.VERSION.SDK_INT >= 30
-                    ? insets.getInsets(WindowInsets.Type.systemBars()).bottom
-                    : insets.getSystemWindowInsetBottom();
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                // Android can draw the IME switcher in a caption bar above the gesture area.
+                var edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                left = edges.left;
+                right = edges.right;
+                bottom = edges.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    var cutout = insets.getDisplayCutout();
+                    if (cutout != null) {
+                        left = Math.max(left, cutout.getSafeInsetLeft());
+                        right = Math.max(right, cutout.getSafeInsetRight());
+                    }
+                }
+            }
         }
-        root.setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(5) + bottom);
+        root.setPadding(ui.dp(4) + left, 0, ui.dp(4) + right, ui.dp(5) + bottom);
     }
 
     @Override public View onCreateInputView() {
@@ -225,11 +239,18 @@ public final class JizhuInputMethodService extends InputMethodService {
                         if (state.active()) step('\'', -1);
                         else commit("'");
                     });
-                    var upper = add(line, locked ? "⇪" : shift ? "⇧" : "↑", 1.2f, shift ? GOLD : ROSE, v -> {
+                    var upper = add(line, locked ? "⇪" : shift ? "⇧" : "↑", 1.2f,
+                            locked ? INK : shift ? GOLD : ROSE, v -> {
                         shift = !shift;
                         locked = false;
                         buildKeys();
                     });
+                    if (locked) {
+                        upper.setTextColor(GOLD);
+                        upper.setBackground(ui.ripple(INK, 10));
+                    } else if (shift) {
+                        upper.setBackground(ui.ripple(GOLD, 10, 2, GOLD_BORDER));
+                    }
                     upper.setContentDescription(locked ? "大写锁定" : "切换大小写");
                     upper.setOnLongClickListener(v -> {
                         shift = locked = true;
@@ -252,6 +273,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
             if (index == 2) {
                 var back = ui.iconButton(R.drawable.ic_backspace, "退格", ROSE, v -> backspace());
+                back.setBackground(ui.ripple(ROSE, 10, 1, BORDER));
                 Runnable repeat = new Runnable() {
                     @Override public void run() {
                         if (!back.isShown() || !back.isPressed()) return;
@@ -330,6 +352,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         int size = title.length() == 1 ? 21 : 15;
         Button key = ui.button(title, color, size, click);
         if (color == PAPER) key.setElevation(ui.dp(1));
+        if (color != INK) key.setBackground(ui.ripple(color, 10, 1, BORDER));
         line.addView(key, ui.cell(weight, keyHeight()));
         return key;
     }
