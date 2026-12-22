@@ -1,7 +1,6 @@
 #include "engine.h"
 
 #include <chrono>
-#include <iterator>
 #include <mutex>
 #include <fstream>
 #include "../../.deps/windows-voice/json.hpp"
@@ -44,55 +43,26 @@ std::wstring wide(const std::string& value) {
 
 using Json = nlohmann::json;
 
-static PersistenceWorker::HistoryEntries load_history(const fs::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return {};
+static void restore(const Runtime& runtime, History& history) {
+    std::ifstream file(runtime.home / "input-events.ndjson", std::ios::binary);
+    if (!file) return;
     file.seekg(0, std::ios::end);
     std::string line;
     if (file.tellg() > 256 * 1024) {
         file.seekg(-256 * 1024, std::ios::end);
         std::getline(file, line);
     } else file.seekg(0);
-    std::deque<std::pair<std::string, std::string>> entries;
     while (std::getline(file, line)) {
         auto event = Json::parse(line, nullptr, false);
         if (!event.is_object() || event["event_type"] != "candidate_accepted") continue;
         auto& data = event["payload"];
         if (!data.is_object() || !data["candidate"].is_string()) continue;
         auto& code = data.contains("spelling") ? data["spelling"] : data["input"];
-        if (!code.is_string()) continue;
-        std::string spelling = code.get<std::string>();
-        std::string candidate = data["candidate"].get<std::string>();
-        if (!History::valid(spelling, candidate)) continue;
-        entries.emplace_back(std::move(spelling), std::move(candidate));
-        if (entries.size() > History::capacity) entries.pop_front();
+        if (code.is_string()) history.remember(code, data["candidate"]);
     }
-    return {std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end())};
 }
 
-static bool append_events(const fs::path& path, const std::string& batch) {
-    if (batch.empty()) return true;
-    auto file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
-                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    size_t offset = 0;
-    bool ok = true;
-    while (offset < batch.size()) {
-        const size_t remaining = batch.size() - offset;
-        const DWORD chunk = static_cast<DWORD>(remaining > (1u << 20) ? (1u << 20) : remaining);
-        DWORD written = 0;
-        if (!WriteFile(file, batch.data() + offset, chunk, &written, nullptr) || written == 0) {
-            ok = false;
-            break;
-        }
-        offset += written;
-    }
-    CloseHandle(file);
-    return ok;
-}
-
-static bool serialize_event(const Runtime& runtime, const std::string& input, const Suggestion& choice,
-                            std::string& out) {
+static bool record(const Runtime& runtime, const std::string& input, const Suggestion& choice) {
     using namespace std::chrono;
     GUID id{};
     if (FAILED(CoCreateGuid(&id))) return false;
@@ -106,24 +76,14 @@ static bool serialize_event(const Runtime& runtime, const std::string& input, co
         {"payload", {{"input", input}, {"candidate", choice.text}, {"kind", choice.kind},
                      {"spelling", choice.spelling}, {"ranker_version", 4}}}
     };
-    out = event.dump() + '\n';
-    return true;
-}
-
-size_t Runtime::active_workers() {
-    return PersistenceWorker::active_workers();
-}
-
-bool Runtime::enqueue_event(std::string line) {
-    return persistence_ && persistence_->enqueue(std::move(line));
-}
-
-bool Runtime::copy_loaded_history(PersistenceWorker::HistoryEntries& out) const {
-    return persistence_ && persistence_->copy_loaded_history(out);
-}
-
-bool Runtime::flush(std::chrono::milliseconds timeout) {
-    return !persistence_ || persistence_->flush(timeout);
+    const auto data = event.dump() + '\n';
+    auto file = CreateFileW((runtime.home / "input-events.ndjson").c_str(), FILE_APPEND_DATA,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = WriteFile(file, data.data(), data.size(), &written, nullptr) && written == data.size();
+    CloseHandle(file);
+    return ok;
 }
 
 std::shared_ptr<Runtime> Runtime::acquire() {
@@ -163,52 +123,25 @@ bool Runtime::load() {
             if (error) return false;
         }
     }
-    if (!api || !spellings.load(shared) || !initialize(api, utf8(shared.wstring()), utf8(profile.wstring()), deploy)) {
-        return false;
-    }
-    const auto ledger = home / "input-events.ndjson";
-    persistence_ = std::make_unique<PersistenceWorker>(
-        [ledger] { return load_history(ledger); },
-        [ledger](const std::string& batch) { return append_events(ledger, batch); });
-    return true;
+    return api && spellings.load(shared) && initialize(api, utf8(shared.wstring()), utf8(profile.wstring()), deploy);
 }
 
 Runtime::~Runtime() {
-    if (persistence_) {
-        persistence_->stop();
-        persistence_.reset();
-    }
     if (api) api->finalize();
     if (library_) FreeLibrary(library_);
-}
-
-void Editor::syncHistory() {
-    if (history_synced_ || !runtime_ || !engine_) return;
-    PersistenceWorker::HistoryEntries restored;
-    if (!runtime_->copy_loaded_history(restored)) return;
-    engine_->history.prepend(restored);
-    history_synced_ = true;
 }
 
 bool Editor::start() {
     runtime_ = Runtime::acquire();
     if (!runtime_) return false;
     engine_ = std::make_unique<Composer>(runtime_->api, runtime_->spellings);
-    history_synced_ = false;
-    syncHistory();
+    restore(*runtime_, engine_->history);
     return engine_->ready();
 }
 
 bool Editor::idle() const {
     return !composing() && source_.empty() && !pending_english_ &&
-           status_.empty() && hint_.empty() && (!popup_ || !IsWindowVisible(popup_));
-}
-
-void Editor::notePassthrough(WPARAM passthrough) {
-    const bool digit = (passthrough >= '0' && passthrough <= '9') ||
-                       (passthrough >= VK_NUMPAD0 && passthrough <= VK_NUMPAD9);
-    after_digit_ = digit;
-    if (!after_digit_ && passthrough != VK_SPACE) double_quote_open_ = single_quote_open_ = false;
+           status_.empty() && hint_.empty() && (!popup_ || !IsWindowVisible(popup_)) && !frame_;
 }
 
 void Editor::reset(WPARAM passthrough) {
@@ -292,7 +225,6 @@ bool Editor::accepts(WPARAM key) const {
 
 bool Editor::press(WPARAM key) {
     if (!accepts(key)) return false;
-    syncHistory();
     if (key == VK_ESCAPE || (key == VK_BACK && !text_.empty())) {
         reset();
         return true;
@@ -363,13 +295,10 @@ bool Editor::press(WPARAM key) {
 
 void Editor::inserted() {
     const auto& choice = engine_->selection();
-    if (!source_.empty()) {
-        syncHistory();
+    if (!source_.empty() && record(*runtime_, source_, choice)) {
         engine_->history.remember(choice.spelling, choice.text);
-        std::string line;
-        if (!serialize_event(*runtime_, source_, choice, line) || !runtime_->enqueue_event(std::move(line))) {
-            OutputDebugStringW(L"Jizhu: could not save selection\n");
-        }
+    } else if (!source_.empty()) {
+        OutputDebugStringW(L"Jizhu: could not save selection\n");
     }
     finishCommit();
 }

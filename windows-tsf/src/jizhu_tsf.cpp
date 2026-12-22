@@ -343,13 +343,12 @@ private:
         if (key >= VK_F1 && key <= VK_F24) return S_OK;
         for (int modifier : {VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN}) {
             if (GetKeyState(modifier) & 0x8000) {
-                if (!test) editor_->reset();
+                editor_->reset();
                 return S_OK;
             }
         }
         if ((GetKeyState(VK_CAPITAL) & 1) || !editor_->accepts(key)) {
-            if (!test) editor_->reset(key);
-            else if (editor_->idle()) editor_->notePassthrough(key);
+            editor_->reset(key);
             return S_OK;
         }
         bool handled = false;
@@ -488,8 +487,7 @@ HRESULT register_profile(bool remove) {
 }
 
 extern "C" HRESULT __declspec(dllexport) DllCanUnloadNow() {
-    return g_object_count.load() == 0 && g_server_locks.load() == 0 &&
-           jizhu::Runtime::active_workers() == 0 ? S_OK : S_FALSE;
+    return g_object_count.load() == 0 && g_server_locks.load() == 0 ? S_OK : S_FALSE;
 }
 
 extern "C" HRESULT __declspec(dllexport) DllGetClassObject(REFCLSID clsid, REFIID riid, void **object) {

@@ -10,7 +10,6 @@
 #include <unordered_map>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace jizhu {
 
@@ -39,29 +38,12 @@ struct Prediction {
 
 class History {
 public:
-    static constexpr int capacity = 200;
-
-    static bool valid(const std::string& spelling, const std::string& text) {
-        return !spelling.empty() && spelling.size() <= 64 && !text.empty() && text.size() <= 256 &&
-               spelling.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") == std::string::npos &&
-               text != spelling;
-    }
-
     void remember(const std::string& spelling, const std::string& text) {
-        if (!valid(spelling, text)) return;
+        if (spelling.empty() || spelling.size() > 64 || text.empty() || text.size() > 256 ||
+            spelling.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != std::string::npos ||
+            text == spelling) return;
         entries_.emplace_back(spelling, text);
         if (entries_.size() > capacity) entries_.pop_front();
-    }
-
-    void prepend(const std::vector<std::pair<std::string, std::string>>& earlier) {
-        if (earlier.empty() || entries_.size() >= capacity) return;
-        const size_t room = capacity - entries_.size();
-        std::deque<std::pair<std::string, std::string>> merged;
-        for (auto it = earlier.rbegin(); it != earlier.rend() && merged.size() < room; ++it) {
-            if (valid(it->first, it->second)) merged.emplace_front(it->first, it->second);
-        }
-        for (auto& entry : entries_) merged.push_back(std::move(entry));
-        entries_ = std::move(merged);
     }
 
     Prediction predict(const std::string& input) const {
@@ -94,6 +76,7 @@ public:
         return result;
     }
 private:
+    static constexpr int capacity = 200;
     std::deque<std::pair<std::string, std::string>> entries_;
 };
 
