@@ -19,7 +19,18 @@ function sendJson(response, statusCode, body) {
   response.end(payload);
 }
 
+function isJsonContentType(contentType) {
+  if (typeof contentType !== 'string') return false;
+  const essence = contentType.split(';', 1)[0].trim().toLowerCase();
+  return essence === 'application/json';
+}
+
 async function readJson(request) {
+  if (!isJsonContentType(request.headers['content-type'])) {
+    const error = new Error('unsupported_media_type');
+    error.statusCode = 415;
+    throw error;
+  }
   const chunks = [];
   let length = 0;
   for await (const chunk of request) {
@@ -31,7 +42,47 @@ async function readJson(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+function isLoopbackHostHeader(hostHeader, localPort) {
+  if (typeof hostHeader !== 'string') return false;
+  const match = hostHeader.trim().match(/^(\[::1\]|127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/i);
+  if (!match) return false;
+  if (match[2] === undefined) return true;
+  if (match[2].startsWith('0')) return false;
+  const parsedPort = Number(match[2]);
+  if (parsedPort < 1 || parsedPort > 65535) return false;
+  return !Number.isInteger(localPort) || parsedPort === localPort;
+}
+
+function validateLoopbackRequest(request) {
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
+    return 'loopback_only';
+  }
+  if (
+    request.headers['x-forwarded-for'] !== undefined ||
+    request.headers.forwarded !== undefined ||
+    request.headers['x-real-ip'] !== undefined
+  ) {
+    return 'forwarded_not_allowed';
+  }
+  if (!isLoopbackHostHeader(request.headers.host, request.socket.localPort)) {
+    return 'invalid_host';
+  }
+  if (request.headers.origin !== undefined) {
+    return 'origin_not_allowed';
+  }
+  if (request.headers['sec-fetch-site'] !== undefined) {
+    const fetchSite = typeof request.headers['sec-fetch-site'] === 'string'
+      ? request.headers['sec-fetch-site'].trim().toLowerCase()
+      : '';
+    if (fetchSite !== 'none') {
+      return 'cross_site_not_allowed';
+    }
+  }
+  return null;
+}
+
 function errorStatus(error) {
+  if (Number.isInteger(error?.statusCode)) return error.statusCode;
   if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError || error instanceof URIError) return 400;
   if (error.message?.startsWith('voice session not found')) return 404;
   if (error.code === 'JIZHU_CONFLICT' || error.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' || error.code === 'SQLITE_CONSTRAINT_UNIQUE') return 409;
@@ -70,9 +121,12 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
         return;
       }
 
-      if (!expected && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
-        sendJson(response, 403, { error: 'loopback_only' });
-        return;
+      if (!expected) {
+        const rejection = validateLoopbackRequest(request);
+        if (rejection) {
+          sendJson(response, 403, { error: rejection });
+          return;
+        }
       }
       if (expected) {
         const provided = Buffer.from(request.headers.authorization ?? '');

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { closeDatabase, openDatabase } from '../src/db.js';
@@ -13,12 +14,29 @@ async function createTestServer(token) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   return {
+    port: address.port,
     baseUrl: `http://127.0.0.1:${address.port}`,
     close: () => new Promise((resolve) => server.close(() => {
       closeDatabase(database);
       resolve();
     }))
   };
+}
+
+function rawRequest(port, { method = 'GET', pathname, headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: pathname, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode, body: text ? JSON.parse(text) : null });
+      });
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
 }
 
 test('non-loopback startup and all data routes require the configured credential', async t => {
@@ -198,4 +216,222 @@ test('selection samples preserve source spelling, cutoff and version while overv
   assert.equal(recent.model_version, '1.19.0');
   assert.equal(legacy.spelling, 'jizhu');
   assert.equal(legacy.time_weight, 0.5);
+});
+
+test('loopback server rejects non-loopback Host, Origin, Sec-Fetch-Site, and proxy headers', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+
+  const canaryEvent = JSON.stringify({
+    event_id: 'csrf-canary-1',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at: '2026-12-22T00:00:00Z',
+    payload: { input: 'canary', candidate: 'CANARY_CSRF' }
+  });
+
+  // Cross-origin POST with non-loopback Host, Origin, Sec-Fetch-Site, and text/plain
+  const csrfPost = await rawRequest(server.port, {
+    method: 'POST',
+    pathname: '/v1/input/events',
+    headers: {
+      host: `untrusted.example:${server.port}`,
+      origin: 'https://untrusted.example',
+      'sec-fetch-site': 'cross-site',
+      'content-type': 'text/plain'
+    },
+    body: canaryEvent
+  });
+  assert.equal(csrfPost.status, 403);
+
+  // Non-loopback Host on GET
+  const badHostGet = await rawRequest(server.port, {
+    pathname: '/v1/input/events',
+    headers: { host: `untrusted.example:${server.port}` }
+  });
+  assert.equal(badHostGet.status, 403);
+  assert.equal(badHostGet.body.error, 'invalid_host');
+
+  // Mismatched port on loopback Host
+  const otherPort = server.port === 65535 ? 65534 : server.port + 1;
+  const wrongPortGet = await rawRequest(server.port, {
+    pathname: '/v1/input/events',
+    headers: { host: `127.0.0.1:${otherPort}` }
+  });
+  assert.equal(wrongPortGet.status, 403);
+  assert.equal(wrongPortGet.body.error, 'invalid_host');
+
+  // Origin header rejected on both GET and POST
+  for (const method of ['GET', 'POST']) {
+    const res = await rawRequest(server.port, {
+      method,
+      pathname: '/v1/input/events',
+      headers: {
+        host: `127.0.0.1:${server.port}`,
+        origin: 'https://untrusted.example',
+        ...(method === 'POST' ? { 'content-type': 'application/json' } : {})
+      },
+      body: method === 'POST' ? canaryEvent : undefined
+    });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error, 'origin_not_allowed');
+  }
+
+  // Sec-Fetch-Site other than none rejected on GET and POST
+  for (const fetchSite of ['cross-site', 'same-site', 'same-origin']) {
+    const getRes = await rawRequest(server.port, {
+      pathname: '/v1/input/events',
+      headers: { host: `127.0.0.1:${server.port}`, 'sec-fetch-site': fetchSite }
+    });
+    assert.equal(getRes.status, 403);
+    assert.equal(getRes.body.error, 'cross_site_not_allowed');
+
+    const postRes = await rawRequest(server.port, {
+      method: 'POST',
+      pathname: '/v1/input/events',
+      headers: {
+        host: `127.0.0.1:${server.port}`,
+        'sec-fetch-site': fetchSite,
+        'content-type': 'application/json'
+      },
+      body: canaryEvent
+    });
+    assert.equal(postRes.status, 403);
+    assert.equal(postRes.body.error, 'cross_site_not_allowed');
+  }
+
+  // Proxy forwarding headers rejected on GET and POST
+  for (const [headerName, headerValue] of [
+    ['x-forwarded-for', '203.0.113.10'],
+    ['forwarded', 'for=203.0.113.10'],
+    ['x-real-ip', '203.0.113.10']
+  ]) {
+    const getRes = await rawRequest(server.port, {
+      pathname: '/v1/input/events',
+      headers: { host: `127.0.0.1:${server.port}`, [headerName]: headerValue }
+    });
+    assert.equal(getRes.status, 403);
+    assert.equal(getRes.body.error, 'forwarded_not_allowed');
+
+    const postRes = await rawRequest(server.port, {
+      method: 'POST',
+      pathname: '/v1/input/events',
+      headers: {
+        host: `127.0.0.1:${server.port}`,
+        [headerName]: headerValue,
+        'content-type': 'application/json'
+      },
+      body: canaryEvent
+    });
+    assert.equal(postRes.status, 403);
+    assert.equal(postRes.body.error, 'forwarded_not_allowed');
+  }
+
+  // /health remains accessible
+  const health = await rawRequest(server.port, {
+    pathname: '/health',
+    headers: { host: `untrusted.example:${server.port}` }
+  });
+  assert.equal(health.status, 200);
+  assert.equal(health.body.ok, true);
+
+  // Valid loopback Host variants and Sec-Fetch-Site: none are accepted; no canary rows were inserted
+  for (const host of [`127.0.0.1:${server.port}`, `localhost:${server.port}`, `[::1]:${server.port}`, '127.0.0.1']) {
+    const ok = await rawRequest(server.port, {
+      pathname: '/v1/input/events',
+      headers: { host, 'sec-fetch-site': 'none' }
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body.events, []);
+  }
+});
+
+test('POST routes require application/json media type and accept charset parameters', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+
+  const payload = JSON.stringify({
+    event_id: 'media-type-01',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at: '2026-12-22T00:00:00Z',
+    payload: { input: 'jizhu', candidate: '机杼' }
+  });
+
+  for (const contentType of ['text/plain', 'text/plain; charset=utf-8', 'application/x-www-form-urlencoded', undefined]) {
+    const headers = { host: `127.0.0.1:${server.port}` };
+    if (contentType !== undefined) headers['content-type'] = contentType;
+    const res = await rawRequest(server.port, {
+      method: 'POST',
+      pathname: '/v1/input/events',
+      headers,
+      body: payload
+    });
+    assert.equal(res.status, 415);
+    assert.equal(res.body.error, 'unsupported_media_type');
+  }
+
+  // Native client Content-Type with charset parameter succeeds
+  const accepted = await rawRequest(server.port, {
+    method: 'POST',
+    pathname: '/v1/input/events',
+    headers: {
+      host: `127.0.0.1:${server.port}`,
+      'content-type': 'application/json; charset=utf-8'
+    },
+    body: payload
+  });
+  assert.equal(accepted.status, 201);
+  assert.equal(accepted.body.event_id, 'media-type-01');
+});
+
+test('authenticated server allows non-loopback Host and proxy headers while enforcing JSON media type', async t => {
+  const token = crypto.randomUUID();
+  const server = await createTestServer(token);
+  t.after(server.close);
+
+  const getRes = await rawRequest(server.port, {
+    pathname: '/v1/input/events',
+    headers: {
+      host: 'jizhu.example.com',
+      'x-forwarded-for': '203.0.113.10',
+      authorization: `Bearer ${token}`
+    }
+  });
+  assert.equal(getRes.status, 200);
+  assert.deepEqual(getRes.body.events, []);
+
+  const payload = JSON.stringify({
+    event_id: 'remote-event-01',
+    event_type: 'candidate_accepted',
+    device_id: 'android-01',
+    occurred_at: '2026-12-22T00:00:00Z',
+    payload: { input: 'jizhu', candidate: '机杼' }
+  });
+
+  const wrongType = await rawRequest(server.port, {
+    method: 'POST',
+    pathname: '/v1/input/events',
+    headers: {
+      host: 'jizhu.example.com',
+      authorization: `Bearer ${token}`,
+      'content-type': 'text/plain'
+    },
+    body: payload
+  });
+  assert.equal(wrongType.status, 415);
+
+  const created = await rawRequest(server.port, {
+    method: 'POST',
+    pathname: '/v1/input/events',
+    headers: {
+      host: 'jizhu.example.com',
+      'x-forwarded-for': '203.0.113.10',
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json; charset=utf-8'
+    },
+    body: payload
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.event_id, 'remote-event-01');
 });
