@@ -298,6 +298,14 @@ int wmain(int argc, wchar_t** argv) {
     assert(popup().empty() && first.contents() == baseline && !fs::exists(ledger));
     first.scope = IS_DEFAULT;
     shortcut();
+    press(VK_F5, false);
+    assert(popup().empty());
+    shortcut();
+    press('A');
+    assert(popup().find(L"正在") == std::wstring::npos && popup().find(L"a") != std::wstring::npos);
+    press(VK_ESCAPE);
+    assert(popup().empty());
+    shortcut();
     press(VK_ESCAPE);
     assert(popup().empty());
     shortcut();
@@ -344,7 +352,7 @@ int wmain(int argc, wchar_t** argv) {
     type("NI");
     press(VK_ESCAPE);
     assert(popup().find(L"改稿") != std::wstring::npos && popup().find(original) != std::wstring::npos);
-    for (WPARAM key : {VK_UP, VK_DOWN, VK_TAB}) press(key);
+    for (WPARAM key : {VK_UP, VK_DOWN, VK_TAB, VK_PRIOR, VK_NEXT}) press(key);
     assert(popup().find(L"改稿") != std::wstring::npos && popup().find(original) != std::wstring::npos &&
            first.contents() == baseline);
     press(VK_HOME);
@@ -354,8 +362,9 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_OEM_MINUS);
     press(VK_OEM_2);
     press(VK_OEM_PLUS);
-    assert(popup().find(L"@#%&*-/=" + original) != std::wstring::npos && first.contents() == baseline);
-    for (int i = 0; i < 8; ++i) press(VK_BACK);
+    for (WPARAM key : {VK_DECIMAL, VK_ADD, VK_SUBTRACT, VK_MULTIPLY, VK_DIVIDE}) press(key);
+    assert(popup().find(L"@#%&*-/=.+-*/" + original) != std::wstring::npos && first.contents() == baseline);
+    for (int i = 0; i < 13; ++i) press(VK_BACK);
     press('3');
     press(VK_OEM_PERIOD);
     press('1');
@@ -366,6 +375,9 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_OEM_7);
     shift(false);
     type("NI");
+    press(VK_ESCAPE);
+    assert(IsWindowVisible(window) && popup().find(L"“" + original) != std::wstring::npos);
+    type("NI");
     shift(true);
     press(VK_SHIFT);
     releaseShift(VK_SHIFT, true);
@@ -374,6 +386,11 @@ int wmain(int argc, wchar_t** argv) {
     shift(false);
     assert(popup().find(L"“ni”") != std::wstring::npos && first.contents() == baseline);
     for (int i = 0; i < 4; ++i) press(VK_BACK);
+    press(VK_END);
+    press(VK_SPACE);
+    assert(popup().find(original + L" ") != std::wstring::npos);
+    press(VK_BACK);
+    press(VK_HOME);
     type("JIZHU");
     press(VK_SPACE);
     press(VK_OEM_COMMA);

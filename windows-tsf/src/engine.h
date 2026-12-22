@@ -28,6 +28,7 @@ class Editor {
 public:
     ~Editor();
     bool start();
+    void clearComposition();
     void reset(WPARAM passthrough = 0);
     bool accepts(WPARAM key) const;
     bool press(WPARAM key);

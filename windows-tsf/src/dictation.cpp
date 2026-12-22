@@ -238,9 +238,12 @@ bool Dictation::accepts(WPARAM key) const {
     if (phase_ != Phase::editing) return false;
     return editor_.accepts(key) || (key >= '0' && key <= '9') || (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) ||
            key == VK_LEFT || key == VK_RIGHT || key == VK_HOME || key == VK_END ||
+           key == VK_UP || key == VK_DOWN || key == VK_TAB || key == VK_PRIOR || key == VK_NEXT ||
            key == VK_BACK || key == VK_DELETE || key == VK_SPACE ||
            key == VK_OEM_COMMA || key == VK_OEM_PERIOD ||
-           key == VK_OEM_MINUS || key == VK_OEM_2 || key == VK_OEM_PLUS;
+           key == VK_OEM_MINUS || key == VK_OEM_2 || key == VK_OEM_PLUS ||
+           key == VK_DECIMAL || key == VK_ADD || key == VK_SUBTRACT ||
+           key == VK_MULTIPLY || key == VK_DIVIDE;
 }
 
 bool Dictation::confirming(WPARAM key) const {
@@ -258,6 +261,11 @@ void Dictation::press(WPARAM key) {
     }
     if (key == VK_RETURN && !editor_.composing()) return;
     retry_ = false;
+    if (key == VK_ESCAPE) {
+        editor_.clearComposition();
+        display();
+        return;
+    }
     std::wstring insert;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing();
@@ -272,6 +280,11 @@ void Dictation::press(WPARAM key) {
             case VK_RIGHT: cursor_ = next(draft_, cursor_); break;
             case VK_HOME: cursor_ = 0; break;
             case VK_END: cursor_ = draft_.size(); break;
+            case VK_UP:
+            case VK_DOWN:
+            case VK_TAB:
+            case VK_PRIOR:
+            case VK_NEXT: break;
             case VK_BACK: {
                 auto before = previous(draft_, cursor_);
                 draft_.erase(before, cursor_ - before);
@@ -286,9 +299,14 @@ void Dictation::press(WPARAM key) {
                 insert = afterDigit ? L"." : L"。";
                 break;
             }
-            case VK_OEM_MINUS: insert = L"-"; break;
-            case VK_OEM_2: insert = L"/"; break;
+            case VK_OEM_MINUS:
+            case VK_SUBTRACT: insert = L"-"; break;
+            case VK_OEM_2:
+            case VK_DIVIDE: insert = L"/"; break;
             case VK_OEM_PLUS: insert = shift ? L"+" : L"="; break;
+            case VK_ADD: insert = L"+"; break;
+            case VK_MULTIPLY: insert = L"*"; break;
+            case VK_DECIMAL: insert = L"."; break;
             default:
                 if (shift && !numpad && key >= '2' && key <= '8') insert = std::wstring(1, L"@#$%^&*"[key - '2']);
                 else insert = static_cast<wchar_t>(key);
@@ -298,7 +316,7 @@ void Dictation::press(WPARAM key) {
         draft_.insert(cursor_, insert);
         cursor_ += insert.size();
         if (!editor_.commit().empty()) editor_.finishCommit();
-    } else if (!editor_.commit().empty()) editor_.reset();
+    } else if (!editor_.commit().empty()) editor_.clearComposition();
     display();
 }
 

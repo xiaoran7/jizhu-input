@@ -139,12 +139,17 @@ bool Editor::start() {
     return engine_->ready();
 }
 
-void Editor::reset(WPARAM passthrough) {
+void Editor::clearComposition() {
     if (engine_ && engine_->ready()) engine_->clear();
     source_.clear();
     text_.clear();
     view_ = {};
     pending_english_ = false;
+    wheel_ = 0;
+}
+
+void Editor::reset(WPARAM passthrough) {
+    clearComposition();
     const bool digit = (passthrough >= '0' && passthrough <= '9') ||
                        (passthrough >= VK_NUMPAD0 && passthrough <= VK_NUMPAD9);
     after_digit_ = digit && focused();

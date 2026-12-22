@@ -337,16 +337,9 @@ private:
             bool modified = (GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) |
                              GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
             if (modified && key == JIZHU_DICTATION_KEY.uVKey) return S_OK;
-            if (!modified) {
-                if (dictation_->accepts(key)) {
-                    voice_key(context, key, flags, test, eaten);
-                    return S_OK;
-                }
-                if (dictation_->drafting()) {
-                    if (!dictation_->focused()) dictation_->cancel();
-                    else *eaten = TRUE;
-                    return S_OK;
-                }
+            if (!modified && dictation_->accepts(key)) {
+                voice_key(context, key, flags, test, eaten);
+                return S_OK;
             }
             dictation_->cancel();
         }

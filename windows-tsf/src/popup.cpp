@@ -57,11 +57,13 @@ void drawCaret(Graphics& graphics, const std::wstring& text, size_t caretIndex, 
     }
     CharacterRange range(start, length);
     StringFormat position(&format);
+    position.SetFormatFlags(position.GetFormatFlags() | StringFormatFlagsMeasureTrailingSpaces);
     position.SetMeasurableCharacterRanges(1, &range);
     Region region;
     if (graphics.MeasureCharacterRanges(text.c_str(), -1, &font, bounds, &position, 1, &region) != Ok) return;
     RectF tail;
     region.GetBounds(&tail, &graphics);
+    if (tail.Height <= 0) return;
     REAL x = atEnd ? tail.GetRight() + 3 : tail.X - 1;
     graphics.DrawLine(&caret, x, tail.Y + 3, x, tail.GetBottom() - 2);
 }
@@ -91,9 +93,11 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
     Graphics metrics(&sample);
     metrics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     metrics.ScaleTransform(scale, scale);
-    auto measure = [&](const std::wstring& text, const Font& font, int width) {
+    auto measure = [&](const std::wstring& text, const Font& font, int width, bool trailing = false) {
         RectF bounds;
-        metrics.MeasureString(text.c_str(), -1, &font, RectF(0, 0, REAL(width), 0), &format, &bounds);
+        StringFormat current(&format);
+        if (trailing) current.SetFormatFlags(current.GetFormatFlags() | StringFormatFlagsMeasureTrailingSpaces);
+        metrics.MeasureString(text.c_str(), -1, &font, RectF(0, 0, REAL(width), 0), &current, &bounds);
         return SIZE{LONG(std::ceil(bounds.Width)), LONG(std::ceil(bounds.Height))};
     };
 
@@ -120,7 +124,8 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
     auto caret = view.caret;
     if (caret != std::string::npos) caret = wide(view.preedit.substr(0, caret)).size();
     const bool hasTitle = !title.empty() || titleCaret != std::wstring::npos;
-    const auto heading = hasTitle ? measure(title.empty() ? L" " : title, body, available) : SIZE{};
+    const auto heading =
+        hasTitle ? measure(title.empty() ? L" " : title, body, available, titleCaret != std::wstring::npos) : SIZE{};
     const auto help = measure(hint, small, available);
     auto note = wide(view.hint);
     auto noteSize = measure(note, small, inputWidth);
