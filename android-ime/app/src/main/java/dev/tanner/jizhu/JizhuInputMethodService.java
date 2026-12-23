@@ -2,15 +2,19 @@ package dev.tanner.jizhu;
 
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -19,6 +23,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -73,6 +78,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private String session;
     private boolean preferChinese = true;
     private boolean direct;
+    private boolean passwordField;
     private boolean symbols;
     private boolean moreSymbols;
     private boolean chineseSymbols;
@@ -81,6 +87,15 @@ public final class JizhuInputMethodService extends InputMethodService {
     private final ImeLayout.SpacebarGesture spacebar = new ImeLayout.SpacebarGesture();
     private final Runnable scrollPreedit = this::scrollPreeditToCaret;
     private int touchSlop;
+    private PopupWindow keyPreviewPopup;
+    private TextView keyPreviewText;
+    private View keyPreviewAnchor;
+    private final int[] keyPreviewLocation = new int[2];
+    private final List<Runnable> keyResetters = new ArrayList<>();
+    private final Ui.KeyPreview keyPreview = new Ui.KeyPreview() {
+        @Override public void show(View key) { showKeyPreview(key); }
+        @Override public void hide(View key) { hideKeyPreview(key); }
+    };
     private String pending = "";
     private String pendingInput = "";
     private Dictation recording;
@@ -122,10 +137,12 @@ public final class JizhuInputMethodService extends InputMethodService {
             default -> true;
         }
                 || (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
+        passwordField = direct && KeyTouch.isPasswordInputType(info.inputType);
         session = UUID.randomUUID().toString();
         selection.reset(info.initialSelStart, info.initialSelEnd);
         shift = locked = moreSymbols = false;
         symbols = numeric;
+        cancelKeyInteractions();
         cancelVoice();
         if (keys != null) updateKeyboard();
     }
@@ -139,11 +156,13 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
+        cancelKeyInteractions();
         cancelVoice();
         super.onFinishInputView(finishingInput);
     }
 
     @Override public void onFinishInput() {
+        cancelKeyInteractions();
         cancelVoice();
         super.onFinishInput();
     }
@@ -188,6 +207,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public View onCreateInputView() {
+        cancelKeyInteractions();
+        keyResetters.clear();
         candidatePool.clear();
         activeCandidates = 0;
         var root = ui.column();
@@ -257,11 +278,77 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         root.addView(candidateBar, -1, ui.dp(ImeLayout.candidateBarHeightDp(landscape)));
         keys = ui.column();
+        keys.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) { cancelKeyInteractions(); }
+        });
         root.addView(keys);
+        initKeyPreview();
         initKeys();
         updateKeyboard();
         refresh();
         return root;
+    }
+
+    private void initKeyPreview() {
+        dismissKeyPreview();
+        keyPreviewText = ui.label("", 28);
+        keyPreviewText.setGravity(Gravity.CENTER);
+        keyPreviewText.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        keyPreviewText.setTextColor(INK);
+        keyPreviewText.setBackground(ui.surface(PAPER, 12, 1, BORDER));
+        keyPreviewText.setElevation(ui.dp(6));
+        keyPreviewPopup = new PopupWindow(keyPreviewText,
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false);
+        keyPreviewPopup.setTouchable(false);
+        keyPreviewPopup.setFocusable(false);
+        keyPreviewPopup.setClippingEnabled(false);
+        keyPreviewPopup.setBackgroundDrawable(null);
+        keyPreviewPopup.setElevation(ui.dp(6));
+    }
+
+    private void showKeyPreview(View key) {
+        if (passwordField || keyPreviewPopup == null || keyPreviewText == null || keys == null) return;
+        if (keys.getWindowToken() == null || !key.isAttachedToWindow()) return;
+        if (!(key instanceof Button button)) return;
+        CharSequence label = button.getText();
+        if (label == null || label.length() == 0) return;
+        keyPreviewText.setText(label);
+        keyPreviewAnchor = key;
+        key.getLocationInWindow(keyPreviewLocation);
+        int popupWidth = Math.max(key.getWidth() + ui.dp(12), ui.dp(48));
+        int popupHeight = Math.max(key.getHeight() + ui.dp(12), ui.dp(56));
+        View rootView = keys.getRootView();
+        int windowWidth = rootView != null && rootView.getWidth() > 0 ? rootView.getWidth() : keys.getWidth();
+        KeyTouch.PreviewPosition pos = KeyTouch.previewPosition(
+                keyPreviewLocation[0], keyPreviewLocation[1],
+                key.getWidth(), key.getHeight(),
+                popupWidth, popupHeight, ui.dp(6), windowWidth);
+        if (keyPreviewPopup.isShowing()) {
+            keyPreviewPopup.update(pos.x(), pos.y(), popupWidth, popupHeight);
+        } else {
+            keyPreviewPopup.setWidth(popupWidth);
+            keyPreviewPopup.setHeight(popupHeight);
+            keyPreviewPopup.showAtLocation(keys, Gravity.NO_GRAVITY, pos.x(), pos.y());
+        }
+    }
+
+    private void hideKeyPreview(View key) {
+        if (keyPreviewAnchor == key) dismissKeyPreview();
+    }
+
+    private void dismissKeyPreview() {
+        keyPreviewAnchor = null;
+        if (keyPreviewPopup != null && keyPreviewPopup.isShowing()) {
+            keyPreviewPopup.dismiss();
+        }
+    }
+
+    private void cancelKeyInteractions() {
+        dismissKeyPreview();
+        for (int i = 0; i < keyResetters.size(); i++) {
+            keyResetters.get(i).run();
+        }
     }
 
     private boolean chinese() { return preferChinese && !direct; }
@@ -274,7 +361,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             LinearLayout line = ui.row();
             if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
             if (row == 2) {
-                apostropheKey = add(line, "'", 1.5f, ROSE, v -> {
+                apostropheKey = addTouchDownKey(line, "'", 1.5f, ROSE, true, v -> {
                     if (state.active()) step('\'', -1);
                     else commit("'");
                 });
@@ -289,9 +376,11 @@ public final class JizhuInputMethodService extends InputMethodService {
                     updateShift();
                     return true;
                 });
+                ui.attachTouchHaptic(shiftKey);
             }
             for (char keyChar : LETTERS[row].toCharArray()) {
-                Button key = add(line, String.valueOf(keyChar), 1, PAPER, v -> pressLetter((Button) v));
+                Button key = addTouchDownKey(line, String.valueOf(keyChar), 1, PAPER, true,
+                        v -> pressLetter((Button) v));
                 letterKeys[letterIndex++] = key;
             }
             if (row == 2) addBackspace(line);
@@ -304,7 +393,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             LinearLayout line = ui.row();
             if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
             if (row == 2) {
-                moreSymbolsKey = add(line, "#+=", 1.5f, ROSE, v -> {
+                moreSymbolsKey = addTouchDownKey(line, "#+=", 1.5f, ROSE, false, v -> {
                     moreSymbols = !moreSymbols;
                     updateSymbolKeys();
                 });
@@ -312,7 +401,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             String template = row == 1 ? MORE_SYMBOLS[1] : SYMBOLS[row];
             symbolKeys[row] = new Button[template.length()];
             for (int col = 0; col < template.length(); col++) {
-                symbolKeys[row][col] = add(line, String.valueOf(template.charAt(col)), 1, PAPER,
+                symbolKeys[row][col] = addTouchDownKey(line, String.valueOf(template.charAt(col)), 1, PAPER, true,
                         v -> punctuation(((Button) v).getText().toString()));
             }
             if (row == 2) addBackspace(line);
@@ -320,15 +409,15 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
 
         var controls = ui.row();
-        symbolsKey = add(controls, "123", 1.5f, ROSE, v -> toggleSymbols());
-        langKey = add(controls, "中", 1.25f, ROSE, v -> {
+        symbolsKey = addTouchDownKey(controls, "123", 1.5f, ROSE, false, v -> toggleSymbols());
+        langKey = addTouchDownKey(controls, "中", 1.25f, ROSE, false, v -> {
             if (!flushRaw()) return;
             preferChinese = !preferChinese;
             symbols = moreSymbols = shift = locked = false;
             updateKeyboard();
             reset();
         });
-        comma = add(controls, ",", 1, PAPER, v -> punctuation(comma.getText().toString()));
+        comma = addTouchDownKey(controls, ",", 1, PAPER, true, v -> punctuation(comma.getText().toString()));
         var space = add(controls, "空格", 3.5f, PAPER, v -> {
             if (!pending.isEmpty()) flushRaw();
             else if (state.active() && state.words().length > 0) step(' ', 0);
@@ -337,8 +426,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         });
         space.setTextColor(MUTED);
         space.setOnTouchListener(this::slideSpace);
-        period = add(controls, ".", 1, PAPER, v -> punctuation(period.getText().toString()));
-        enterKey = add(controls, "", 1.85f, INK, v -> enter());
+        period = addTouchDownKey(controls, ".", 1, PAPER, true, v -> punctuation(period.getText().toString()));
+        enterKey = addTouchDownKey(controls, "", 1.85f, INK, false, v -> enter());
 
         keys.addView(letterRows);
         keys.addView(symbolRows);
@@ -346,24 +435,10 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void addBackspace(LinearLayout line) {
-        var back = ui.iconButton(R.drawable.ic_backspace, "退格", ROSE, v -> backspace());
+        var back = ui.iconButton(R.drawable.ic_backspace, "退格", ROSE, null);
         back.setBackground(ui.ripple(ROSE, 10, 1, BORDER));
-        Runnable repeat = new Runnable() {
-            @Override public void run() {
-                if (!back.isShown() || !back.isPressed()) return;
-                backspace();
-                back.postDelayed(this, 65);
-            }
-        };
-        back.setOnLongClickListener(v -> {
-            repeat.run();
-            return true;
-        });
-        back.setOnTouchListener((v, event) -> {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) v.removeCallbacks(repeat);
-            return false;
-        });
+        int driftSlop = Math.max(touchSlop * 2, ui.dp(KeyTouch.BACKSPACE_DRIFT_SLOP_DP));
+        keyResetters.add(ui.attachRepeatingKey(back, this::backspace, driftSlop));
         line.addView(back, ui.cell(1.5f, keyHeight()));
     }
 
@@ -438,8 +513,11 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private boolean slideSpace(View key, MotionEvent event) {
-        if (engineVersion == null || !state.active() || !pending.isEmpty()) return false;
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        }
+        if (engineVersion == null || !state.active() || !pending.isEmpty()) return false;
         if (action == MotionEvent.ACTION_DOWN) {
             spacebar.onDown(event.getX());
             key.setPressed(true);
@@ -476,6 +554,13 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (color == PAPER) key.setElevation(ui.dp(1));
         if (color != INK) key.setBackground(ui.ripple(color, 10, 1, BORDER));
         line.addView(key, ui.cell(weight, keyHeight()));
+        return key;
+    }
+
+    private Button addTouchDownKey(LinearLayout line, String title, float weight, int color,
+                                   boolean preview, View.OnClickListener click) {
+        Button key = add(line, title, weight, color, null);
+        keyResetters.add(ui.attachTouchDown(key, click, preview ? keyPreview : null));
         return key;
     }
 
@@ -638,6 +723,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         recording = new Dictation();
         listening = false;
+        cancelKeyInteractions();
         draft.setText("正在加载离线模型…");
         draft.setVisibility(View.VISIBLE);
         draft.setEnabled(false);
@@ -859,6 +945,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onDestroy() {
         destroyed = true;
+        cancelKeyInteractions();
         cancelVoice();
         super.onDestroy();
     }

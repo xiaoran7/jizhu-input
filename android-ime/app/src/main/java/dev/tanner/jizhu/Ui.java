@@ -6,6 +6,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ImageButton;
@@ -120,6 +122,158 @@ final class Ui {
         button.setTextColor(color == INK ? PAPER : INK);
         button.setBackground(ripple(color, color == INK ? 14 : 10));
         button.setTag(color);
+    }
+
+    interface KeyPreview {
+        void show(View key);
+        void hide(View key);
+    }
+
+    Runnable attachTouchDown(View view, View.OnClickListener action, KeyPreview preview) {
+        KeyTouch.TouchDownGate gate = new KeyTouch.TouchDownGate();
+        view.setOnClickListener(clicked -> {
+            if (!gate.shouldRunClick()) return;
+            clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            if (action != null) action.onClick(clicked);
+        });
+        Runnable reset = () -> {
+            boolean wasActive = gate.isActive();
+            gate.reset();
+            if (wasActive) {
+                view.setPressed(false);
+                if (preview != null) preview.hide(view);
+            }
+        };
+        view.setOnTouchListener((v, event) -> {
+            if (!v.isEnabled()) return false;
+            int eventAction = event.getActionMasked();
+            if (eventAction == MotionEvent.ACTION_DOWN) {
+                if (gate.onDown()) {
+                    v.drawableHotspotChanged(event.getX(), event.getY());
+                    v.setPressed(true);
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    if (preview != null) preview.show(v);
+                    if (action != null) action.onClick(v);
+                }
+                return true;
+            }
+            if (eventAction == MotionEvent.ACTION_MOVE) {
+                return gate.isActive();
+            }
+            if (eventAction == MotionEvent.ACTION_UP) {
+                if (gate.onUp()) {
+                    v.setPressed(false);
+                    if (preview != null) preview.hide(v);
+                    gate.beginSuppressedClick();
+                    try {
+                        v.performClick();
+                    } finally {
+                        gate.endSuppressedClick();
+                    }
+                }
+                return true;
+            }
+            if (eventAction == MotionEvent.ACTION_CANCEL) {
+                if (gate.onCancel()) {
+                    v.setPressed(false);
+                    if (preview != null) preview.hide(v);
+                }
+                return true;
+            }
+            return false;
+        });
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) { reset.run(); }
+        });
+        return reset;
+    }
+
+    void attachTouchHaptic(View view) {
+        view.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && v.isEnabled()) {
+                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            }
+            return false;
+        });
+    }
+
+    Runnable attachRepeatingKey(View view, Runnable action, int driftSlopPx) {
+        KeyTouch.RepeatKeyState state = new KeyTouch.RepeatKeyState();
+        int[] scheduledGen = {0};
+        Runnable repeat = new Runnable() {
+            @Override public void run() {
+                if (!view.isShown() || !view.isAttachedToWindow()) {
+                    state.onCancel();
+                    view.setPressed(false);
+                    return;
+                }
+                KeyTouch.RepeatAction tick = state.onRepeatTick(scheduledGen[0]);
+                if (!tick.fire()) return;
+                action.run();
+                if (tick.nextDelayMs() >= 0) view.postDelayed(this, tick.nextDelayMs());
+            }
+        };
+        Runnable cancel = () -> {
+            view.removeCallbacks(repeat);
+            if (state.onCancel()) view.setPressed(false);
+        };
+        view.setOnClickListener(clicked -> {
+            if (!state.shouldRunClick()) return;
+            clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            action.run();
+        });
+        view.setOnTouchListener((v, event) -> {
+            if (!v.isEnabled()) return false;
+            int eventAction = event.getActionMasked();
+            if (eventAction == MotionEvent.ACTION_DOWN) {
+                KeyTouch.RepeatAction down = state.onDown();
+                if (down.fire()) {
+                    v.removeCallbacks(repeat);
+                    v.drawableHotspotChanged(event.getX(), event.getY());
+                    v.setPressed(down.pressed());
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    action.run();
+                    if (down.nextDelayMs() >= 0) {
+                        scheduledGen[0] = state.generation();
+                        v.postDelayed(repeat, down.nextDelayMs());
+                    }
+                }
+                return true;
+            }
+            if (eventAction == MotionEvent.ACTION_MOVE) {
+                KeyTouch.RepeatAction move = state.onMove(
+                        event.getX(), event.getY(), v.getWidth(), v.getHeight(), driftSlopPx);
+                if (move.cancelScheduled()) {
+                    v.removeCallbacks(repeat);
+                    v.setPressed(move.pressed());
+                }
+                return state.isActive();
+            }
+            if (eventAction == MotionEvent.ACTION_UP) {
+                v.removeCallbacks(repeat);
+                if (state.onUp()) {
+                    v.setPressed(false);
+                    state.beginSuppressedClick();
+                    try {
+                        v.performClick();
+                    } finally {
+                        state.endSuppressedClick();
+                    }
+                }
+                return true;
+            }
+            if (eventAction == MotionEvent.ACTION_CANCEL) {
+                cancel.run();
+                return true;
+            }
+            return false;
+        });
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) { cancel.run(); }
+        });
+        return cancel;
     }
 
     LinearLayout.LayoutParams cell(float weight, int height) {

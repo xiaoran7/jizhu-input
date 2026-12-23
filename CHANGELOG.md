@@ -2,6 +2,7 @@
 
 ## [0.8.2] - 2026-12-23
 
+- Android 软键盘字母、符号、标点、回车与切换键改为 `ACTION_DOWN` 即时分发并在抬手或取消前维持按压态，补充 `KEYBOARD_TAP` 触觉反馈、可复用无焦点按键预览弹窗（密码输入自动跳过）以及容忍轻微位移的退格连删，保留空格横滑、Shift 点按/长按大写锁定和 TalkBack `performClick()` 路径，并新增纯 Java 单元测试覆盖状态机。
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。
 - 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
