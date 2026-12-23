@@ -1049,6 +1049,18 @@ int wmain(int argc, wchar_t** argv) {
         for (wchar_t ch : top) assert(!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z')));
         press(VK_ESCAPE);
     }
+    const std::pair<const char*, std::wstring> doubledEnglish[] = {
+        {"INSTALL", L"install"}, {"PROCESS", L"process"}, {"BETWEEN", L"between"},
+        {"DIFFERENT", L"different"}, {"SETTING", L"setting"}
+    };
+    for (const auto& [keys, word] : doubledEnglish) {
+        type(keys);
+        assert(popup().find(L"1 " + word) != std::wstring::npos);
+        press(VK_SPACE);
+        assert(first.contents().ends_with(word + L" "));
+    }
+    type("NI");
+    press(VK_ESCAPE);
     // Real TSF protocol: when OnTestKeyDown returns eaten=FALSE, OnKeyDown is never called.
     // Shortcuts, Tab, and CapsLock during composition must dismiss the popup on OnTestKeyDown.
     type("NIHAO");
