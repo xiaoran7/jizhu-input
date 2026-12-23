@@ -62,28 +62,75 @@ static void restore(const Runtime& runtime, History& history) {
     }
 }
 
-static bool record(const Runtime& runtime, const std::string& input, const Suggestion& choice) {
-    using namespace std::chrono;
-    GUID id{};
-    if (FAILED(CoCreateGuid(&id))) return false;
-    const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-    Json event = {
-        {"event_type", "candidate_accepted"}, {"event_id", utf8(guid_string(id))},
-        {"device_id", std::string("windows-") + runtime.api->get_user_id()},
-        {"app_id", utf8(binary(nullptr).filename().wstring())},
-        {"language", "zh-CN"}, {"occurred_at_ms", now},
-        {"model_id", "librime"}, {"model_version", runtime.api->get_version()},
-        {"payload", {{"input", input}, {"candidate", choice.text}, {"kind", choice.kind},
-                     {"spelling", choice.spelling}, {"ranker_version", 4}}}
-    };
-    const auto data = event.dump() + '\n';
-    auto file = CreateFileW((runtime.home / "input-events.ndjson").c_str(), FILE_APPEND_DATA,
+bool Runtime::writeLedger(std::string_view data) const {
+    if (data.empty()) return true;
+    auto file = CreateFileW((home / "input-events.ndjson").c_str(), FILE_APPEND_DATA,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
-    bool ok = WriteFile(file, data.data(), data.size(), &written, nullptr) && written == data.size();
+    const bool ok = data.size() <= MAXDWORD &&
+                    WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
+                    written == static_cast<DWORD>(data.size());
     CloseHandle(file);
     return ok;
+}
+
+void Runtime::ensureHistoryLocked() {
+    if (history_loaded_) return;
+    restore(*this, history_);
+    history_loaded_ = true;
+}
+
+History Runtime::ensureHistory() {
+    std::lock_guard lock(state_mutex_);
+    ensureHistoryLocked();
+    return history_;
+}
+
+void Runtime::rememberHistory(const std::string& spelling, const std::string& text) {
+    std::lock_guard lock(state_mutex_);
+    ensureHistoryLocked();
+    history_.remember(spelling, text);
+}
+
+bool Runtime::recordSelection(const std::string& input, const Suggestion& choice) {
+    using namespace std::chrono;
+    GUID id{};
+    if (FAILED(CoCreateGuid(&id))) {
+        OutputDebugStringW(L"Jizhu: could not save selection\n");
+        return false;
+    }
+    const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    Json event = {
+        {"event_type", "candidate_accepted"}, {"event_id", utf8(guid_string(id))},
+        {"device_id", device_id},
+        {"app_id", app_id},
+        {"language", "zh-CN"}, {"occurred_at_ms", now},
+        {"model_id", "librime"}, {"model_version", model_version},
+        {"payload", {{"input", input}, {"candidate", choice.text}, {"kind", choice.kind},
+                     {"spelling", choice.spelling}, {"ranker_version", 4}}}
+    };
+    const auto line = event.dump() + '\n';
+    std::lock_guard lock(state_mutex_);
+    const bool ok = ledger_.append(line, [&](std::string_view batch) { return writeLedger(batch); });
+    if (!ok) {
+        OutputDebugStringW(L"Jizhu: could not save selection\n");
+    }
+    return ok;
+}
+
+bool Runtime::flushLedger() {
+    std::lock_guard lock(state_mutex_);
+    const bool ok = ledger_.flush([&](std::string_view batch) { return writeLedger(batch); });
+    if (!ok) {
+        OutputDebugStringW(L"Jizhu: could not save selection\n");
+    }
+    return ok;
+}
+
+bool Runtime::hasPendingLedger() const {
+    std::lock_guard lock(state_mutex_);
+    return ledger_.hasPending();
 }
 
 std::shared_ptr<Runtime> Runtime::acquire() {
@@ -123,10 +170,19 @@ bool Runtime::load() {
             if (error) return false;
         }
     }
-    return api && spellings.load(shared) && initialize(api, utf8(shared.wstring()), utf8(profile.wstring()), deploy);
+    if (!api || !spellings.load(shared) || !initialize(api, utf8(shared.wstring()), utf8(profile.wstring()), deploy)) {
+        return false;
+    }
+    const char* user_id = api->get_user_id();
+    const char* version = api->get_version();
+    device_id = std::string("windows-") + (user_id ? user_id : "");
+    app_id = utf8(binary(nullptr).filename().wstring());
+    model_version = version ? version : "";
+    return true;
 }
 
 Runtime::~Runtime() {
+    flushLedger();
     if (api) api->finalize();
     if (library_) FreeLibrary(library_);
 }
@@ -135,8 +191,14 @@ bool Editor::start() {
     runtime_ = Runtime::acquire();
     if (!runtime_) return false;
     engine_ = std::make_unique<Composer>(runtime_->api, runtime_->spellings);
-    restore(*runtime_, engine_->history);
+    history_loaded_ = false;
     return engine_->ready();
+}
+
+void Editor::ensureHistory() {
+    if (history_loaded_ || !runtime_ || !engine_) return;
+    engine_->history = runtime_->ensureHistory();
+    history_loaded_ = true;
 }
 
 static bool preserves_quotes(WPARAM key) {
@@ -305,6 +367,7 @@ bool Editor::press(WPARAM key) {
         if (key == VK_END) pos = view_.input.size();
         engine_->move(pos);
     } else {
+        ensureHistory();
         int code = int(key);
         if (key == VK_BACK) code = 0xff08;
         else if (key == VK_DELETE) code = 0xffff;
@@ -320,10 +383,11 @@ bool Editor::press(WPARAM key) {
 
 void Editor::inserted() {
     const auto& choice = engine_->selection();
-    if (!source_.empty() && record(*runtime_, source_, choice)) {
+    if (!source_.empty()) {
         engine_->history.remember(choice.spelling, choice.text);
-    } else if (!source_.empty()) {
-        OutputDebugStringW(L"Jizhu: could not save selection\n");
+        runtime_->rememberHistory(choice.spelling, choice.text);
+        runtime_->recordSelection(source_, choice);
+        updateFlushTimer();
     }
     finishCommit();
 }

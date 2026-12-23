@@ -439,6 +439,10 @@ int wmain(int argc, wchar_t** argv) {
     assert(bundle.find("\"app_id\":\"composer_test.exe\"") != std::string::npos);
     assert(bundle.find("session_completed") != std::string::npos && !std::getline(voices, bundle));
     voices.close();
+    waitFor([&] {
+        return fs::exists(sandbox / "Jizhu/Input/input-events.ndjson") &&
+               fs::file_size(sandbox / "Jizhu/Input/input-events.ndjson") > 0;
+    });
     std::ifstream events(sandbox / "Jizhu/Input/input-events.ndjson");
     std::string row;
     int count = 0;
@@ -699,6 +703,14 @@ int wmain(int argc, wchar_t** argv) {
     click(35, 65);
     assert(popup().empty() && first.contents() == beforeMove);
     SendMessage(first.field, EM_SETSEL, beforeMove.size(), beforeMove.size());
+    waitFor([&] {
+        std::ifstream f(sandbox / "Jizhu/Input/input-events.ndjson");
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.find(R"("candidate":"中国人")") != std::string::npos) return true;
+        }
+        return false;
+    });
     std::ifstream selections(sandbox / "Jizhu/Input/input-events.ndjson");
     int fixes = 0;
     int sentences = 0;
@@ -744,6 +756,14 @@ int wmain(int argc, wchar_t** argv) {
     first.reject = false;
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"小红书世界，"));
+    waitFor([&] {
+        std::ifstream f(sandbox / "Jizhu/Input/input-events.ndjson");
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.find(R"("input":"shijie")") != std::string::npos) return true;
+        }
+        return false;
+    });
     std::ifstream retries(sandbox / "Jizhu/Input/input-events.ndjson");
     int successes = 0;
     while (std::getline(retries, row)) {
@@ -1103,6 +1123,38 @@ int wmain(int argc, wchar_t** argv) {
     assert(SetKeyboardState(state));
     type("HE");
     assert(popup().find(L"1 和 ") != std::wstring::npos);
+    press(VK_ESCAPE);
+    // Buffered ledger writes flush at the 16-commit threshold and on Deactivate();
+    // reactivating within the same process reuses cached history without re-reading disk.
+    ime->Deactivate();
+    assert(ime->Activate(&manager, 42) == S_OK);
+    keys = manager.sink;
+    assert(fs::remove(typing));
+    for (int i = 0; i < 15; ++i) {
+        type("NIHAO");
+        press(VK_SPACE);
+    }
+    assert(!fs::exists(typing));
+    type("NIHAO");
+    press(VK_SPACE);
+    assert(fs::exists(typing));
+    {
+        std::ifstream batch(typing);
+        int lines = 0;
+        while (std::getline(batch, row)) ++lines;
+        assert(lines == 16);
+    }
+    const auto afterBatch = fs::file_size(typing);
+    type("JIZHU");
+    choose(L"记住");
+    assert(fs::file_size(typing) == afterBatch);
+    ime->Deactivate();
+    assert(fs::file_size(typing) > afterBatch);
+    assert(fs::remove(typing));
+    assert(ime->Activate(&manager, 42) == S_OK);
+    keys = manager.sink;
+    type("JIZU");
+    assert(popup().find(L"纠错 jizhu") != std::wstring::npos && popup().find(L"2 记住") != std::wstring::npos);
     press(VK_ESCAPE);
     shortcut();
     ime->Deactivate();

@@ -148,6 +148,7 @@ public:
 
     ~JizhuInputProcessor() {
         Deactivate();
+        runtime_.reset();
         g_object_count.fetch_sub(1);
     }
 
@@ -197,6 +198,7 @@ public:
             BOOL eaten;
             key_session(context_, key, 0, false, &eaten);
         };
+        runtime_ = editor->runtime();
         editor_ = std::move(editor);
         constexpr wchar_t label[] = L"机杼听写";
         if (keystrokes_->PreserveKey(client_id_, GUID_JIZHU_DICTATION, &JIZHU_DICTATION_KEY,
@@ -217,7 +219,9 @@ public:
             keystrokes_ = nullptr;
         }
         change_context(nullptr);
+        if (editor_) editor_->flush();
         editor_.reset();
+        if (runtime_) runtime_->flushLedger();
         return S_OK;
     }
 
@@ -411,6 +415,7 @@ private:
     Selection selection_;
     ITfContext* context_ = nullptr;
     TfClientId client_id_{};
+    std::shared_ptr<jizhu::Runtime> runtime_;
     std::unique_ptr<jizhu::Editor> editor_;
     std::unique_ptr<jizhu::Dictation> dictation_;
 };
