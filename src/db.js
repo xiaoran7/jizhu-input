@@ -31,6 +31,19 @@ export function openDatabase(dataDirectory) {
     DROP INDEX IF EXISTS idx_input_events_type;
     CREATE INDEX IF NOT EXISTS idx_input_events_type_occurred_id
       ON input_events (event_type, occurred_at_ms, event_id);
+    CREATE INDEX IF NOT EXISTS idx_input_events_stats_cover
+      ON input_events (
+        occurred_at_ms,
+        event_type,
+        device_id,
+        app_id,
+        CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END
+      );
+    CREATE INDEX IF NOT EXISTS idx_input_events_day_occurred
+      ON input_events (occurred_at_ms / 86400000, occurred_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_input_events_models_cover
+      ON input_events (model_id, model_version, occurred_at_ms)
+      WHERE model_id IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS voice_sessions (
       session_id TEXT PRIMARY KEY,
@@ -63,6 +76,14 @@ export function openDatabase(dataDirectory) {
       ON voice_events (occurred_at_ms);
     CREATE INDEX IF NOT EXISTS idx_voice_events_session_occurred
       ON voice_events (session_id, occurred_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_voice_events_stats_cover
+      ON voice_events (
+        occurred_at_ms,
+        session_id,
+        event_type,
+        CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END,
+        CASE WHEN final_text IS NOT NULL AND corrected_text IS NOT NULL THEN CASE WHEN final_text = corrected_text THEN 1.0 ELSE 0.0 END END
+      );
 
     CREATE TABLE IF NOT EXISTS training_datasets (
       dataset_version TEXT PRIMARY KEY,
@@ -501,10 +522,10 @@ export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) 
       COUNT(DISTINCT device_id) AS device_count,
       COUNT(DISTINCT app_id) AS app_count,
       COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
-      COUNT(*) FILTER (WHERE event_type = 'candidate_accepted' AND payload_json ->> '$.kind' = 'completion') AS completion_count,
-      COUNT(*) FILTER (WHERE event_type = 'candidate_accepted' AND payload_json ->> '$.kind' = 'correction') AS correction_count,
-      COUNT(*) FILTER (WHERE event_type = 'candidate_accepted' AND payload_json ->> '$.kind' = 'personal') AS personal_count,
-      COUNT(*) FILTER (WHERE event_type = 'candidate_accepted' AND payload_json ->> '$.kind' = 'mixed') AS mixed_count
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
     FROM input_events
     WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
   `).get(range.from, range.to);
@@ -522,27 +543,55 @@ export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) 
     WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
   `).get(range.from, range.to);
 
-  const daily = database.prepare(`
-    SELECT
-      strftime('%Y-%m-%d', occurred_at_ms / 1000, 'unixepoch') AS day,
-      COUNT(*) AS event_count
-    FROM input_events
-    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
-    GROUP BY day
-    ORDER BY day
-  `).all(range.from, range.to);
+  const daily = range.from >= 0
+    ? database.prepare(`
+        SELECT
+          strftime('%Y-%m-%d', (occurred_at_ms / 86400000) * 86400, 'unixepoch') AS day,
+          COUNT(*) AS event_count
+        FROM input_events
+        WHERE occurred_at_ms / 86400000 >= ? AND occurred_at_ms / 86400000 <= ?
+          AND occurred_at_ms >= ? AND occurred_at_ms < ?
+        GROUP BY occurred_at_ms / 86400000
+        ORDER BY occurred_at_ms / 86400000
+      `).all(
+        Math.floor(Math.ceil(range.from) / 86_400_000),
+        Math.floor((Math.ceil(range.to) - 1) / 86_400_000),
+        range.from,
+        range.to
+      )
+    : database.prepare(`
+        SELECT
+          strftime('%Y-%m-%d', occurred_at_ms / 1000, 'unixepoch') AS day,
+          COUNT(*) AS event_count
+        FROM input_events
+        WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+        GROUP BY day
+        ORDER BY day
+      `).all(range.from, range.to);
 
-  const voiceDaily = database.prepare(`
-    SELECT
-      strftime('%Y-%m-%d', occurred_at_ms / 1000.0, 'unixepoch') AS day,
-      COUNT(DISTINCT session_id) AS session_count,
-      COUNT(*) FILTER (WHERE event_type = 'final_transcript') AS transcript_count,
-      COUNT(*) FILTER (WHERE length(corrected_text) > 0) AS correction_count
-    FROM voice_events
-    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
-    GROUP BY day
-    ORDER BY day
-  `).all(range.from, range.to);
+  const voiceDaily = range.from >= 0
+    ? database.prepare(`
+        SELECT
+          strftime('%Y-%m-%d', (occurred_at_ms / 86400000) * 86400, 'unixepoch') AS day,
+          COUNT(DISTINCT session_id) AS session_count,
+          COUNT(*) FILTER (WHERE event_type = 'final_transcript') AS transcript_count,
+          COALESCE(SUM(CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END), 0) AS correction_count
+        FROM voice_events
+        WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+        GROUP BY occurred_at_ms / 86400000
+        ORDER BY occurred_at_ms / 86400000
+      `).all(range.from, range.to)
+    : database.prepare(`
+        SELECT
+          strftime('%Y-%m-%d', occurred_at_ms / 1000.0, 'unixepoch') AS day,
+          COUNT(DISTINCT session_id) AS session_count,
+          COUNT(*) FILTER (WHERE event_type = 'final_transcript') AS transcript_count,
+          COALESCE(SUM(CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END), 0) AS correction_count
+        FROM voice_events
+        WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+        GROUP BY day
+        ORDER BY day
+      `).all(range.from, range.to);
 
   return {
     from_ms: range.from,
@@ -561,7 +610,7 @@ export function getOsmatOverview(database, { fromMs = 0, toMs = Date.now() } = {
       COUNT(*) AS event_count,
       MAX(occurred_at_ms) AS last_occurred_at_ms
     FROM input_events
-    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+    WHERE +occurred_at_ms >= ? AND +occurred_at_ms < ?
       AND model_id IS NOT NULL
     GROUP BY model_id, model_version
     ORDER BY last_occurred_at_ms DESC, model_id, model_version

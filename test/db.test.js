@@ -225,7 +225,11 @@ test('openDatabase creates composite indexes idempotently on new and reopened da
   const { directory, database } = createTestDatabase();
   const expectedIndexes = [
     'idx_input_events_type_occurred_id',
+    'idx_input_events_stats_cover',
+    'idx_input_events_day_occurred',
+    'idx_input_events_models_cover',
     'idx_voice_events_session_occurred',
+    'idx_voice_events_stats_cover',
     'idx_voice_sessions_started_at',
     'idx_training_samples_dataset_sample_at',
     'idx_training_samples_sample_at'
@@ -294,4 +298,241 @@ test('Osmat overview reports zero and non-zero training dataset sample counts', 
       { dataset_version: 'ds-empty', sample_count: 0 }
     ]
   );
+});
+
+test('statistics and overview queries use covering indexes without grouping temp B-trees on daily_input and inputModels', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+
+  const plans = [];
+  const spy = {
+    prepare(sql) {
+      plans.push({
+        sql,
+        details: database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
+      });
+      return database.prepare(sql);
+    }
+  };
+
+  getOsmatOverview(spy, { fromMs: 0, toMs: 86_400_000 });
+
+  const inputStatsPlan = plans[0].details;
+  assert.ok(inputStatsPlan.some(line => line.includes('COVERING INDEX idx_input_events_stats_cover')));
+
+  const voiceStatsPlan = plans[1].details;
+  assert.ok(voiceStatsPlan.some(line => line.includes('COVERING INDEX idx_voice_events_stats_cover')));
+
+  const dailyInputPlan = plans[2].details;
+  assert.ok(dailyInputPlan.some(line => line.includes('COVERING INDEX idx_input_events_day_occurred')));
+  assert.equal(dailyInputPlan.some(line => line.includes('USE TEMP B-TREE FOR GROUP BY')), false);
+
+  const dailyVoicePlan = plans[3].details;
+  assert.ok(dailyVoicePlan.some(line => line.includes('COVERING INDEX idx_voice_events_stats_cover')));
+
+  const inputModelsPlan = plans[4].details;
+  assert.ok(inputModelsPlan.some(line => line.includes('COVERING INDEX idx_input_events_models_cover')));
+  assert.equal(inputModelsPlan.some(line => line.includes('USE TEMP B-TREE FOR GROUP BY')), false);
+});
+
+test('statistics and overview handle empty ranges, NULL fields, kind variants, match rate, and negative timestamps', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+
+  const day = 86_400_000;
+  const d1 = Date.parse('2026-12-20T08:00:00.000Z');
+  const d2 = Date.parse('2026-12-21T09:00:00.000Z');
+
+  // Input events covering all payload_json.kind variants, NULL app_id/model_id/model_version, and non-accepted events
+  insertInputEvent(database, {
+    event_id: 'ie-completion',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    app_id: 'app-a',
+    occurred_at_ms: d1,
+    model_id: 'librime',
+    model_version: '1.16.1',
+    payload: { kind: 'completion' }
+  });
+  insertInputEvent(database, {
+    event_id: 'ie-correction',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    app_id: null,
+    occurred_at_ms: d1 + 1000,
+    model_id: 'librime',
+    model_version: null,
+    payload: { kind: 'correction' }
+  });
+  insertInputEvent(database, {
+    event_id: 'ie-personal',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-2',
+    app_id: 'app-b',
+    occurred_at_ms: d2,
+    model_id: 'jizhu-core',
+    model_version: '0.8.2',
+    payload: { kind: 'personal' }
+  });
+  insertInputEvent(database, {
+    event_id: 'ie-mixed',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-2',
+    app_id: 'app-a',
+    occurred_at_ms: d2 + 1000,
+    model_id: 'librime',
+    model_version: '1.16.1',
+    payload: { kind: 'mixed' }
+  });
+  insertInputEvent(database, {
+    event_id: 'ie-pinyin',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-2',
+    app_id: null,
+    occurred_at_ms: d2 + 2000,
+    model_id: null,
+    model_version: null,
+    payload: { kind: 'pinyin' }
+  });
+  insertInputEvent(database, {
+    event_id: 'ie-other-type-with-kind',
+    event_type: 'key_pressed',
+    device_id: 'dev-3',
+    app_id: 'app-c',
+    occurred_at_ms: d2 + 3000,
+    model_id: null,
+    model_version: null,
+    payload: { kind: 'completion' }
+  });
+
+  // Voice events covering exact match, mismatch, NULL texts, and empty corrected_text
+  createVoiceSession(database, { session_id: 'vs-1', device_id: 'dev-1', started_at_ms: d1 });
+  createVoiceSession(database, { session_id: 'vs-2', device_id: 'dev-2', started_at_ms: d2 });
+  insertVoiceEvent(database, 'vs-1', {
+    event_id: 've-match',
+    event_type: 'user_correction',
+    occurred_at_ms: d1 + 100,
+    final_text: '机杼',
+    corrected_text: '机杼'
+  });
+  insertVoiceEvent(database, 'vs-1', {
+    event_id: 've-mismatch',
+    event_type: 'user_correction',
+    occurred_at_ms: d1 + 200,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  insertVoiceEvent(database, 'vs-2', {
+    event_id: 've-final-only',
+    event_type: 'final_transcript',
+    occurred_at_ms: d2 + 100,
+    final_text: '测试',
+    corrected_text: null
+  });
+  insertVoiceEvent(database, 'vs-2', {
+    event_id: 've-null-final',
+    event_type: 'user_correction',
+    occurred_at_ms: d2 + 200,
+    final_text: null,
+    corrected_text: '补录'
+  });
+
+  // Positive range verification
+  const overview = getOsmatOverview(database, {
+    fromMs: Date.parse('2026-12-20T00:00:00.000Z'),
+    toMs: Date.parse('2026-12-22T00:00:00.000Z')
+  });
+  assert.deepEqual({ ...overview.statistics.input }, {
+    event_count: 6,
+    device_count: 3,
+    app_count: 3,
+    candidate_accepted_count: 5,
+    completion_count: 1,
+    correction_count: 1,
+    personal_count: 1,
+    mixed_count: 1
+  });
+  assert.deepEqual({ ...overview.statistics.voice }, {
+    event_count: 4,
+    session_count: 2,
+    correction_count: 3,
+    exact_final_match_rate: 0.5
+  });
+  assert.deepEqual(overview.statistics.daily.map(r => ({ ...r })), [
+    { day: '2026-12-20', event_count: 2 },
+    { day: '2026-12-21', event_count: 4 }
+  ]);
+  assert.deepEqual(overview.statistics.voice_daily.map(r => ({ ...r })), [
+    { day: '2026-12-20', session_count: 1, transcript_count: 0, correction_count: 2 },
+    { day: '2026-12-21', session_count: 1, transcript_count: 1, correction_count: 1 }
+  ]);
+  assert.deepEqual(overview.input_models.map(r => ({ ...r })), [
+    { model_id: 'librime', model_version: '1.16.1', event_count: 2, last_occurred_at_ms: d2 + 1000 },
+    { model_id: 'jizhu-core', model_version: '0.8.2', event_count: 1, last_occurred_at_ms: d2 },
+    { model_id: 'librime', model_version: null, event_count: 1, last_occurred_at_ms: d1 + 1000 }
+  ]);
+
+  // Empty range (toMs <= fromMs) verification
+  for (const [fromMs, toMs] of [[d1, d1], [d2, d1], [0, 0]]) {
+    const empty = getOsmatOverview(database, { fromMs, toMs });
+    assert.deepEqual({ ...empty.statistics.input }, {
+      event_count: 0,
+      device_count: 0,
+      app_count: 0,
+      candidate_accepted_count: 0,
+      completion_count: 0,
+      correction_count: 0,
+      personal_count: 0,
+      mixed_count: 0
+    });
+    assert.deepEqual({ ...empty.statistics.voice }, {
+      event_count: 0,
+      session_count: 0,
+      correction_count: 0,
+      exact_final_match_rate: null
+    });
+    assert.deepEqual(empty.statistics.daily, []);
+    assert.deepEqual(empty.statistics.voice_daily, []);
+    assert.deepEqual(empty.input_models, []);
+  }
+
+  // Negative timestamp fallback verification (range.from < 0)
+  insertInputEvent(database, {
+    event_id: 'ie-neg-1',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-neg',
+    occurred_at_ms: -day - 1000,
+    payload: { kind: 'completion' }
+  });
+  insertInputEvent(database, {
+    event_id: 'ie-neg-2',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-neg',
+    occurred_at_ms: 1000,
+    payload: { kind: 'mixed' }
+  });
+  createVoiceSession(database, { session_id: 'vs-neg', device_id: 'dev-neg', started_at_ms: -day - 1000 });
+  insertVoiceEvent(database, 'vs-neg', {
+    event_id: 've-neg-1',
+    event_type: 'final_transcript',
+    occurred_at_ms: -1,
+    final_text: '负时间'
+  });
+  insertVoiceEvent(database, 'vs-neg', {
+    event_id: 've-neg-2',
+    event_type: 'user_correction',
+    occurred_at_ms: 1000,
+    final_text: '正时间',
+    corrected_text: '正时间修正'
+  });
+
+  const negStats = getStatistics(database, { fromMs: -2 * day, toMs: day });
+  assert.deepEqual(negStats.daily.map(r => ({ ...r })), [
+    { day: '1969-12-30', event_count: 1 },
+    { day: '1970-01-01', event_count: 1 }
+  ]);
+  assert.deepEqual(negStats.voice_daily.map(r => ({ ...r })), [
+    { day: '1969-12-31', session_count: 1, transcript_count: 1, correction_count: 0 },
+    { day: '1970-01-01', session_count: 1, transcript_count: 0, correction_count: 1 }
+  ]);
 });

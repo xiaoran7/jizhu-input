@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- SQLite 为输入事件与语音事件增加覆盖表达式索引及按模型部分覆盖索引，改写统计与 Osmat 概览查询以消除回表、重复 JSON 解析、逐行 `strftime` 与分组临时 B-tree（负时间戳保留原有 `strftime` 回退），并补充索引、查询计划与边界等价回归测试。
+
 ## [0.8.2] - 2026-12-23
 
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
