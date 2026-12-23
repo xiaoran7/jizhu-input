@@ -346,8 +346,13 @@ private:
             }
             key = VK_RETURN;
         }
+        const bool passthrough = (key >= VK_F1 && key <= VK_F24) ||
+                                 key == VK_CAPITAL || key == VK_NUMLOCK || key == VK_SCROLL ||
+                                 (key >= VK_BROWSER_BACK && key <= VK_LAUNCH_APP2);
+        if (passthrough) return S_OK;
         if (dictation_ && dictation_->active()) {
-            if (key == VK_CONTROL || key == VK_MENU) return S_OK;
+            if (key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL ||
+                key == VK_MENU || key == VK_LMENU || key == VK_RMENU) return S_OK;
             bool modified = (GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) |
                              GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
             if (modified && key == JIZHU_DICTATION_KEY.uVKey) return S_OK;
@@ -357,7 +362,6 @@ private:
             }
             dictation_->cancel();
         }
-        if (key >= VK_F1 && key <= VK_F24) return S_OK;
         const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
         const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
         if (ctrl || other_modifier) {

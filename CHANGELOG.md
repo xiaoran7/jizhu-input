@@ -2,6 +2,7 @@
 
 ## [0.8.2] - 2026-12-23
 
+- Windows 听写放行功能键、锁定键（CapsLock/NumLock/ScrollLock）、媒体与浏览器键及左右 Ctrl/Alt 而不取消当前会话；改稿阶段支持 `` ` ``、`~`、`{`、`|`、`}` 以及大写锁定下直接输入 ASCII 字母（保留未按 Shift 的 `【`、`、`、`】` 与导航删除键）；语音模型加载期间按 Enter 作为安全空操作不再提前发送 `stop` 导致误报麦克风或模型错误。
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。
 - 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
