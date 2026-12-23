@@ -450,7 +450,7 @@ int wmain(int argc, wchar_t** argv) {
     events.close();
     assert(count == 3);
 
-    auto click = [&](int x, int y, bool dragOut = false) {
+    auto click = [&](int x, int y, bool dragOut = false, UINT down = WM_LBUTTONDOWN) {
         auto window = popupWindow();
         RECT bounds{};
         GetClientRect(window, &bounds);
@@ -459,18 +459,41 @@ int wmain(int argc, wchar_t** argv) {
         assert(SendMessage(window, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE);
         LPARAM point = MAKELPARAM(left, int(y * scale));
         auto before = popup();
-        SendMessage(window, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessage(window, down, MK_LBUTTON, point);
         assert(popup() == before);
         SendMessage(window, WM_LBUTTONUP, 0, dragOut ? MAKELPARAM(-2, -2) : point);
         assert(GetFocus() == field && GetCapture() != window);
     };
+    auto checkCursor = [&](int x, int y, LPCWSTR expected) {
+        auto window = popupWindow();
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        float scale = GetDpiForWindow(window) / 96.f;
+        POINT point{(x < 0 ? bounds.right : 0) + int(x * scale), int(y * scale)};
+        assert(ClientToScreen(window, &point));
+        POINT saved{};
+        bool restore = GetCursorPos(&saved) != FALSE;
+        bool moved = SetCursorPos(point.x, point.y) != FALSE;
+        assert(SendMessage(window, WM_SETCURSOR, reinterpret_cast<WPARAM>(window),
+                           MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+        if (moved) assert(GetCursor() == LoadCursorW(nullptr, expected));
+        if (restore) SetCursorPos(saved.x, saved.y);
+    };
     assert(!(GetWindowLong(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT));
     type("WDWDAD");
+    checkCursor(-33, 30, IDC_HAND);
+    checkCursor(-57, 30, IDC_ARROW);
+    checkCursor(35, 65, IDC_HAND);
+    checkCursor(2, 2, IDC_ARROW);
     click(-33, 30, true);
     assert(popup().find(L"‹") == std::wstring::npos);
     click(-33, 30);
     assert(popup().find(L"1 我对") != std::wstring::npos);
-    click(35, 65);
+    click(-57, 30, false, WM_LBUTTONDBLCLK);
+    assert(popup().find(L"‹") == std::wstring::npos && popup().find(L"1 我的伟大的") != std::wstring::npos);
+    click(-33, 30, false, WM_LBUTTONDBLCLK);
+    assert(popup().find(L"1 我对") != std::wstring::npos);
+    click(35, 65, false, WM_LBUTTONDBLCLK);
     assert(popup().find(L"我对w") != std::wstring::npos);
     press(VK_BACK);
     assert(popup().find(L"1 我的伟大的") != std::wstring::npos);
