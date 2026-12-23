@@ -439,3 +439,167 @@ test('authenticated server allows non-loopback Host and proxy headers while enfo
   assert.equal(created.status, 201);
   assert.equal(created.body.event_id, 'remote-event-01');
 });
+
+test('read-only GET endpoints parse integer millisecond and ISO 8601 from/to query parameters', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+
+  const rangeFromMs = 1796889600000; // 2026-12-10T08:00:00.000Z
+  const rangeEventMs = 1797000000000;
+  const rangeToMs = 1797840000000; // 2026-12-21T08:00:00.000Z
+  const epochEarlyMs = 5000;
+
+  // Insert an early-epoch input event (occurred_at_ms = 5000) and an in-range input event
+  for (const [id, occurredAtMs, candidate] of [
+    ['ms-early-01', epochEarlyMs, '早期'],
+    ['ms-range-01', rangeEventMs, '机杼']
+  ]) {
+    const res = await requestJson(server.baseUrl, '/v1/input/events', {
+      method: 'POST',
+      body: JSON.stringify({
+        event_id: id,
+        event_type: 'candidate_accepted',
+        device_id: 'dev-ms',
+        app_id: 'editor',
+        language: 'zh-CN',
+        occurred_at_ms: occurredAtMs,
+        payload: { input: 'jizhu', candidate }
+      })
+    });
+    assert.equal(res.status, 201);
+  }
+
+  // Create voice session and insert early + in-range voice events
+  const session = await requestJson(server.baseUrl, '/v1/input/voice-sessions', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: 'ms-voice-01',
+      device_id: 'dev-ms',
+      app_id: 'editor',
+      language: 'zh-CN',
+      started_at_ms: epochEarlyMs,
+      model_id: 'vosk-zh',
+      model_version: '1.0'
+    })
+  });
+  assert.equal(session.status, 201);
+
+  for (const [id, occurredAtMs] of [
+    ['ms-voice-ev-early', epochEarlyMs],
+    ['ms-voice-ev-range', rangeEventMs]
+  ]) {
+    const res = await requestJson(server.baseUrl, '/v1/input/voice-sessions/ms-voice-01/events', {
+      method: 'POST',
+      body: JSON.stringify({
+        event_id: id,
+        event_type: 'final_result',
+        occurred_at_ms: occurredAtMs,
+        final_text: '测试文本'
+      })
+    });
+    assert.equal(res.status, 201);
+  }
+
+  // 1. Epoch millisecond range (?from=1796889600000&to=1797840000000) across all 5 endpoints
+  const msRange = `?from=${rangeFromMs}&to=${rangeToMs}`;
+
+  const overviewMs = await requestJson(server.baseUrl, `/v1/osmat/overview${msRange}`);
+  assert.equal(overviewMs.status, 200);
+  assert.equal(overviewMs.body.from_ms, rangeFromMs);
+  assert.equal(overviewMs.body.to_ms, rangeToMs);
+  assert.equal(overviewMs.body.statistics.input.candidate_accepted_count, 1);
+
+  const statsMs = await requestJson(server.baseUrl, `/v1/input/statistics${msRange}`);
+  assert.equal(statsMs.status, 200);
+  assert.equal(statsMs.body.from_ms, rangeFromMs);
+  assert.equal(statsMs.body.to_ms, rangeToMs);
+  assert.equal(statsMs.body.input.candidate_accepted_count, 1);
+
+  const eventsMs = await requestJson(server.baseUrl, `/v1/input/events${msRange}`);
+  assert.equal(eventsMs.status, 200);
+  assert.equal(eventsMs.body.events.length, 1);
+  assert.equal(eventsMs.body.events[0].event_id, 'ms-range-01');
+
+  const voiceEventsMs = await requestJson(server.baseUrl, `/v1/input/voice-sessions/ms-voice-01/events${msRange}`);
+  assert.equal(voiceEventsMs.status, 200);
+  assert.equal(voiceEventsMs.body.events.length, 1);
+  assert.equal(voiceEventsMs.body.events[0].event_id, 'ms-voice-ev-range');
+
+  const selectionsMs = await requestJson(server.baseUrl, `/v1/input/training/selections${msRange}`);
+  assert.equal(selectionsMs.status, 200);
+  assert.equal(selectionsMs.body.as_of_ms, rangeToMs);
+  assert.equal(selectionsMs.body.samples.length, 1);
+  assert.equal(selectionsMs.body.samples[0].event_id, 'ms-range-01');
+
+  // 2. ?from=0 must mean epoch 0 (not 2000-01-01), matching occurred_at_ms=5000
+  const zeroRange = '?from=0&to=10000';
+
+  const overviewZero = await requestJson(server.baseUrl, `/v1/osmat/overview${zeroRange}`);
+  assert.equal(overviewZero.status, 200);
+  assert.equal(overviewZero.body.from_ms, 0);
+  assert.equal(overviewZero.body.to_ms, 10000);
+  assert.equal(overviewZero.body.statistics.input.candidate_accepted_count, 1);
+
+  const statsZero = await requestJson(server.baseUrl, `/v1/input/statistics${zeroRange}`);
+  assert.equal(statsZero.status, 200);
+  assert.equal(statsZero.body.from_ms, 0);
+  assert.equal(statsZero.body.input.candidate_accepted_count, 1);
+
+  const eventsZero = await requestJson(server.baseUrl, `/v1/input/events${zeroRange}`);
+  assert.equal(eventsZero.status, 200);
+  assert.equal(eventsZero.body.events.length, 1);
+  assert.equal(eventsZero.body.events[0].event_id, 'ms-early-01');
+
+  const voiceEventsZero = await requestJson(server.baseUrl, `/v1/input/voice-sessions/ms-voice-01/events${zeroRange}`);
+  assert.equal(voiceEventsZero.status, 200);
+  assert.equal(voiceEventsZero.body.events.length, 1);
+  assert.equal(voiceEventsZero.body.events[0].event_id, 'ms-voice-ev-early');
+
+  const selectionsZero = await requestJson(server.baseUrl, `/v1/input/training/selections${zeroRange}`);
+  assert.equal(selectionsZero.status, 200);
+  assert.equal(selectionsZero.body.as_of_ms, 10000);
+  assert.equal(selectionsZero.body.samples.length, 1);
+  assert.equal(selectionsZero.body.samples[0].event_id, 'ms-early-01');
+
+  // 3. Whitespace-padded, negative, and empty/whitespace query parameters
+  const padded = await requestJson(server.baseUrl, '/v1/input/statistics?from=%200%20&to=%2010000%20');
+  assert.equal(padded.status, 200);
+  assert.equal(padded.body.from_ms, 0);
+  assert.equal(padded.body.to_ms, 10000);
+  assert.equal(padded.body.input.candidate_accepted_count, 1);
+
+  const negative = await requestJson(server.baseUrl, '/v1/input/statistics?from=-1000&to=10000');
+  assert.equal(negative.status, 200);
+  assert.equal(negative.body.from_ms, -1000);
+  assert.equal(negative.body.input.candidate_accepted_count, 1);
+
+  const emptyParams = await requestJson(server.baseUrl, '/v1/input/statistics?from=&to=%20%20');
+  assert.equal(emptyParams.status, 200);
+  assert.equal(emptyParams.body.from_ms, 0);
+  assert.ok(emptyParams.body.to_ms > 1_000_000_000_000);
+
+  // 4. ISO 8601 strings remain supported
+  const isoRange = `?from=${encodeURIComponent('2026-12-10T08:00:00.000Z')}&to=${encodeURIComponent('2026-12-21T08:00:00.000Z')}`;
+  const overviewIso = await requestJson(server.baseUrl, `/v1/osmat/overview${isoRange}`);
+  assert.equal(overviewIso.status, 200);
+  assert.equal(overviewIso.body.from_ms, rangeFromMs);
+  assert.equal(overviewIso.body.to_ms, rangeToMs);
+  assert.equal(overviewIso.body.statistics.input.candidate_accepted_count, 1);
+
+  // 5. Invalid timestamp strings and non-safe/out-of-range integers return HTTP 400
+  const endpoints = [
+    '/v1/osmat/overview',
+    '/v1/input/statistics',
+    '/v1/input/events',
+    '/v1/input/voice-sessions/ms-voice-01/events',
+    '/v1/input/training/selections'
+  ];
+  for (const invalid of ['not-a-date', '1e12', '123.45', '9007199254740992', '99999999999999999999999', '8640000000000001']) {
+    for (const endpoint of endpoints) {
+      const badFrom = await requestJson(server.baseUrl, `${endpoint}?from=${encodeURIComponent(invalid)}`);
+      assert.equal(badFrom.status, 400, `${endpoint}?from=${invalid} should return 400`);
+      const badTo = await requestJson(server.baseUrl, `${endpoint}?to=${encodeURIComponent(invalid)}`);
+      assert.equal(badTo.status, 400, `${endpoint}?to=${invalid} should return 400`);
+    }
+  }
+});
