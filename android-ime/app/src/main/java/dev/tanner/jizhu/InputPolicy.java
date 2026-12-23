@@ -1,0 +1,70 @@
+package dev.tanner.jizhu;
+
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
+
+record InputPolicy(Mode mode, boolean noLearning) {
+    enum Mode {
+        CHINESE_DEFAULT,
+        LATIN_DEFAULT_SWITCHABLE,
+        DIRECT_ONLY
+    }
+
+    static final InputPolicy DEFAULT = new InputPolicy(Mode.CHINESE_DEFAULT, false);
+
+    static InputPolicy classify(EditorInfo info) {
+        if (info == null) return classify(InputType.TYPE_NULL, 0);
+        return classify(info.inputType, info.imeOptions);
+    }
+
+    static InputPolicy classify(int inputType, int imeOptions) {
+        int kind = inputType & InputType.TYPE_MASK_CLASS;
+        int variation = inputType & InputType.TYPE_MASK_VARIATION;
+        boolean numberPassword = kind == InputType.TYPE_CLASS_NUMBER
+                && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        Mode mode;
+        if (kind != InputType.TYPE_CLASS_TEXT) {
+            mode = Mode.DIRECT_ONLY;
+        } else {
+            mode = switch (variation) {
+                case InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                     InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                     InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD -> Mode.DIRECT_ONLY;
+                case InputType.TYPE_TEXT_VARIATION_URI,
+                     InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                     InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> Mode.LATIN_DEFAULT_SWITCHABLE;
+                default -> Mode.CHINESE_DEFAULT;
+            };
+        }
+        boolean noLearning = mode == Mode.DIRECT_ONLY
+                || numberPassword
+                || (imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
+        return new InputPolicy(mode, noLearning);
+    }
+
+    static boolean isNumericClass(int inputType) {
+        int kind = inputType & InputType.TYPE_MASK_CLASS;
+        return kind == InputType.TYPE_CLASS_NUMBER
+                || kind == InputType.TYPE_CLASS_PHONE
+                || kind == InputType.TYPE_CLASS_DATETIME;
+    }
+
+    boolean directOnly() {
+        return mode == Mode.DIRECT_ONLY;
+    }
+
+    boolean defaultChinese(boolean preferChinese) {
+        return mode == Mode.CHINESE_DEFAULT && preferChinese;
+    }
+
+    boolean persistsLanguagePreference() {
+        return mode == Mode.CHINESE_DEFAULT;
+    }
+
+    String modeLabel(boolean chinese, boolean engineReady, boolean loading) {
+        if (directOnly()) return "直接输入";
+        if (chinese && !engineReady) return loading ? "正在加载拼音词库…" : "拼音词库加载失败";
+        String base = chinese ? "简体拼音" : "英文";
+        return noLearning ? base + " · 无痕" : base;
+    }
+}

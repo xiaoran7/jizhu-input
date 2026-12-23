@@ -2,6 +2,7 @@
 
 ## [0.8.2] - 2026-12-23
 
+- Android 输入法将输入策略拆分为三级字段模式（`CHINESE_DEFAULT`、`LATIN_DEFAULT_SWITCHABLE`、`DIRECT_ONLY`）与独立的无痕学习标记（`noLearning`）：无痕浏览、联系人姓名和邮寄地址等普通文本框恢复中文拼音与离线听写，网址和邮箱字段默认英文并支持仅在当前字段切回中文而不改全局偏好，密码与数字类字段保持直接输入并隐藏中英/听写按钮；所有无痕字段跳过 `Rime.remember()`、改稿历史查询及 `selection.db` 持久化，工具栏区分直接输入、中英文与无痕状态，并补充 JUnit 4 单元测试。
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。
 - 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
