@@ -439,6 +439,16 @@ int wmain(int argc, wchar_t** argv) {
     assert(bundle.find("\"app_id\":\"composer_test.exe\"") != std::string::npos);
     assert(bundle.find("session_completed") != std::string::npos && !std::getline(voices, bundle));
     voices.close();
+    auto countEvents = [&](const std::string& needle = {}) {
+        std::ifstream file(sandbox / "Jizhu/Input/input-events.ndjson");
+        std::string line;
+        int matched = 0;
+        while (std::getline(file, line)) {
+            if (needle.empty() || line.find(needle) != std::string::npos) ++matched;
+        }
+        return matched;
+    };
+    waitFor([&] { return countEvents() == 3; });
     std::ifstream events(sandbox / "Jizhu/Input/input-events.ndjson");
     std::string row;
     int count = 0;
@@ -552,7 +562,13 @@ int wmain(int argc, wchar_t** argv) {
     ime->Deactivate();
     assert(ime->Activate(&manager, 42) == S_OK);
     keys = manager.sink;
-    type("JIZU");
+    waitFor([&] {
+        type("JIZU");
+        bool ready = popup().find(L"纠错 jizhu") != std::wstring::npos &&
+                     popup().find(L"2 记住") != std::wstring::npos;
+        if (!ready) press(VK_ESCAPE);
+        return ready;
+    });
     assert(popup().find(L"纠错 jizhu") != std::wstring::npos);
     assert(popup().find(L"2 记住") != std::wstring::npos);
     press('2');
@@ -699,6 +715,9 @@ int wmain(int argc, wchar_t** argv) {
     click(35, 65);
     assert(popup().empty() && first.contents() == beforeMove);
     SendMessage(first.field, EM_SETSEL, beforeMove.size(), beforeMove.size());
+    waitFor([&] {
+        return countEvents(R"("input":"tuuceng")") == 1 && countEvents(R"("candidate":"中国人")") == 1;
+    });
     std::ifstream selections(sandbox / "Jizhu/Input/input-events.ndjson");
     int fixes = 0;
     int sentences = 0;
@@ -744,6 +763,7 @@ int wmain(int argc, wchar_t** argv) {
     first.reject = false;
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"小红书世界，"));
+    waitFor([&] { return countEvents(R"("input":"shijie")") == 1; });
     std::ifstream retries(sandbox / "Jizhu/Input/input-events.ndjson");
     int successes = 0;
     while (std::getline(retries, row)) {
@@ -765,7 +785,12 @@ int wmain(int argc, wchar_t** argv) {
     ime->Deactivate();
     assert(ime->Activate(&manager, 42) == S_OK);
     keys = manager.sink;
-    type("YOU");
+    waitFor([&] {
+        type("YOU");
+        bool ready = popup().find(L"1 有    2 you") != std::wstring::npos;
+        if (!ready) press(VK_ESCAPE);
+        return ready;
+    });
     assert(popup().find(L"1 有    2 you") != std::wstring::npos);
     press(VK_SPACE);
     type("THANK YOU ");
@@ -782,6 +807,7 @@ int wmain(int argc, wchar_t** argv) {
     first.scope = IS_TEXT;
 
     const auto typing = sandbox / "Jizhu/Input/input-events.ndjson";
+    waitFor([&] { return countEvents(R"("candidate":"有")") >= 3; });
     auto bytes = fs::file_size(typing);
     auto beforeShift = first.contents();
     press(VK_SHIFT, false);

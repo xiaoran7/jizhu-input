@@ -217,7 +217,10 @@ public:
             keystrokes_ = nullptr;
         }
         change_context(nullptr);
-        editor_.reset();
+        if (editor_) {
+            editor_->flush();
+            editor_.reset();
+        }
         return S_OK;
     }
 
@@ -507,7 +510,8 @@ HRESULT register_profile(bool remove) {
 }
 
 extern "C" HRESULT __declspec(dllexport) DllCanUnloadNow() {
-    return g_object_count.load() == 0 && g_server_locks.load() == 0 ? S_OK : S_FALSE;
+    return g_object_count.load() == 0 && g_server_locks.load() == 0 &&
+           jizhu::Runtime::active_workers() == 0 ? S_OK : S_FALSE;
 }
 
 extern "C" HRESULT __declspec(dllexport) DllGetClassObject(REFCLSID clsid, REFIID riid, void **object) {

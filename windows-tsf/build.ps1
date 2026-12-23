@@ -15,7 +15,7 @@ $voiceRoot = Join-Path $root '..\windows-voice'
 & node (Join-Path $core 'prepare.mjs') windows $OutputDirectory
 if ($LASTEXITCODE -ne 0) { throw 'Rime preparation failed' }
 
-& g++ -std=c++20 -shared -municode -DUNICODE -D_UNICODE -static `
+& g++ -std=c++20 -shared -municode -DUNICODE -D_UNICODE -static -pthread `
     "-I$include" "-I$core" "-I$api" (Join-Path $root 'src\jizhu_tsf.cpp') (Join-Path $root 'src\engine.cpp') -o $output `
     (Join-Path $root 'src\dictation.cpp') (Join-Path $root 'src\popup.cpp') `
     -lole32 -loleaut32 -luuid -ladvapi32 -luser32 -lgdi32 -lcomctl32 -lgdiplus -lmsimg32
@@ -33,6 +33,12 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Prediction test build failed' }
     & $predictionTest
     if ($LASTEXITCODE -ne 0) { throw "Prediction test failed: $LASTEXITCODE" }
+    $persistenceTest = Join-Path $OutputDirectory 'persistence_test.exe'
+    & g++ -std=c++20 -static "-I$core" "-I$api" "-I$(Join-Path $root 'src')" (Join-Path $root 'test\persistence_test.cpp') `
+        -o $persistenceTest -pthread
+    if ($LASTEXITCODE -ne 0) { throw 'Persistence test build failed' }
+    & $persistenceTest
+    if ($LASTEXITCODE -ne 0) { throw "Persistence test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }

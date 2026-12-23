@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Windows TSF 将 `input-events.ndjson` 的尾部 256 KiB 历史恢复与选词追加卸载至进程级有界后台工作线程（队列上限 256 条、按唤醒周期合并批量追加、启动时缓存 `app_id`/`device_id`/`model_version` 元数据），消除 UI 线程激活与上屏提交的同步磁盘 I/O；历史加载完成后通过 `History::prepend` 合入当前会话之前以保留最新选词顺序，写入失败通过 `OutputDebugStringW` 报告而非静默丢弃，停用与析构按有界超时刷盘且不分离线程，`DllCanUnloadNow()` 在工作线程活跃期间返回 `S_FALSE`。
+
 ## [0.8.2] - 2026-12-23
 
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
