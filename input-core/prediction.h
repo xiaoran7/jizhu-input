@@ -109,8 +109,19 @@ inline bool fullSyllables(std::string_view preedit) {
 }
 
 inline bool looksEnglish(std::string_view word, bool full) {
-    if (full || word.size() < 4 || word.find('\'') != std::string_view::npos ||
-        word.find_first_of("aeiou") == std::string_view::npos) return false;
+    if (full) return false;
+    const auto apo = word.find('\'');
+    if (apo != std::string_view::npos) {
+        if (apo == 0 || apo + 1 == word.size() ||
+            word.find('\'', apo + 1) != std::string_view::npos) return false;
+        const auto stem = word.substr(0, apo);
+        const auto suffix = word.substr(apo + 1);
+        if (stem.find_first_of("aeiou") == std::string_view::npos) return false;
+        return suffix == "s" || suffix == "re" || suffix == "ve" ||
+               suffix == "ll" || suffix == "d" || suffix == "m" ||
+               (suffix == "t" && stem.back() == 'n');
+    }
+    if (word.size() < 4 || word.find_first_of("aeiou") == std::string_view::npos) return false;
     for (auto pattern : englishPatterns) {
         if (word.find(pattern) != std::string_view::npos) return true;
     }

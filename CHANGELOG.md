@@ -2,6 +2,7 @@
 
 ## [0.8.2] - 2026-12-23
 
+- 共享核心 `looksEnglish` 支持识别含单个内部撇号的英文缩约词与所有格后缀（`s`、`re`、`ve`、`ll`、`d`、`m` 及 `n` 后的 `t`），同时保留完整拼音分隔词（如 `xi'an`、`fang'an`）和无元音首字母串的中文候选；在 `input-core/english.json` 补充 `doesn't`、`wouldn't`、`he's`、`they've` 等 25 个常用英文缩约词并补充单元测试。
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。
 - 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
