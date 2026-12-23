@@ -295,3 +295,147 @@ test('Osmat overview reports zero and non-zero training dataset sample counts', 
     ]
   );
 });
+
+test('paired timestamp fields accept matching values including epoch 0 and reject conflicts', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const iso = '2026-12-20T12:30:15.220Z';
+  const ms = Date.parse(iso);
+
+  const epochEvent = insertInputEvent(database, {
+    event_id: 'epoch-01',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at: '1970-01-01T00:00:00.000Z',
+    occurred_at_ms: 0
+  });
+  assert.equal(epochEvent.occurred_at_ms, 0);
+
+  const epochOnlyMs = insertInputEvent(database, {
+    event_id: 'epoch-02',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at_ms: 0
+  });
+  assert.equal(epochOnlyMs.occurred_at_ms, 0);
+
+  assert.throws(
+    () => insertInputEvent(database, {
+      event_id: 'conflict-input',
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at: iso,
+      occurred_at_ms: ms + 1
+    }),
+    error => error instanceof TypeError && /occurred_at and occurred_at_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM input_events WHERE event_id = ?').get('conflict-input'), undefined);
+
+  const session = createVoiceSession(database, {
+    session_id: 'paired-voice-01',
+    device_id: 'dev-1',
+    started_at: iso,
+    started_at_ms: ms
+  });
+  assert.equal(session.started_at_ms, ms);
+
+  assert.throws(
+    () => createVoiceSession(database, {
+      session_id: 'conflict-voice',
+      device_id: 'dev-1',
+      started_at: iso,
+      started_at_ms: ms + 1000
+    }),
+    error => error instanceof TypeError && /started_at and started_at_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM voice_sessions WHERE session_id = ?').get('conflict-voice'), undefined);
+
+  const voiceEvent = insertVoiceEvent(database, 'paired-voice-01', {
+    event_id: 'paired-ve-01',
+    event_type: 'user_correction',
+    occurred_at: iso,
+    occurred_at_ms: ms,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  assert.equal(voiceEvent.occurred_at_ms, ms);
+
+  assert.throws(
+    () => insertVoiceEvent(database, 'paired-voice-01', {
+      event_id: 'conflict-ve',
+      event_type: 'user_correction',
+      occurred_at: iso,
+      occurred_at_ms: ms + 1,
+      final_text: '记住',
+      corrected_text: '机杼'
+    }),
+    error => error instanceof TypeError && /occurred_at and occurred_at_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM voice_events WHERE event_id = ?').get('conflict-ve'), undefined);
+
+  const ds = generateTrainingSamples(database, {
+    dataset_version: 'ds-paired-ok',
+    as_of: iso,
+    as_of_ms: ms,
+    half_life_days: 30
+  });
+  assert.equal(ds.as_of_ms, ms);
+  assert.equal(ds.inserted, 1);
+
+  assert.throws(
+    () => generateTrainingSamples(database, {
+      dataset_version: 'ds-paired-conflict',
+      as_of: iso,
+      as_of_ms: ms + 99_999
+    }),
+    error => error instanceof TypeError && /as_of and as_of_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM training_datasets WHERE dataset_version = ?').get('ds-paired-conflict'), undefined);
+
+  // Existing dataset_version with conflicting paired timestamps fails validation (TypeError) before conflict check
+  assert.throws(
+    () => generateTrainingSamples(database, {
+      dataset_version: 'ds-paired-ok',
+      as_of: iso,
+      as_of_ms: ms + 1
+    }),
+    error => error instanceof TypeError && error.code !== 'JIZHU_CONFLICT'
+  );
+});
+
+test('generateTrainingSamples strictly validates half_life_days as a positive finite number', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const asOfMs = Date.parse('2026-12-20T13:00:00.000Z');
+
+  for (const invalid of [true, false, [7], '7', {}, '']) {
+    assert.throws(
+      () => generateTrainingSamples(database, {
+        dataset_version: `ds-invalid-type-${JSON.stringify(invalid)}`,
+        as_of_ms: asOfMs,
+        half_life_days: invalid
+      }),
+      error => error instanceof TypeError && /half_life_days/.test(error.message)
+    );
+  }
+
+  for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => generateTrainingSamples(database, {
+        dataset_version: `ds-invalid-range-${String(invalid)}`,
+        as_of_ms: asOfMs,
+        half_life_days: invalid
+      }),
+      error => error instanceof RangeError && /half_life_days/.test(error.message)
+    );
+  }
+
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM training_datasets').get().count, 0);
+
+  const nullFallback = generateTrainingSamples(database, {
+    dataset_version: 'ds-null-half-life',
+    as_of_ms: asOfMs,
+    half_life_days: null
+  });
+  assert.equal(nullFallback.half_life_days, 45);
+});
