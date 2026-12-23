@@ -295,3 +295,54 @@ test('Osmat overview reports zero and non-zero training dataset sample counts', 
     ]
   );
 });
+
+test('listVoiceEvents orders same-millisecond same-type events deterministically by event_id regardless of insertion order', t => {
+  const time = Date.parse('2026-12-20T12:30:15.500Z');
+  const seed = order => {
+    const { directory, database } = createTestDatabase();
+    t.after(() => {
+      closeDatabase(database);
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
+    createVoiceSession(database, {
+      session_id: 'voice-tie-break',
+      device_id: 'android-01',
+      started_at_ms: time - 1000
+    });
+    for (const event of order) {
+      insertVoiceEvent(database, 'voice-tie-break', {
+        occurred_at_ms: time,
+        ...event
+      });
+    }
+    return listVoiceEvents(database, 'voice-tie-break', { fromMs: time, toMs: time + 1 }).map(e => e.event_id);
+  };
+
+  const forward = seed([
+    { event_id: 'ev-a', event_type: 'partial_transcript', streaming_text: '机' },
+    { event_id: 'ev-b', event_type: 'partial_transcript', streaming_text: '机杼' }
+  ]);
+  const reverse = seed([
+    { event_id: 'ev-b', event_type: 'partial_transcript', streaming_text: '机杼' },
+    { event_id: 'ev-a', event_type: 'partial_transcript', streaming_text: '机' }
+  ]);
+  assert.deepEqual(forward, ['ev-a', 'ev-b']);
+  assert.deepEqual(reverse, ['ev-a', 'ev-b']);
+
+  const mixedStage = seed([
+    { event_id: 'a-completed', event_type: 'session_completed' },
+    { event_id: 'b-correction-2', event_type: 'user_correction', final_text: '记住', corrected_text: '机杼二' },
+    { event_id: 'b-correction-1', event_type: 'user_correction', final_text: '记住', corrected_text: '机杼一' },
+    { event_id: 'c-final', event_type: 'final_transcript', final_text: '记住' },
+    { event_id: 'd-partial-2', event_type: 'partial_transcript', streaming_text: '记住' },
+    { event_id: 'd-partial-1', event_type: 'partial_transcript', streaming_text: '记' }
+  ]);
+  assert.deepEqual(mixedStage, [
+    'd-partial-1',
+    'd-partial-2',
+    'c-final',
+    'b-correction-1',
+    'b-correction-2',
+    'a-completed'
+  ]);
+});
