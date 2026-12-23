@@ -143,4 +143,41 @@ public class ImeLayoutTest {
         assertEquals(152, middle);
         assertTrue(200 >= middle && 200 <= middle + 300);
     }
+
+    @Test public void row2WeightAndGeometryStayAlignedAcrossLanguageModes() {
+        assertEquals(10.0f, ImeLayout.row2TotalWeight(true), 0.0001f);
+        assertEquals(10.0f, ImeLayout.row2TotalWeight(false), 0.0001f);
+
+        float chineseLetterWidth = ImeLayout.row2LetterWidthDp(360, true);
+        float englishLetterWidth = ImeLayout.row2LetterWidthDp(360, false);
+        assertEquals(31.6f, chineseLetterWidth, 0.01f);
+        assertEquals(31.6f, englishLetterWidth, 0.01f);
+
+        float chineseZLeft = ImeLayout.row2FirstLetterLeftDp(360, true);
+        float englishZLeft = ImeLayout.row2FirstLetterLeftDp(360, false);
+        assertEquals(0.0f, Math.abs(chineseZLeft - englishZLeft), 0.0001f);
+        assertEquals(57.4f, chineseZLeft, 0.01f);
+
+        // Standard QWERTY stagger: 'z' aligns closely under 's' on row 1.
+        float row1LetterWidth = ImeLayout.keyWidthDp(360, ImeLayout.ROW1_HORIZONTAL_PADDING_DP, 9,
+                ImeLayout.LETTER_KEY_WEIGHT, 9.0f);
+        float row1SLeft = ImeLayout.ROOT_HORIZONTAL_PADDING_DP + ImeLayout.ROW1_HORIZONTAL_PADDING_DP
+                + 2f * ImeLayout.KEY_HORIZONTAL_MARGIN_DP + row1LetterWidth + ImeLayout.KEY_HORIZONTAL_MARGIN_DP;
+        assertTrue(Math.abs(chineseZLeft - row1SLeft) < 0.5f);
+    }
+
+    @Test public void controlRowKeepsTotalWeightAndProportionalDirectScaling() {
+        assertEquals(10.1f, ImeLayout.controlRowTotalWeight(false), 0.0001f);
+        assertEquals(8.85f, ImeLayout.controlRowTotalWeight(true), 0.0001f);
+
+        float spaceWidth = ImeLayout.controlKeyWidthDp(360, false, ImeLayout.SPACE_KEY_WEIGHT);
+        float apostropheWidth = ImeLayout.controlKeyWidthDp(360, false, ImeLayout.APOSTROPHE_KEY_WEIGHT);
+        assertEquals(83.41f, spaceWidth, 0.1f);
+        assertEquals(28.87f, apostropheWidth, 0.1f);
+
+        float directSpaceWidth = ImeLayout.controlKeyWidthDp(360, true, ImeLayout.SPACE_KEY_WEIGHT);
+        float directApostropheWidth = ImeLayout.controlKeyWidthDp(360, true, ImeLayout.APOSTROPHE_KEY_WEIGHT);
+        assertTrue("space widens when langKey is hidden in direct fields", directSpaceWidth > spaceWidth);
+        assertTrue("apostrophe widens when langKey is hidden in direct fields", directApostropheWidth > apostropheWidth);
+    }
 }
