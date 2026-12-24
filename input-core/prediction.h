@@ -196,7 +196,7 @@ public:
             bool strong = repeated && (!full ||
                 preedit.find(pair, 0, 2) != std::string::npos ||
                 (i + 2 == input.size() && preedit.size() > 2 && preedit[preedit.size() - 2] == ' '));
-            if (!frequency && !(strong && code.size() >= 6)) continue;
+            if (!frequency && !(strong && code.size() >= 6 && !looksEnglish(input, full))) continue;
             if ((strong && !best.preferred) || (strong == best.preferred && frequency > weight)) {
                 best = {"", "correction", code, strong};
                 weight = frequency;
