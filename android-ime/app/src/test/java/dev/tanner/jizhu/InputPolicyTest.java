@@ -90,8 +90,7 @@ public class InputPolicyTest {
                 InputType.TYPE_TEXT_VARIATION_EMAIL_SUBJECT,
                 InputType.TYPE_TEXT_VARIATION_PERSON_NAME,
                 InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS,
-                InputType.TYPE_TEXT_VARIATION_PHONETIC,
-                0x00000100 // future/unlisted text variation
+                InputType.TYPE_TEXT_VARIATION_PHONETIC
         };
         for (int variation : chineseVariations) {
             int inputType = InputType.TYPE_CLASS_TEXT | variation | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
@@ -111,6 +110,23 @@ public class InputPolicyTest {
             assertTrue(incognito.defaultChinese(true));
             assertFalse(incognito.defaultChinese(false));
             assertTrue(incognito.persistsLanguagePreference());
+        }
+    }
+
+    @Test public void unknownTextVariationsDefaultToNoLearning() {
+        int[] unknownVariations = {
+                0x00000100, // future/unlisted text variation
+                0x00000f00
+        };
+        for (int variation : unknownVariations) {
+            int inputType = InputType.TYPE_CLASS_TEXT | variation | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            InputPolicy policy = InputPolicy.classify(inputType, EditorInfo.IME_ACTION_SEARCH);
+            assertEquals("variation=" + variation, Mode.CHINESE_DEFAULT, policy.mode());
+            assertFalse(policy.directOnly());
+            assertTrue("Unknown variation must conservatively disable learning", policy.noLearning());
+            assertTrue(policy.defaultChinese(true));
+            assertEquals("简体拼音 · 无痕", policy.modeLabel(true, true, false));
+            assertEquals("英文 · 无痕", policy.modeLabel(false, true, false));
         }
     }
 

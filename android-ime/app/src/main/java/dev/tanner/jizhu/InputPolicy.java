@@ -22,21 +22,38 @@ record InputPolicy(Mode mode, boolean noLearning) {
         int variation = inputType & InputType.TYPE_MASK_VARIATION;
         boolean numberPassword = kind == InputType.TYPE_CLASS_NUMBER
                 && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        boolean knownLearningVariation = false;
         Mode mode;
         if (kind != InputType.TYPE_CLASS_TEXT) {
             mode = Mode.DIRECT_ONLY;
         } else {
-            mode = switch (variation) {
+            switch (variation) {
                 case InputType.TYPE_TEXT_VARIATION_PASSWORD,
                      InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-                     InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD -> Mode.DIRECT_ONLY;
+                     InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD -> mode = Mode.DIRECT_ONLY;
                 case InputType.TYPE_TEXT_VARIATION_URI,
                      InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
-                     InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> Mode.LATIN_DEFAULT_SWITCHABLE;
-                default -> Mode.CHINESE_DEFAULT;
-            };
+                     InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> {
+                    mode = Mode.LATIN_DEFAULT_SWITCHABLE;
+                    knownLearningVariation = true;
+                }
+                case InputType.TYPE_TEXT_VARIATION_NORMAL,
+                     InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
+                     InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE,
+                     InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT,
+                     InputType.TYPE_TEXT_VARIATION_FILTER,
+                     InputType.TYPE_TEXT_VARIATION_EMAIL_SUBJECT,
+                     InputType.TYPE_TEXT_VARIATION_PERSON_NAME,
+                     InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS,
+                     InputType.TYPE_TEXT_VARIATION_PHONETIC -> {
+                    mode = Mode.CHINESE_DEFAULT;
+                    knownLearningVariation = true;
+                }
+                default -> mode = Mode.CHINESE_DEFAULT;
+            }
         }
         boolean noLearning = mode == Mode.DIRECT_ONLY
+                || !knownLearningVariation
                 || numberPassword
                 || (imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
         return new InputPolicy(mode, noLearning);

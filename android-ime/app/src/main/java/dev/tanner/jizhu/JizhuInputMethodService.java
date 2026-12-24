@@ -99,7 +99,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             engineVersion = version;
             loading = false;
             if (version != null) {
-                Rime.clear(latin);
+                Rime.clear(latin, policy.noLearning());
                 // Reuse the visible composition. A field change or cancellation already cleared it.
                 if (chinese() && pending.isEmpty()) {
                     for (char letter : state.input().toCharArray()) state = Rime.step(letter, -1);
@@ -144,7 +144,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void reset() {
         latin = afterDigit = false;
-        if (engineVersion != null) Rime.clear(false);
+        if (engineVersion != null) Rime.clear(false, policy.noLearning());
         clearPreview();
     }
 
@@ -535,7 +535,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
         } else if (state.active()) {
             latin = true;
-            if (engineVersion != null) Rime.clear(true);
+            if (engineVersion != null) Rime.clear(true, policy.noLearning());
         } else if (pending.isEmpty()) {
             // Standalone punctuation leaves the existing candidates and language context alone.
             return true;

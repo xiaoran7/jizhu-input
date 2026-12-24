@@ -118,7 +118,7 @@ bool Runtime::load() {
     bool deploy = !fs::is_regular_file(built, error);
     if (!deploy) {
         const auto timestamp = fs::last_write_time(built, error);
-        for (auto name : {"jizhu.dict.yaml", "jizhu.schema.yaml", "default.yaml", "pinyin_simp.dict.yaml"}) {
+        for (auto name : {"jizhu.dict.yaml", "jizhu.schema.yaml", "jizhu_private.schema.yaml", "default.yaml", "pinyin_simp.dict.yaml"}) {
             if (fs::last_write_time(shared / name, error) > timestamp) deploy = true;
             if (error) return false;
         }
