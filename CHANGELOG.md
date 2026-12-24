@@ -2,6 +2,7 @@
 
 ## [0.8.2] - 2026-12-23
 
+- 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
 - 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。
 - 修复语音会话在乱序补传 `session_completed` 事件时 `voice_sessions.ended_at_ms` 被较早时间戳倒退覆盖的问题，改用 `MAX(COALESCE(ended_at_ms, ?), ?)` 保持单调不减，并将 `insertVoiceEvent` 中的事件追加与会话状态更新纳入同一事务。
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
