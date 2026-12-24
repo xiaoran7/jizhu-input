@@ -83,11 +83,86 @@ void testSortedTablesAndLookups() {
 
     // Verify fullSyllables and looksEnglish with hoisted full boolean.
     assert(jizhu::fullSyllables("ni hao"));
+    assert(jizhu::fullSyllables("xi'an"));
+    assert(jizhu::fullSyllables("fang'an"));
     assert(!jizhu::fullSyllables("wo t e s t de"));
     assert(jizhu::looksEnglish("something", false));
     assert(!jizhu::looksEnglish("something", true));
     assert(!jizhu::looksEnglish("abc", false));
-    assert(!jizhu::looksEnglish("don't", false));
+
+    // Contractions and possessives recognized when full is false.
+    assert(jizhu::looksEnglish("don't", false));
+    assert(jizhu::looksEnglish("doesn't", false));
+    assert(jizhu::looksEnglish("couldn't", false));
+    assert(jizhu::looksEnglish("wouldn't", false));
+    assert(jizhu::looksEnglish("shouldn't", false));
+    assert(jizhu::looksEnglish("aren't", false));
+    assert(jizhu::looksEnglish("mustn't", false));
+    assert(jizhu::looksEnglish("you're", false));
+    assert(jizhu::looksEnglish("could've", false));
+    assert(jizhu::looksEnglish("might've", false));
+    assert(jizhu::looksEnglish("he'll", false));
+    assert(jizhu::looksEnglish("she'd", false));
+    assert(jizhu::looksEnglish("today's", false));
+    assert(jizhu::looksEnglish("friend's", false));
+    assert(jizhu::looksEnglish("student's", false));
+    assert(jizhu::looksEnglish("brother's", false));
+    assert(jizhu::looksEnglish("dog's", false));
+    // i'm is matched directly via englishWords rather than a wildcard 'm suffix.
+    assert(jizhu::english("i'm"));
+    assert(!jizhu::looksEnglish("i'm", false));
+
+    // Full-syllable guard still rejects even valid contractions/possessives and Pinyin apostrophe words.
+    assert(!jizhu::looksEnglish("don't", true));
+    assert(!jizhu::looksEnglish("today's", true));
+    assert(!jizhu::looksEnglish("xi'an", true));
+    assert(!jizhu::looksEnglish("fang'an", true));
+
+    // Pinyin apostrophe words, Pinyin abbreviations, partial Pinyin, and vowel-less initial strings remain non-English.
+    assert(!jizhu::looksEnglish("xi'an", false));
+    assert(!jizhu::looksEnglish("fang'an", false));
+    assert(!jizhu::looksEnglish("fan'g", false));
+    assert(!jizhu::looksEnglish("xi'a", false));
+    assert(!jizhu::looksEnglish("chang'e", false));
+    assert(!jizhu::looksEnglish("wo'm", false));
+    assert(!jizhu::looksEnglish("ni'm", false));
+    assert(!jizhu::looksEnglish("ta'm", false));
+    assert(!jizhu::looksEnglish("wo'd", false));
+    assert(!jizhu::looksEnglish("shi'd", false));
+    assert(!jizhu::looksEnglish("bu'd", false));
+    assert(!jizhu::looksEnglish("xi's", false));
+    assert(!jizhu::looksEnglish("yi's", false));
+    assert(!jizhu::looksEnglish("jin't", false));
+    assert(!jizhu::looksEnglish("wen't", false));
+    assert(!jizhu::looksEnglish("ban't", false));
+    assert(!jizhu::looksEnglish("tian's", false));
+    assert(!jizhu::looksEnglish("an'd", false));
+    assert(!jizhu::looksEnglish("a's", false));
+    assert(!jizhu::looksEnglish("i's", false));
+    assert(!jizhu::looksEnglish("zh's", false));
+    assert(!jizhu::looksEnglish("n't", false));
+    assert(!jizhu::looksEnglish("sh'd", false));
+
+    // Invalid apostrophe placements and unsupported suffixes return false.
+    assert(!jizhu::looksEnglish("'", false));
+    assert(!jizhu::looksEnglish("'s", false));
+    assert(!jizhu::looksEnglish("'ve", false));
+    assert(!jizhu::looksEnglish("don'", false));
+    assert(!jizhu::looksEnglish("today'", false));
+    assert(!jizhu::looksEnglish("a''s", false));
+    assert(!jizhu::looksEnglish("don't's", false));
+    assert(!jizhu::looksEnglish("we'd've", false));
+    assert(!jizhu::looksEnglish("ba't", false));
+    assert(!jizhu::looksEnglish("xi't", false));
+    assert(!jizhu::looksEnglish("foo'bar", false));
+
+    // Newly added common contractions are present in englishWords.
+    for (auto contraction : {"doesn't", "aren't", "wasn't", "weren't", "hasn't", "hadn't",
+                             "wouldn't", "couldn't", "shouldn't", "he's", "she's", "who's",
+                             "where's", "here's", "we've", "they've", "he'll", "she'll",
+                             "it'll", "they'll", "he'd", "she'd", "we'd", "they'd", "you'd"}) {
+        assert(jizhu::english(contraction));
+    }
 }
 
 void testHistoryPredict() {

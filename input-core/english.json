@@ -15,8 +15,11 @@
     "openai", "codex", "api", "usb", "wifi", "office", "excel", "word", "design", "demo",
     "version", "example", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "abc",
     "cool", "great", "best", "friend", "i'm", "i'll", "i've", "i'd", "it's", "that's",
-    "let's", "don't", "can't", "won't", "isn't", "didn't", "haven't", "you're", "you'll", "you've",
-    "we're", "we'll", "they're", "there's", "what's", "how's", "i", "it", "is", "in",
+    "let's", "don't", "can't", "won't", "isn't", "didn't", "haven't", "doesn't", "aren't", "wasn't",
+    "weren't", "hasn't", "hadn't", "wouldn't", "couldn't", "shouldn't", "you're", "you'll", "you've", "you'd",
+    "we're", "we'll", "we've", "we'd", "they're", "they'll", "they've", "they'd", "he's", "she's",
+    "he'll", "she'll", "it'll", "he'd", "she'd", "there's", "here's", "what's", "who's", "where's",
+    "how's", "i", "it", "is", "in",
     "if", "us", "we", "hi", "to", "of", "go", "no", "fine", "come",
     "let", "not", "very", "really", "later", "now", "again", "here", "there", "ready",
     "all", "about", "people", "his", "her"
