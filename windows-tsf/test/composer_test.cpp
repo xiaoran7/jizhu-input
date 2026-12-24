@@ -317,7 +317,15 @@ int wmain(int argc, wchar_t** argv) {
     assert(popup().empty() && first.contents() == baseline && !fs::exists(ledger));
     first.scope = IS_DEFAULT;
     shortcut();
-    press(VK_F5, false);
+    for (WPARAM key : {VK_F5, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_VOLUME_MUTE, VK_MEDIA_PLAY_PAUSE,
+                       VK_BROWSER_BACK, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU}) {
+        press(key, false);
+        assert(popup().find(L"正在加载语音模型") != std::wstring::npos);
+    }
+    press(VK_RETURN);
+    assert(popup().find(L"正在加载语音模型") != std::wstring::npos);
+    waitFor([] { return popup().find(L"说完了") != std::wstring::npos; });
+    press(VK_ESCAPE);
     assert(popup().empty());
     shortcut();
     press('A');
@@ -339,6 +347,18 @@ int wmain(int argc, wchar_t** argv) {
         state[VK_SHIFT] = pressed ? 128 : 0;
         assert(SetKeyboardState(state));
     };
+    auto caps = [&](bool on) {
+        state[VK_CAPITAL] = on ? 1 : 0;
+        assert(SetKeyboardState(state));
+    };
+    auto ctrl = [&](bool pressed) {
+        state[VK_CONTROL] = pressed ? 128 : 0;
+        assert(SetKeyboardState(state));
+    };
+    auto alt = [&](bool pressed) {
+        state[VK_MENU] = pressed ? 128 : 0;
+        assert(SetKeyboardState(state));
+    };
     auto releaseShift = [&](WPARAM key, bool expected) {
         shift(false);
         auto before = first.contents();
@@ -346,6 +366,16 @@ int wmain(int argc, wchar_t** argv) {
         assert(first.contents() == before);
         if (expected) assert(keys->OnKeyUp(first.context, key, 0, &eaten) == S_OK && eaten);
     };
+    shortcut();
+    ctrl(true);
+    press(VK_F5, false);
+    ctrl(false);
+    assert(popup().empty());
+    shortcut();
+    alt(true);
+    press(VK_F4, false);
+    alt(false);
+    assert(popup().empty());
 
     auto dictate = [&] {
         shortcut();
@@ -374,7 +404,31 @@ int wmain(int argc, wchar_t** argv) {
     for (WPARAM key : {VK_UP, VK_DOWN, VK_TAB, VK_PRIOR, VK_NEXT}) press(key);
     assert(popup().find(L"改稿") != std::wstring::npos && popup().find(original) != std::wstring::npos &&
            first.contents() == baseline);
+    for (WPARAM key : {VK_F5, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_VOLUME_UP, VK_LCONTROL, VK_RMENU}) {
+        press(key, false);
+        assert(popup().find(L"改稿") != std::wstring::npos && popup().find(original) != std::wstring::npos);
+    }
     press(VK_HOME);
+    for (WPARAM key : {VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6}) press(key);
+    shift(true);
+    for (WPARAM key : {VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6}) press(key);
+    shift(false);
+    assert(popup().find(L"`【、】~{|}" + original) != std::wstring::npos && first.contents() == baseline);
+    for (int i = 0; i < 8; ++i) press(VK_BACK);
+    caps(true);
+    press('A');
+    shift(true);
+    press('B');
+    shift(false);
+    assert(popup().find(L"Ab" + original) != std::wstring::npos && popup().find(L"改稿") != std::wstring::npos &&
+           first.contents() == baseline);
+    assert(keys->OnTestKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && eaten);
+    assert(keys->OnTestKeyDown(first.context, VK_ESCAPE, 0, &eaten) == S_OK && eaten);
+    press(VK_LEFT);
+    press(VK_DELETE);
+    press(VK_BACK);
+    assert(popup().find(L"Ab") == std::wstring::npos && popup().find(original) != std::wstring::npos);
+    caps(false);
     shift(true);
     for (WPARAM key : {'2', '3', '5', '7', '8'}) press(key);
     shift(false);
@@ -896,14 +950,6 @@ int wmain(int argc, wchar_t** argv) {
     press('1');
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"“test”hello，"));
-    auto ctrl = [&](bool pressed) {
-        state[VK_CONTROL] = pressed ? 128 : 0;
-        assert(SetKeyboardState(state));
-    };
-    auto caps = [&](bool on) {
-        state[VK_CAPITAL] = on ? 1 : 0;
-        assert(SetKeyboardState(state));
-    };
     for (WPARAM key : {'2', '3', '5', '7', '8'}) {
         press('5', false);
         shift(true);
