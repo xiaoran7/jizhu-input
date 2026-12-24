@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -258,7 +259,9 @@ private:
         std::atomic<size_t> failed_writes{0};
         uint64_t next_seq = 0;
         uint64_t done_seq = 0;
+        uint64_t attempted_seq = 0;
         bool stopping = false;
+        bool retry_attempted_on_stop = false;
 
         State(Loader l, Appender a, ErrorCallback err, size_t max_q, size_t max_h)
             : loader(std::move(l)), appender(std::move(a)),
@@ -436,27 +439,40 @@ private:
         state->history_cv.notify_all();
 
         while (true) {
+            std::vector<std::string> batch_items;
             std::string batch;
             uint64_t batch_end_seq = 0;
             {
                 UniqueLock lock(state->mutex);
-                state->cv.wait(lock, [&] { return state->stopping || !state->queue.empty(); });
-                if (state->queue.empty()) {
+                state->cv.wait(lock, [&] {
+                    const bool has_work = !state->queue.empty() &&
+                        (state->next_seq > state->attempted_seq ||
+                         (state->stopping && !state->retry_attempted_on_stop));
+                    return has_work || state->stopping;
+                });
+                const bool has_work = !state->queue.empty() &&
+                    (state->next_seq > state->attempted_seq ||
+                     (state->stopping && !state->retry_attempted_on_stop));
+                if (!has_work) {
                     if (state->stopping) break;
                     continue;
                 }
+                if (state->stopping) state->retry_attempted_on_stop = true;
                 size_t total_bytes = 0;
-                for (const auto& item : state->queue) total_bytes += item.size();
-                batch.reserve(total_bytes);
+                batch_items.reserve(state->queue.size());
                 while (!state->queue.empty()) {
-                    batch += state->queue.front();
+                    total_bytes += state->queue.front().size();
+                    batch_items.push_back(std::move(state->queue.front()));
                     state->queue.pop_front();
                 }
+                batch.reserve(total_bytes);
+                for (const auto& item : batch_items) batch += item;
                 batch_end_seq = state->next_seq;
             }
 
+            bool ok = true;
             if (state->appender && !batch.empty()) {
-                bool ok = false;
+                ok = false;
                 try {
                     ok = state->appender(batch);
                 } catch (...) {
@@ -475,6 +491,25 @@ private:
 
             {
                 UniqueLock lock(state->mutex);
+                if (!ok) {
+                    if (!state->stopping) {
+                        // Retain failed lines at the front of the queue (capped
+                        // to max_queue, preserving newest entries in order) so
+                        // the next commit or final stop() retries them without
+                        // busy-spinning.
+                        const size_t room = state->queue.size() < state->max_queue
+                                                ? state->max_queue - state->queue.size()
+                                                : 0;
+                        const size_t keep = std::min(batch_items.size(), room);
+                        const size_t start = batch_items.size() - keep;
+                        for (size_t i = batch_items.size(); i > start; --i) {
+                            state->queue.push_front(std::move(batch_items[i - 1]));
+                        }
+                    } else {
+                        state->retry_attempted_on_stop = true;
+                    }
+                }
+                if (batch_end_seq > state->attempted_seq) state->attempted_seq = batch_end_seq;
                 if (batch_end_seq > state->done_seq) state->done_seq = batch_end_seq;
             }
             state->done_cv.notify_all();

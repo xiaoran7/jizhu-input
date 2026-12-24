@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Windows TSF 使用原生 Win32 线程与 `SRWLOCK`/`CONDITION_VARIABLE`（不引入静态 `-pthread`）将 `input-events.ndjson` 的尾部 256 KiB 历史恢复与选词追加卸载至进程级有界后台工作线程（队列上限 256 条、按唤醒周期合并批量追加、启动时缓存 `app_id`/`device_id`/`model_version` 元数据）。历史加载循环支持停机中断，冷启动首键提供单次 15 ms 有界等待，上屏选词同步更新带版本号的共享历史快照供同进程多编辑器复用，写入失败通过 `OutputDebugStringW` 报告而非静默丢弃；`Deactivate()` 立即释放 `Runtime`（`rime.dll`、词库内存与后台线程）并改用单次有界 `stop(500ms)` 合并刷出未写队列后退出（不再跨停用滞留 `Runtime` 且消除 `flush()`/`stop()` 叠加等待），超时转入 `retired` 的线程退出时立即释放 `State` 与队列内存且不分离线程，`DllCanUnloadNow()` 在工作线程活跃期间返回 `S_FALSE`。
+- Windows TSF 使用原生 Win32 线程与 `SRWLOCK`/`CONDITION_VARIABLE`（不引入静态 `-pthread`）将 `input-events.ndjson` 的尾部 256 KiB 历史恢复与选词追加卸载至进程级有界后台工作线程（队列上限 256 条、按唤醒周期合并批量追加、启动时缓存 `app_id`/`device_id`/`model_version` 元数据）。历史加载循环支持停机中断，冷启动首键提供单次 15 ms 有界等待，上屏选词同步更新带版本号的共享历史快照供同进程多编辑器复用，写入失败通过 `OutputDebugStringW` 报告并按队列上限保留至队首，随下次提交或停用 `stop()` 自动重试（不忙等）而非直接丢弃；`Deactivate()` 立即释放 `Runtime`（`rime.dll`、词库内存与后台线程）并改用单次有界 `stop(500ms)` 合并刷出未写队列后退出（不再跨停用滞留 `Runtime` 且消除 `flush()`/`stop()` 叠加等待），超时转入 `retired` 的线程退出时立即释放 `State` 与队列内存且不分离线程，`DllCanUnloadNow()` 在工作线程活跃期间返回 `S_FALSE`。
 - 修复 `Composer::move` 重开已确认分段前提前将 Rime 光标重置到末尾导致 `segmentCaret_` 被覆写、光标绘制错位及段首退格误删字母的问题，并补充回归测试接入 Windows 构建校验。
 - Windows 候选窗处理 `WM_LBUTTONDBLCLK` 避免连点翻页或选词漏响应，重绘后按当前鼠标位置重算悬停高亮并维持 `TME_LEAVE` 追踪，同时通过 `WM_SETCURSOR` 在可点击目标上显示手型光标。
 - 共享核心 `Composer` 记录首页提权的候选文本，翻页调用 `Composer::fill` 时跳过已提权的 Rime 原生候选并保持绝对候选序号与 `view().next` 翻页判断准确，避免首页提权词在后续页重复出现，并补充 `input-core/test/composer_test.cpp` 回归测试。

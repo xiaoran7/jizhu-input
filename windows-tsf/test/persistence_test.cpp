@@ -505,6 +505,103 @@ void test_reactivation_reloads_cross_process_history() {
     }
 }
 
+void test_transient_write_failure_retains_and_retries() {
+    TestGate gate;
+    std::atomic<int> attempts{0};
+    std::atomic<int> error_callbacks{0};
+    std::vector<std::string> written_batches;
+
+    {
+        jizhu::PersistenceWorker worker(
+            [](const jizhu::PersistenceWorker::StopFlag&) {
+                return jizhu::PersistenceWorker::HistoryEntries{};
+            },
+            [&](const std::string& batch) {
+                int attempt = ++attempts;
+                if (attempt == 1 || attempt == 3) return false;
+                gate.acquire();
+                written_batches.push_back(batch);
+                gate.release();
+                return true;
+            },
+            jizhu::PersistenceWorker::default_max_queue,
+            [&] { ++error_callbacks; });
+
+        // Attempt 1 fails transiently; line must be retained without busy-spinning.
+        assert(worker.enqueue("{\"id\":1}\n"));
+        assert(worker.flush(1000ms));
+        assert(worker.failed_writes() == 1);
+        assert(error_callbacks.load() == 1);
+        sleep_ms(20);
+        assert(attempts.load() == 1);
+
+        // Next commit triggers retry: retained line 1 + new line 2 persisted in order.
+        assert(worker.enqueue("{\"id\":2}\n"));
+        assert(worker.flush(1000ms));
+        assert(attempts.load() == 2);
+        assert(worker.failed_writes() == 1);
+
+        // Attempt 3 fails transiently; stop() performs one final retry and succeeds.
+        assert(worker.enqueue("{\"id\":3}\n"));
+        assert(worker.flush(1000ms));
+        assert(attempts.load() == 3);
+        assert(worker.failed_writes() == 2);
+
+        assert(worker.stop(1000ms));
+        assert(attempts.load() == 4);
+        assert(jizhu::PersistenceWorker::active_workers() == 0);
+    }
+
+    assert(written_batches.size() == 2);
+    assert(written_batches[0] == "{\"id\":1}\n{\"id\":2}\n");
+    assert(written_batches[1] == "{\"id\":3}\n");
+
+    // Verify retained failed items respect max_queue when newer items arrive concurrently.
+    TestGate cap_gate;
+    bool allow_fail = false;
+    bool first_attempt_entered = false;
+    std::atomic<int> cap_attempts{0};
+    std::vector<std::string> cap_batches;
+    {
+        jizhu::PersistenceWorker worker(
+            [](const jizhu::PersistenceWorker::StopFlag&) {
+                return jizhu::PersistenceWorker::HistoryEntries{};
+            },
+            [&](const std::string& batch) {
+                int attempt = ++cap_attempts;
+                if (attempt == 1) {
+                    cap_gate.acquire();
+                    first_attempt_entered = true;
+                    cap_gate.release();
+                    cap_gate.notify_all();
+                    cap_gate.wait([&] { return allow_fail; });
+                    return false;
+                }
+                cap_batches.push_back(batch);
+                return true;
+            },
+            2);
+
+        assert(worker.enqueue("{\"k\":1}\n"));
+        assert(cap_gate.wait_for(1000ms, [&] { return first_attempt_entered; }));
+        // Queue is empty while attempt 1 is in flight; enqueue 2 newer items (filling max_queue=2).
+        assert(worker.enqueue("{\"k\":2}\n"));
+        assert(worker.enqueue("{\"k\":3}\n"));
+        // Allow attempt 1 ({"k":1}) to fail; room is 0 so oldest failed item is dropped
+        // while newer items 2 and 3 remain intact and are written on the next cycle.
+        cap_gate.acquire();
+        allow_fail = true;
+        cap_gate.release();
+        cap_gate.notify_all();
+
+        assert(worker.flush(1000ms));
+        assert(worker.stop(1000ms));
+        assert(jizhu::PersistenceWorker::active_workers() == 0);
+    }
+    assert(cap_batches.size() == 1);
+    assert(cap_batches[0] == "{\"k\":2}\n{\"k\":3}\n");
+}
+
 }  // namespace
 
 int main() {
@@ -517,6 +614,7 @@ int main() {
     test_bounded_teardown_and_immediate_retired_state_release();
     test_single_stop_drains_pending_batch_without_prior_flush();
     test_reactivation_reloads_cross_process_history();
+    test_transient_write_failure_retains_and_retries();
     std::cout << "All PersistenceWorker and History merge tests passed!\n";
     return 0;
 }
