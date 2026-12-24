@@ -7,6 +7,7 @@
 ## [0.8.2] - 2026-12-23
 
 - Windows 听写放行功能键、锁定键（CapsLock/NumLock/ScrollLock）、媒体与浏览器键、截屏/暂停/打印/休眠键及左右 Ctrl/Alt 而不取消当前会话；改稿阶段支持 `` ` ``、`~`、`{`、`|`、`}` 以及大写锁定下直接输入 ASCII 字母（保留未按 Shift 的 `【`、`、`、`】` 与导航删除键）；语音模型加载期间按 Enter 作为安全空操作不再提前发送 `stop` 导致误报麦克风或模型错误。
+- 英文上下文跳过中英混输拆分并将含元音的非完整拼音串保留为英文首候选，混输命中时始终在第二位保留原文；收紧 `Composer::mixed` 对首字母大写前缀、1-2 字母词缀（如 `re-`、`de-`、`-er`）及双写辅音 `-ing` 后缀（如 `chatting`、`letting`）的拦截，并扩展 `englishCompound` 支持 `compoundSuffixes` 前缀匹配（如 `AICode`、`AIModel`）。
 - 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
 - 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。
 - Windows TSF `key_session()` 放行音量、媒体、锁定（NumLock/ScrollLock）、截屏、暂停、打印、休眠、浏览器和启动器等非输入按键，透传时不重置编辑器，保持当前拼音组词弹窗、成对中文引号及数字后小数点状态。
