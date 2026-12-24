@@ -167,10 +167,18 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
     auto note = wide(view.hint);
     auto noteSize = measure(note, small, inputWidth);
     const auto input = measure(preedit, pinyin, inputWidth);
-    bool inlineNote = !note.empty() && input.cx + 20 + noteSize.cx <= inputWidth;
-    int width = 2 * padding + std::max({heading.cx + (titleCaret != std::wstring::npos ? 6 : 0),
-                                        help.cx, input.cx + arrows + 6});
-    if (inlineNote) width = std::max(width, int(2 * padding + input.cx + 20 + noteSize.cx + arrows));
+    const PopupHeaderLayout header = computePopupHeaderLayout({
+        int(heading.cx) + (titleCaret != std::wstring::npos ? 6 : 0),
+        int(help.cx),
+        int(input.cx),
+        int(noteSize.cx),
+        !note.empty(),
+        padding,
+        arrows,
+        limit,
+    });
+    const bool inlineNote = header.inlineNote;
+    int width = header.width;
     int y = 9;
     const int titleY = y;
     if (hasTitle) y += heading.cy + 3;
@@ -229,7 +237,8 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
     if (!note.empty()) {
         int noteX = inlineNote ? padding + input.cx + 16 : padding;
         int noteY = inlineNote ? inputY + 1 : inputY + input.cy + 3;
-        graphics.DrawString(note.c_str(), -1, &small, RectF(noteX, noteY, noteSize.cx + 2, noteSize.cy + 1),
+        int noteWidth = std::max(0, std::min(int(noteSize.cx) + 2, width - noteX - padding));
+        graphics.DrawString(note.c_str(), -1, &small, RectF(noteX, noteY, noteWidth, noteSize.cy + 1),
                             &format, &accent);
     }
     drawInput(graphics, preedit, caret, pinyin, RectF(padding, inputY, inputWidth, input.cy), format, ink);
