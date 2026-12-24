@@ -346,16 +346,35 @@ private:
         if (release && (!shift || !shift_tap_)) return S_OK;
         change_context(context);
         if (!context) return S_OK;
-        // Only a standalone Shift release may take the Enter path for raw text.
-        if (!shift || (release && !test)) shift_tap_ = false;
+        if (!shift) shift_tap_ = false;
+        const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
+        const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
         if (shift) {
-            if (!editor_->preediting()) return S_OK;
+            const bool composing = editor_->preediting();
+            if (ctrl || other_modifier || (!composing && (editor_->composing() || (dictation_ && dictation_->active())))) {
+                shift_tap_ = false;
+                return S_OK;
+            }
             if (!editor_->focused()) {
                 change_context(nullptr);
                 return S_OK;
             }
             if (!release) {
-                if (!test) shift_tap_ = !(flags & (1L << 30));
+                if (!test) {
+                    shift_tap_ = !(flags & (1L << 30)) && !shift_tap_;
+                    shift_composing_ = composing;
+                    shift_started_ = GetTickCount64();
+                }
+                *eaten = TRUE;
+                return S_OK;
+            }
+            if (!shift_tap_ || composing != shift_composing_ || (!composing && GetTickCount64() - shift_started_ > 500)) {
+                shift_tap_ = false;
+                return S_OK;
+            }
+            if (!test) shift_tap_ = false;
+            if (!composing) {
+                if (!test) editor_->toggleLanguage();
                 *eaten = TRUE;
                 return S_OK;
             }
@@ -365,8 +384,7 @@ private:
             if (key == VK_CAPITAL ||
                 key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL ||
                 key == VK_MENU || key == VK_LMENU || key == VK_RMENU) return S_OK;
-            bool modified = (GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) |
-                             GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
+            const bool modified = ctrl || other_modifier;
             if (!modified && is_passthrough_key(key)) return S_OK;
             if (modified && key == JIZHU_DICTATION_KEY.uVKey) return S_OK;
             if (!modified && dictation_->accepts(key)) {
@@ -376,15 +394,13 @@ private:
             dictation_->cancel();
         }
         if (is_passthrough_key(key)) return S_OK;
-        const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
-        const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
         if (ctrl || other_modifier) {
             const bool ctrl_key = key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL;
             const bool keep_quotes = ctrl && !other_modifier && (ctrl_key || key == 'V');
             editor_->reset(0, keep_quotes);
             return S_OK;
         }
-        if ((GetKeyState(VK_CAPITAL) & 1) || !editor_->accepts(key)) {
+        if ((!editor_->englishMode() && (GetKeyState(VK_CAPITAL) & 1)) || !editor_->accepts(key)) {
             editor_->reset(key);
             return S_OK;
         }
@@ -426,6 +442,8 @@ private:
     ITfKeystrokeMgr* keystrokes_ = nullptr;
     HWND field_ = nullptr;
     bool shift_tap_ = false;
+    bool shift_composing_ = false;
+    ULONGLONG shift_started_ = 0;
     Selection selection_;
     ITfContext* context_ = nullptr;
     TfClientId client_id_{};
