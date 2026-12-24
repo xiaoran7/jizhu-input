@@ -351,6 +351,14 @@ int wmain(int argc, wchar_t** argv) {
         state[VK_CAPITAL] = on ? 1 : 0;
         assert(SetKeyboardState(state));
     };
+    auto ctrl = [&](bool pressed) {
+        state[VK_CONTROL] = pressed ? 128 : 0;
+        assert(SetKeyboardState(state));
+    };
+    auto alt = [&](bool pressed) {
+        state[VK_MENU] = pressed ? 128 : 0;
+        assert(SetKeyboardState(state));
+    };
     auto releaseShift = [&](WPARAM key, bool expected) {
         shift(false);
         auto before = first.contents();
@@ -358,6 +366,16 @@ int wmain(int argc, wchar_t** argv) {
         assert(first.contents() == before);
         if (expected) assert(keys->OnKeyUp(first.context, key, 0, &eaten) == S_OK && eaten);
     };
+    shortcut();
+    ctrl(true);
+    press(VK_F5, false);
+    ctrl(false);
+    assert(popup().empty());
+    shortcut();
+    alt(true);
+    press(VK_F4, false);
+    alt(false);
+    assert(popup().empty());
 
     auto dictate = [&] {
         shortcut();
@@ -909,10 +927,6 @@ int wmain(int argc, wchar_t** argv) {
     press('1');
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"“test”hello，"));
-    auto ctrl = [&](bool pressed) {
-        state[VK_CONTROL] = pressed ? 128 : 0;
-        assert(SetKeyboardState(state));
-    };
     for (WPARAM key : {'2', '3', '5', '7', '8'}) {
         press('5', false);
         shift(true);

@@ -360,13 +360,13 @@ private:
             }
             key = VK_RETURN;
         }
-        if (is_passthrough_key(key)) return S_OK;
         if (dictation_ && dictation_->active()) {
             if (key == VK_CAPITAL ||
                 key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL ||
                 key == VK_MENU || key == VK_LMENU || key == VK_RMENU) return S_OK;
             bool modified = (GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) |
                              GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
+            if (!modified && is_passthrough_key(key)) return S_OK;
             if (modified && key == JIZHU_DICTATION_KEY.uVKey) return S_OK;
             if (!modified && dictation_->accepts(key)) {
                 voice_key(context, key, flags, test, eaten);
@@ -374,6 +374,7 @@ private:
             }
             dictation_->cancel();
         }
+        if (is_passthrough_key(key)) return S_OK;
         const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
         const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
         if (ctrl || other_modifier) {
