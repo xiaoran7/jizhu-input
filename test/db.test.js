@@ -1148,14 +1148,31 @@ test('rollup model queries preserve NULL-first tie-breaking order and LIMIT 100 
 
 test('openDatabase backfills rollups once for pre-populated legacy databases without duplicating on reopen', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-legacy-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  let legacyDb = null;
+  let migrated = null;
+  let reopened = null;
+  t.after(() => {
+    if (reopened) {
+      closeDatabase(reopened);
+      reopened = null;
+    }
+    if (migrated) {
+      closeDatabase(migrated);
+      migrated = null;
+    }
+    if (legacyDb) {
+      legacyDb.close();
+      legacyDb = null;
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
 
   const DAY = 86_400_000;
   const d0 = Date.parse('2026-12-19T00:00:00.000Z');
   const d1 = d0 + DAY;
 
   // Create a legacy database containing only raw tables (no rollup tables or rollup_meta)
-  const legacyDb = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  legacyDb = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
   legacyDb.exec(`
     CREATE TABLE input_events (
       event_id TEXT PRIMARY KEY,
@@ -1218,9 +1235,10 @@ test('openDatabase backfills rollups once for pre-populated legacy databases wit
       ('leg-ve-3', 'leg-vs-2', 'user_correction', ?, ?, NULL, '机杼', '机杼', '{}')
   `).run(d0 + 600, d0 + 700, d1 + 400, d1 + 500, d1 + 2500, d1 + 2600);
   legacyDb.close();
+  legacyDb = null;
 
   // First open triggers one-time backfill
-  const migrated = openDatabase(directory);
+  migrated = openDatabase(directory);
   const fullRange = { fromMs: d0, toMs: d1 + DAY };
   const partialRange = { fromMs: d0 + 1500, toMs: d1 + DAY };
   const expectedFull = computeRawGroundTruth(migrated, fullRange);
@@ -1229,10 +1247,10 @@ test('openDatabase backfills rollups once for pre-populated legacy databases wit
   assert.deepEqual(normalizeOverview(getOsmatOverview(migrated, partialRange)), expectedPartial);
   assert.equal(migrated.prepare("SELECT value FROM rollup_meta WHERE key = 'daily_rollups_v1'").get().value, '1');
   closeDatabase(migrated);
+  migrated = null;
 
   // Second open must NOT duplicate counts
-  const reopened = openDatabase(directory);
-  t.after(() => closeDatabase(reopened));
+  reopened = openDatabase(directory);
   assert.deepEqual(normalizeOverview(getOsmatOverview(reopened, fullRange)), expectedFull);
   assert.deepEqual(normalizeOverview(getOsmatOverview(reopened, partialRange)), expectedPartial);
 });
