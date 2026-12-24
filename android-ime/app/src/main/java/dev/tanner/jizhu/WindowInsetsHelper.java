@@ -13,17 +13,23 @@ final class WindowInsetsHelper {
     static final int API_WINDOW_INSETS_TYPE = 30;
     static final int API_EDGE_TO_EDGE_BARS = 35;
 
+    static final int INSET_SYSTEM_BARS = 1;
+    static final int INSET_DISPLAY_CUTOUT = 1 << 1;
+    static final int INSET_IME = 1 << 2;
+    static final int ACTIVITY_MODERN_INSET_MASK = INSET_SYSTEM_BARS | INSET_DISPLAY_CUTOUT | INSET_IME;
+    static final int KEYBOARD_MODERN_INSET_MASK = INSET_SYSTEM_BARS | INSET_DISPLAY_CUTOUT;
+
     record Edges(int left, int top, int right, int bottom) {
         static final Edges ZERO = new Edges(0, 0, 0, 0);
     }
 
     interface ActivityInsetReader {
-        Edges modern();
+        Edges modern(int insetMask);
         Edges legacy();
     }
 
     interface KeyboardInsetReader {
-        Edges modern();
+        Edges modern(int insetMask);
         Edges legacySystemWindow();
         Edges displayCutout();
     }
@@ -38,8 +44,8 @@ final class WindowInsetsHelper {
     static Edges activityInsets(WindowInsets insets) {
         if (insets == null) return Edges.ZERO;
         return resolveActivityInsets(Build.VERSION.SDK_INT, new ActivityInsetReader() {
-            @Override public Edges modern() {
-                return Api30.activityInsets(insets);
+            @Override public Edges modern(int insetMask) {
+                return Api30.activityInsets(insets, insetMask);
             }
 
             @Override public Edges legacy() {
@@ -50,15 +56,17 @@ final class WindowInsetsHelper {
 
     static Edges resolveActivityInsets(int sdkInt, ActivityInsetReader reader) {
         if (reader == null) return Edges.ZERO;
-        Edges edges = sdkInt >= API_WINDOW_INSETS_TYPE ? reader.modern() : reader.legacy();
+        Edges edges = sdkInt >= API_WINDOW_INSETS_TYPE
+                ? reader.modern(ACTIVITY_MODERN_INSET_MASK)
+                : reader.legacy();
         return edges == null ? Edges.ZERO : edges;
     }
 
     static Edges keyboardInsets(WindowInsets insets) {
         if (insets == null) return Edges.ZERO;
         return resolveKeyboardInsets(Build.VERSION.SDK_INT, new KeyboardInsetReader() {
-            @Override public Edges modern() {
-                return Api30.keyboardInsets(insets);
+            @Override public Edges modern(int insetMask) {
+                return Api30.keyboardInsets(insets, insetMask);
             }
 
             @Override public Edges legacySystemWindow() {
@@ -74,7 +82,7 @@ final class WindowInsetsHelper {
     static Edges resolveKeyboardInsets(int sdkInt, KeyboardInsetReader reader) {
         if (reader == null) return Edges.ZERO;
         if (sdkInt >= API_WINDOW_INSETS_TYPE) {
-            Edges edges = reader.modern();
+            Edges edges = reader.modern(KEYBOARD_MODERN_INSET_MASK);
             return edges == null ? Edges.ZERO : new Edges(edges.left(), 0, edges.right(), edges.bottom());
         }
         Edges legacy = reader.legacySystemWindow();
@@ -161,14 +169,22 @@ final class WindowInsetsHelper {
     }
 
     private static final class Api30 {
-        private static Edges activityInsets(WindowInsets insets) {
-            Insets edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+        private static int toPlatformTypeMask(int insetMask) {
+            int types = 0;
+            if ((insetMask & INSET_SYSTEM_BARS) != 0) types |= WindowInsets.Type.systemBars();
+            if ((insetMask & INSET_DISPLAY_CUTOUT) != 0) types |= WindowInsets.Type.displayCutout();
+            if ((insetMask & INSET_IME) != 0) types |= WindowInsets.Type.ime();
+            return types;
+        }
+
+        private static Edges activityInsets(WindowInsets insets, int insetMask) {
+            Insets edges = insets.getInsets(toPlatformTypeMask(insetMask));
             return new Edges(edges.left, edges.top, edges.right, edges.bottom);
         }
 
-        private static Edges keyboardInsets(WindowInsets insets) {
+        private static Edges keyboardInsets(WindowInsets insets, int insetMask) {
             // Android can draw the IME switcher in a caption bar above the gesture area.
-            Insets edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets edges = insets.getInsets(toPlatformTypeMask(insetMask));
             return new Edges(edges.left, 0, edges.right, edges.bottom);
         }
 

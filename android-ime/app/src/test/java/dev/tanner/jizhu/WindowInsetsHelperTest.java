@@ -10,9 +10,11 @@ public class WindowInsetsHelperTest {
     @Test public void activityInsetsUseModernApiOnApi30AndNewer() {
         AtomicInteger modernCalls = new AtomicInteger();
         AtomicInteger legacyCalls = new AtomicInteger();
+        AtomicInteger lastMask = new AtomicInteger();
         WindowInsetsHelper.ActivityInsetReader reader = new WindowInsetsHelper.ActivityInsetReader() {
-            @Override public WindowInsetsHelper.Edges modern() {
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) {
                 modernCalls.incrementAndGet();
+                lastMask.set(insetMask);
                 return new WindowInsetsHelper.Edges(12, 48, 16, 320);
             }
 
@@ -30,13 +32,59 @@ public class WindowInsetsHelperTest {
                 WindowInsetsHelper.resolveActivityInsets(37, reader));
         assertEquals(3, modernCalls.get());
         assertEquals(0, legacyCalls.get());
+        assertEquals(WindowInsetsHelper.ACTIVITY_MODERN_INSET_MASK, lastMask.get());
+    }
+
+    @Test public void activityInsetsIncludeLandscapeSideDisplayCutoutIndependentOfSystemBars() {
+        WindowInsetsHelper.Edges systemBars = new WindowInsetsHelper.Edges(0, 48, 0, 24);
+        WindowInsetsHelper.Edges leftCutout = new WindowInsetsHelper.Edges(88, 0, 0, 0);
+        WindowInsetsHelper.Edges rightCutout = new WindowInsetsHelper.Edges(0, 0, 96, 0);
+        WindowInsetsHelper.Edges imeClosed = WindowInsetsHelper.Edges.ZERO;
+        WindowInsetsHelper.Edges imeOpen = new WindowInsetsHelper.Edges(0, 0, 0, 280);
+
+        WindowInsetsHelper.ActivityInsetReader leftCutoutReader = new WindowInsetsHelper.ActivityInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) {
+                assertTrue((insetMask & WindowInsetsHelper.INSET_SYSTEM_BARS) != 0);
+                assertTrue((insetMask & WindowInsetsHelper.INSET_DISPLAY_CUTOUT) != 0);
+                assertTrue((insetMask & WindowInsetsHelper.INSET_IME) != 0);
+                return combineInsets(insetMask, systemBars, leftCutout, imeClosed);
+            }
+
+            @Override public WindowInsetsHelper.Edges legacy() {
+                fail("Legacy insets must not be queried on API 30+");
+                return null;
+            }
+        };
+
+        assertEquals(new WindowInsetsHelper.Edges(88, 48, 0, 24),
+                WindowInsetsHelper.resolveActivityInsets(30, leftCutoutReader));
+        assertEquals(new WindowInsetsHelper.Edges(88, 48, 0, 24),
+                WindowInsetsHelper.resolveActivityInsets(35, leftCutoutReader));
+        assertEquals(new WindowInsetsHelper.Edges(88, 48, 0, 24),
+                WindowInsetsHelper.resolveActivityInsets(37, leftCutoutReader));
+
+        WindowInsetsHelper.ActivityInsetReader rightCutoutWithImeReader = new WindowInsetsHelper.ActivityInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) {
+                return combineInsets(insetMask, systemBars, rightCutout, imeOpen);
+            }
+
+            @Override public WindowInsetsHelper.Edges legacy() {
+                fail("Legacy insets must not be queried on API 30+");
+                return null;
+            }
+        };
+
+        assertEquals(new WindowInsetsHelper.Edges(0, 48, 96, 280),
+                WindowInsetsHelper.resolveActivityInsets(35, rightCutoutWithImeReader));
+        assertEquals(new WindowInsetsHelper.Edges(0, 48, 96, 280),
+                WindowInsetsHelper.resolveActivityInsets(37, rightCutoutWithImeReader));
     }
 
     @Test public void activityInsetsUseLegacyApiBelowApi30() {
         AtomicInteger modernCalls = new AtomicInteger();
         AtomicInteger legacyCalls = new AtomicInteger();
         WindowInsetsHelper.ActivityInsetReader reader = new WindowInsetsHelper.ActivityInsetReader() {
-            @Override public WindowInsetsHelper.Edges modern() {
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) {
                 modernCalls.incrementAndGet();
                 return new WindowInsetsHelper.Edges(99, 99, 99, 99);
             }
@@ -59,7 +107,7 @@ public class WindowInsetsHelperTest {
         assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.activityInsets(null));
         assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveActivityInsets(35, null));
         WindowInsetsHelper.ActivityInsetReader nullEdges = new WindowInsetsHelper.ActivityInsetReader() {
-            @Override public WindowInsetsHelper.Edges modern() { return null; }
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) { return null; }
             @Override public WindowInsetsHelper.Edges legacy() { return null; }
         };
         assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveActivityInsets(30, nullEdges));
@@ -70,9 +118,11 @@ public class WindowInsetsHelperTest {
         AtomicInteger modernCalls = new AtomicInteger();
         AtomicInteger legacyCalls = new AtomicInteger();
         AtomicInteger cutoutCalls = new AtomicInteger();
+        AtomicInteger lastMask = new AtomicInteger();
         WindowInsetsHelper.KeyboardInsetReader reader = new WindowInsetsHelper.KeyboardInsetReader() {
-            @Override public WindowInsetsHelper.Edges modern() {
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) {
                 modernCalls.incrementAndGet();
+                lastMask.set(insetMask);
                 return new WindowInsetsHelper.Edges(44, 96, 20, 72);
             }
 
@@ -94,12 +144,14 @@ public class WindowInsetsHelperTest {
         assertEquals(2, modernCalls.get());
         assertEquals(0, legacyCalls.get());
         assertEquals(0, cutoutCalls.get());
+        assertEquals(WindowInsetsHelper.KEYBOARD_MODERN_INSET_MASK, lastMask.get());
+        assertEquals(0, lastMask.get() & WindowInsetsHelper.INSET_IME);
     }
 
     @Test public void keyboardInsetsMergeDisplayCutoutOnApi28And29Only() {
         AtomicInteger cutoutCalls = new AtomicInteger();
         WindowInsetsHelper.KeyboardInsetReader reader = new WindowInsetsHelper.KeyboardInsetReader() {
-            @Override public WindowInsetsHelper.Edges modern() {
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) {
                 fail("Modern insets must not be queried below API 30");
                 return null;
             }
@@ -133,7 +185,7 @@ public class WindowInsetsHelperTest {
         assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.keyboardInsets(null));
         assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveKeyboardInsets(30, null));
         WindowInsetsHelper.KeyboardInsetReader noCutout = new WindowInsetsHelper.KeyboardInsetReader() {
-            @Override public WindowInsetsHelper.Edges modern() { return null; }
+            @Override public WindowInsetsHelper.Edges modern(int insetMask) { return null; }
             @Override public WindowInsetsHelper.Edges legacySystemWindow() {
                 return new WindowInsetsHelper.Edges(10, 20, 30, 40);
             }
@@ -142,6 +194,36 @@ public class WindowInsetsHelperTest {
         assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveKeyboardInsets(30, noCutout));
         assertEquals(new WindowInsetsHelper.Edges(10, 0, 30, 40),
                 WindowInsetsHelper.resolveKeyboardInsets(29, noCutout));
+    }
+
+    private static WindowInsetsHelper.Edges combineInsets(
+            int insetMask,
+            WindowInsetsHelper.Edges systemBars,
+            WindowInsetsHelper.Edges displayCutout,
+            WindowInsetsHelper.Edges ime) {
+        int left = 0;
+        int top = 0;
+        int right = 0;
+        int bottom = 0;
+        if ((insetMask & WindowInsetsHelper.INSET_SYSTEM_BARS) != 0) {
+            left = Math.max(left, systemBars.left());
+            top = Math.max(top, systemBars.top());
+            right = Math.max(right, systemBars.right());
+            bottom = Math.max(bottom, systemBars.bottom());
+        }
+        if ((insetMask & WindowInsetsHelper.INSET_DISPLAY_CUTOUT) != 0) {
+            left = Math.max(left, displayCutout.left());
+            top = Math.max(top, displayCutout.top());
+            right = Math.max(right, displayCutout.right());
+            bottom = Math.max(bottom, displayCutout.bottom());
+        }
+        if ((insetMask & WindowInsetsHelper.INSET_IME) != 0) {
+            left = Math.max(left, ime.left());
+            top = Math.max(top, ime.top());
+            right = Math.max(right, ime.right());
+            bottom = Math.max(bottom, ime.bottom());
+        }
+        return new WindowInsetsHelper.Edges(left, top, right, bottom);
     }
 
     @Test public void lightNavigationBarDispatchesBySdkAndReportsDeferredAttachment() {
