@@ -242,9 +242,22 @@ test('openDatabase creates composite indexes idempotently on new and reopened da
     for (const name of expectedIndexes) {
       assert.ok(initial.has(name), `expected index ${name} on fresh database`);
     }
-    assert.equal(initial.has('idx_input_events_type'), false, 'expected redundant idx_input_events_type to be absent');
-    database.exec('CREATE INDEX idx_input_events_type ON input_events (event_type)');
-    assert.equal(indexNames(database).has('idx_input_events_type'), true);
+    const redundantIndexes = [
+      'idx_input_events_type',
+      'idx_input_events_occurred_at',
+      'idx_voice_events_occurred_at'
+    ];
+    for (const name of redundantIndexes) {
+      assert.equal(initial.has(name), false, `expected redundant ${name} to be absent`);
+    }
+    database.exec(`
+      CREATE INDEX idx_input_events_type ON input_events (event_type);
+      CREATE INDEX idx_input_events_occurred_at ON input_events (occurred_at_ms);
+      CREATE INDEX idx_voice_events_occurred_at ON voice_events (occurred_at_ms);
+    `);
+    for (const name of redundantIndexes) {
+      assert.equal(indexNames(database).has(name), true);
+    }
   } finally {
     closeDatabase(database);
   }
@@ -255,7 +268,9 @@ test('openDatabase creates composite indexes idempotently on new and reopened da
   for (const name of expectedIndexes) {
     assert.ok(afterReopen.has(name), `expected index ${name} after reopening database`);
   }
-  assert.equal(afterReopen.has('idx_input_events_type'), false, 'expected redundant idx_input_events_type to be dropped on reopen');
+  for (const name of ['idx_input_events_type', 'idx_input_events_occurred_at', 'idx_voice_events_occurred_at']) {
+    assert.equal(afterReopen.has(name), false, `expected redundant ${name} to be dropped on reopen`);
+  }
 });
 
 test('Osmat overview reports zero and non-zero training dataset sample counts', t => {
@@ -300,7 +315,7 @@ test('Osmat overview reports zero and non-zero training dataset sample counts', 
   );
 });
 
-test('statistics and overview queries use covering indexes without grouping temp B-trees on daily_input and inputModels', t => {
+test('statistics and overview queries use covering indexes with time-range scans and no grouping temp B-tree on daily_input', t => {
   const { database } = createTestDatabase();
   t.after(() => closeDatabase(database));
 
@@ -331,8 +346,9 @@ test('statistics and overview queries use covering indexes without grouping temp
   assert.ok(dailyVoicePlan.some(line => line.includes('COVERING INDEX idx_voice_events_stats_cover')));
 
   const inputModelsPlan = plans[4].details;
-  assert.ok(inputModelsPlan.some(line => line.includes('COVERING INDEX idx_input_events_models_cover')));
-  assert.equal(inputModelsPlan.some(line => line.includes('USE TEMP B-TREE FOR GROUP BY')), false);
+  assert.ok(inputModelsPlan.some(line =>
+    line.includes('COVERING INDEX idx_input_events_models_cover') && line.includes('occurred_at_ms>')
+  ));
 });
 
 test('statistics and overview handle empty ranges, NULL fields, kind variants, match rate, and negative timestamps', t => {

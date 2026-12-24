@@ -26,8 +26,7 @@ export function openDatabase(dataDirectory) {
       payload_json TEXT NOT NULL
     ) STRICT;
 
-    CREATE INDEX IF NOT EXISTS idx_input_events_occurred_at
-      ON input_events (occurred_at_ms);
+    DROP INDEX IF EXISTS idx_input_events_occurred_at;
     DROP INDEX IF EXISTS idx_input_events_type;
     CREATE INDEX IF NOT EXISTS idx_input_events_type_occurred_id
       ON input_events (event_type, occurred_at_ms, event_id);
@@ -42,7 +41,7 @@ export function openDatabase(dataDirectory) {
     CREATE INDEX IF NOT EXISTS idx_input_events_day_occurred
       ON input_events (occurred_at_ms / 86400000, occurred_at_ms);
     CREATE INDEX IF NOT EXISTS idx_input_events_models_cover
-      ON input_events (model_id, model_version, occurred_at_ms)
+      ON input_events (occurred_at_ms, model_id, model_version)
       WHERE model_id IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS voice_sessions (
@@ -72,8 +71,7 @@ export function openDatabase(dataDirectory) {
       payload_json TEXT NOT NULL
     ) STRICT;
 
-    CREATE INDEX IF NOT EXISTS idx_voice_events_occurred_at
-      ON voice_events (occurred_at_ms);
+    DROP INDEX IF EXISTS idx_voice_events_occurred_at;
     CREATE INDEX IF NOT EXISTS idx_voice_events_session_occurred
       ON voice_events (session_id, occurred_at_ms);
     CREATE INDEX IF NOT EXISTS idx_voice_events_stats_cover
@@ -642,7 +640,7 @@ export function getOsmatOverview(database, { fromMs = 0, toMs = Date.now() } = {
       COUNT(*) AS event_count,
       MAX(occurred_at_ms) AS last_occurred_at_ms
     FROM input_events
-    WHERE +occurred_at_ms >= ? AND +occurred_at_ms < ?
+    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
       AND model_id IS NOT NULL
     GROUP BY model_id, model_version
     ORDER BY last_occurred_at_ms DESC, model_id, model_version
