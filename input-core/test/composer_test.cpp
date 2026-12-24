@@ -12,6 +12,7 @@ namespace {
 struct FakeRimeState {
     RimeSessionId mainSession = 1;
     RimeSessionId nextSession = 2;
+    bool mainIssued = false;
     std::string input;
     std::string preedit;
     size_t caret = 0;
@@ -36,9 +37,8 @@ FakeRimeState* g_state = nullptr;
 
 RimeSessionId fakeCreateSession() {
     if (!g_state) return 0;
-    static bool mainIssued = false;
-    if (!mainIssued) {
-        mainIssued = true;
+    if (!g_state->mainIssued) {
+        g_state->mainIssued = true;
         return g_state->mainSession;
     }
     return g_state->nextSession++;
