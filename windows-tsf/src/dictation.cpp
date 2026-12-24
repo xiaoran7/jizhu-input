@@ -242,6 +242,7 @@ bool Dictation::accepts(WPARAM key) const {
            key == VK_BACK || key == VK_DELETE || key == VK_SPACE ||
            key == VK_OEM_COMMA || key == VK_OEM_PERIOD ||
            key == VK_OEM_MINUS || key == VK_OEM_2 || key == VK_OEM_PLUS ||
+           key == VK_OEM_3 || key == VK_OEM_4 || key == VK_OEM_5 || key == VK_OEM_6 ||
            key == VK_DECIMAL || key == VK_ADD || key == VK_SUBTRACT ||
            key == VK_MULTIPLY || key == VK_DIVIDE;
 }
@@ -252,7 +253,7 @@ bool Dictation::confirming(WPARAM key) const {
 
 void Dictation::press(WPARAM key) {
     if (phase_ != Phase::editing) {
-        if (phase_ != Phase::stopping) {
+        if (phase_ == Phase::recording) {
             phase_ = Phase::stopping;
             if (!send("stop\n")) error(L"听写已中断");
             else display();
@@ -268,8 +269,10 @@ void Dictation::press(WPARAM key) {
     }
     std::wstring insert;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
+    const bool ascii_letter = caps && !editor_.composing() && key >= 'A' && key <= 'Z';
     const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing();
-    if (!period && editor_.accepts(key)) {
+    if (!period && !ascii_letter && editor_.accepts(key)) {
         editor_.press(key);
         insert = wide(editor_.commit());
     } else if (!editor_.composing()) {
@@ -304,11 +307,16 @@ void Dictation::press(WPARAM key) {
             case VK_OEM_2:
             case VK_DIVIDE: insert = L"/"; break;
             case VK_OEM_PLUS: insert = shift ? L"+" : L"="; break;
+            case VK_OEM_3: insert = shift ? L"~" : L"`"; break;
+            case VK_OEM_4: insert = shift ? L"{" : L"["; break;
+            case VK_OEM_5: insert = shift ? L"|" : L"\\"; break;
+            case VK_OEM_6: insert = shift ? L"}" : L"]"; break;
             case VK_ADD: insert = L"+"; break;
             case VK_MULTIPLY: insert = L"*"; break;
             case VK_DECIMAL: insert = L"."; break;
             default:
-                if (shift && !numpad && key >= '2' && key <= '8') insert = std::wstring(1, L"@#$%^&*"[key - '2']);
+                if (key >= 'A' && key <= 'Z') insert = static_cast<wchar_t>(shift ? key + ('a' - 'A') : key);
+                else if (shift && !numpad && key >= '2' && key <= '8') insert = std::wstring(1, L"@#$%^&*"[key - '2']);
                 else insert = static_cast<wchar_t>(key);
         }
     }

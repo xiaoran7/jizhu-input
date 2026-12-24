@@ -1,14 +1,17 @@
-#include "prediction.h"
+#include "composer.h"
 
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -83,11 +86,86 @@ void testSortedTablesAndLookups() {
 
     // Verify fullSyllables and looksEnglish with hoisted full boolean.
     assert(jizhu::fullSyllables("ni hao"));
+    assert(jizhu::fullSyllables("xi'an"));
+    assert(jizhu::fullSyllables("fang'an"));
     assert(!jizhu::fullSyllables("wo t e s t de"));
     assert(jizhu::looksEnglish("something", false));
     assert(!jizhu::looksEnglish("something", true));
     assert(!jizhu::looksEnglish("abc", false));
-    assert(!jizhu::looksEnglish("don't", false));
+
+    // Contractions and possessives recognized when full is false.
+    assert(jizhu::looksEnglish("don't", false));
+    assert(jizhu::looksEnglish("doesn't", false));
+    assert(jizhu::looksEnglish("couldn't", false));
+    assert(jizhu::looksEnglish("wouldn't", false));
+    assert(jizhu::looksEnglish("shouldn't", false));
+    assert(jizhu::looksEnglish("aren't", false));
+    assert(jizhu::looksEnglish("mustn't", false));
+    assert(jizhu::looksEnglish("you're", false));
+    assert(jizhu::looksEnglish("could've", false));
+    assert(jizhu::looksEnglish("might've", false));
+    assert(jizhu::looksEnglish("he'll", false));
+    assert(jizhu::looksEnglish("she'd", false));
+    assert(jizhu::looksEnglish("today's", false));
+    assert(jizhu::looksEnglish("friend's", false));
+    assert(jizhu::looksEnglish("student's", false));
+    assert(jizhu::looksEnglish("brother's", false));
+    assert(jizhu::looksEnglish("dog's", false));
+    // i'm is matched directly via englishWords rather than a wildcard 'm suffix.
+    assert(jizhu::english("i'm"));
+    assert(!jizhu::looksEnglish("i'm", false));
+
+    // Full-syllable guard still rejects even valid contractions/possessives and Pinyin apostrophe words.
+    assert(!jizhu::looksEnglish("don't", true));
+    assert(!jizhu::looksEnglish("today's", true));
+    assert(!jizhu::looksEnglish("xi'an", true));
+    assert(!jizhu::looksEnglish("fang'an", true));
+
+    // Pinyin apostrophe words, Pinyin abbreviations, partial Pinyin, and vowel-less initial strings remain non-English.
+    assert(!jizhu::looksEnglish("xi'an", false));
+    assert(!jizhu::looksEnglish("fang'an", false));
+    assert(!jizhu::looksEnglish("fan'g", false));
+    assert(!jizhu::looksEnglish("xi'a", false));
+    assert(!jizhu::looksEnglish("chang'e", false));
+    assert(!jizhu::looksEnglish("wo'm", false));
+    assert(!jizhu::looksEnglish("ni'm", false));
+    assert(!jizhu::looksEnglish("ta'm", false));
+    assert(!jizhu::looksEnglish("wo'd", false));
+    assert(!jizhu::looksEnglish("shi'd", false));
+    assert(!jizhu::looksEnglish("bu'd", false));
+    assert(!jizhu::looksEnglish("xi's", false));
+    assert(!jizhu::looksEnglish("yi's", false));
+    assert(!jizhu::looksEnglish("jin't", false));
+    assert(!jizhu::looksEnglish("wen't", false));
+    assert(!jizhu::looksEnglish("ban't", false));
+    assert(!jizhu::looksEnglish("tian's", false));
+    assert(!jizhu::looksEnglish("an'd", false));
+    assert(!jizhu::looksEnglish("a's", false));
+    assert(!jizhu::looksEnglish("i's", false));
+    assert(!jizhu::looksEnglish("zh's", false));
+    assert(!jizhu::looksEnglish("n't", false));
+    assert(!jizhu::looksEnglish("sh'd", false));
+
+    // Invalid apostrophe placements and unsupported suffixes return false.
+    assert(!jizhu::looksEnglish("'", false));
+    assert(!jizhu::looksEnglish("'s", false));
+    assert(!jizhu::looksEnglish("'ve", false));
+    assert(!jizhu::looksEnglish("don'", false));
+    assert(!jizhu::looksEnglish("today'", false));
+    assert(!jizhu::looksEnglish("a''s", false));
+    assert(!jizhu::looksEnglish("don't's", false));
+    assert(!jizhu::looksEnglish("we'd've", false));
+    assert(!jizhu::looksEnglish("ba't", false));
+    assert(!jizhu::looksEnglish("xi't", false));
+    assert(!jizhu::looksEnglish("foo'bar", false));
+
+    // Newly added common contractions are present in englishWords.
+    for (auto contraction : {"doesn't", "aren't", "wasn't", "weren't", "hasn't", "hadn't",
+                             "wouldn't", "couldn't", "shouldn't", "he's", "she's", "who's",
+                             "where's", "here's", "we've", "they've", "he'll", "she'll",
+                             "it'll", "they'll", "he'd", "she'd", "we'd", "they'd", "you'd"}) {
+        assert(jizhu::english(contraction));
+    }
 }
 
 void testHistoryPredict() {
@@ -188,12 +266,301 @@ void testSpellingsCorrection() {
     assert(none.spelling.empty());
 }
 
+struct FakeSession {
+    std::string schema = "jizhu";
+    std::string input;
+    std::string preedit;
+    std::string commit;
+    std::vector<std::string> candidates;
+    size_t caret = 0;
+};
+
+struct FakeRime {
+    static inline RimeSessionId nextId = 1;
+    static inline std::map<RimeSessionId, FakeSession> sessions;
+    static inline bool rejectPrivateSchema = false;
+    static inline int processKeyOnLearning = 0;
+    static inline int selectOnLearning = 0;
+    static inline int selectOnPrivate = 0;
+    static inline std::vector<std::string> probeSchemas;
+    static inline RimeCandidate tempCandidate{};
+
+    static void reset() {
+        nextId = 1;
+        sessions.clear();
+        rejectPrivateSchema = false;
+        processKeyOnLearning = 0;
+        selectOnLearning = 0;
+        selectOnPrivate = 0;
+        probeSchemas.clear();
+    }
+
+    static void updateCandidates(FakeSession& s) {
+        s.candidates.clear();
+        if (s.input == "jizhu") {
+            s.preedit = "ji zhu";
+            s.candidates.push_back(s.schema == "jizhu_private" ? "记住" : "集注");
+        } else if (s.input == "jizhhu") {
+            s.preedit = "ji z h h u";
+            s.candidates.push_back("鸡");
+        } else {
+            s.preedit = s.input;
+        }
+    }
+
+    static RimeSessionId createSession() {
+        RimeSessionId id = nextId++;
+        sessions[id] = FakeSession{};
+        return id;
+    }
+
+    static Bool destroySession(RimeSessionId id) {
+        return sessions.erase(id) ? True : False;
+    }
+
+    static Bool getCurrentSchema(RimeSessionId id, char* buf, size_t size) {
+        auto it = sessions.find(id);
+        if (it == sessions.end() || size == 0) return False;
+        std::strncpy(buf, it->second.schema.c_str(), size - 1);
+        buf[size - 1] = '\0';
+        return True;
+    }
+
+    static Bool selectSchema(RimeSessionId id, const char* schema) {
+        auto it = sessions.find(id);
+        if (it == sessions.end() || !schema) return False;
+        if (rejectPrivateSchema && std::string_view(schema) == "jizhu_private") return False;
+        it->second.schema = schema;
+        if (id > 1) probeSchemas.push_back(schema);
+        return True;
+    }
+
+    static const char* getVersion() { return "fake-rime"; }
+
+    static size_t getCaretPos(RimeSessionId id) {
+        auto it = sessions.find(id);
+        return it == sessions.end() ? 0 : it->second.caret;
+    }
+
+    static void setCaretPos(RimeSessionId id, size_t pos) {
+        auto it = sessions.find(id);
+        if (it != sessions.end()) it->second.caret = std::min(pos, it->second.input.size());
+    }
+
+    static Bool processKey(RimeSessionId id, int code, int) {
+        auto it = sessions.find(id);
+        if (it == sessions.end()) return False;
+        if (it->second.schema == "jizhu") ++processKeyOnLearning;
+        if (code >= 'a' && code <= 'z') {
+            it->second.input.insert(it->second.caret, 1, char(code));
+            ++it->second.caret;
+            updateCandidates(it->second);
+            return True;
+        }
+        return False;
+    }
+
+    static Bool selectCandidate(RimeSessionId id, size_t index) {
+        auto it = sessions.find(id);
+        if (it == sessions.end() || index >= it->second.candidates.size()) return False;
+        if (it->second.schema == "jizhu") ++selectOnLearning;
+        else if (it->second.schema == "jizhu_private") ++selectOnPrivate;
+        it->second.commit = it->second.candidates[index];
+        it->second.input.clear();
+        it->second.preedit.clear();
+        it->second.candidates.clear();
+        it->second.caret = 0;
+        return True;
+    }
+
+    static Bool commitComposition(RimeSessionId) { return True; }
+
+    static Bool getCommit(RimeSessionId id, RimeCommit* commit) {
+        auto it = sessions.find(id);
+        if (it == sessions.end() || it->second.commit.empty()) return False;
+        commit->text = const_cast<char*>(it->second.commit.c_str());
+        return True;
+    }
+
+    static Bool freeCommit(RimeCommit*) { return True; }
+
+    static void clearComposition(RimeSessionId id) {
+        auto it = sessions.find(id);
+        if (it == sessions.end()) return;
+        it->second.input.clear();
+        it->second.preedit.clear();
+        it->second.candidates.clear();
+        it->second.commit.clear();
+        it->second.caret = 0;
+    }
+
+    static Bool candidateListFromIndex(RimeSessionId id, RimeCandidateListIterator* it, int index) {
+        auto found = sessions.find(id);
+        if (found == sessions.end()) return False;
+        it->ptr = &found->second;
+        it->index = index - 1;
+        return True;
+    }
+
+    static Bool candidateListNext(RimeCandidateListIterator* it) {
+        auto* s = static_cast<FakeSession*>(it->ptr);
+        int next = it->index + 1;
+        if (!s || next < 0 || static_cast<size_t>(next) >= s->candidates.size()) return False;
+        it->index = next;
+        it->candidate.text = const_cast<char*>(s->candidates[static_cast<size_t>(next)].c_str());
+        return True;
+    }
+
+    static void candidateListEnd(RimeCandidateListIterator*) {}
+
+    static Bool setInput(RimeSessionId id, const char* input) {
+        auto it = sessions.find(id);
+        if (it == sessions.end() || !input) return False;
+        it->second.input = input;
+        it->second.caret = it->second.input.size();
+        updateCandidates(it->second);
+        return True;
+    }
+
+    static const char* getInput(RimeSessionId id) {
+        auto it = sessions.find(id);
+        return it == sessions.end() ? "" : it->second.input.c_str();
+    }
+
+    static Bool getContext(RimeSessionId id, RimeContext* ctx) {
+        auto it = sessions.find(id);
+        if (it == sessions.end()) return False;
+        ctx->composition.preedit = const_cast<char*>(it->second.preedit.c_str());
+        ctx->composition.sel_start = 0;
+        ctx->composition.cursor_pos = static_cast<int>(it->second.preedit.size());
+        if (!it->second.candidates.empty()) {
+            tempCandidate.text = const_cast<char*>(it->second.candidates[0].c_str());
+            ctx->menu.num_candidates = 1;
+            ctx->menu.candidates = &tempCandidate;
+            ctx->commit_text_preview = tempCandidate.text;
+        } else {
+            ctx->menu.num_candidates = 0;
+            ctx->menu.candidates = nullptr;
+            ctx->commit_text_preview = nullptr;
+        }
+        return True;
+    }
+
+    static Bool freeContext(RimeContext*) { return True; }
+
+    static RimeApi makeApi() {
+        RimeApi api{};
+        api.create_session = &createSession;
+        api.destroy_session = &destroySession;
+        api.get_current_schema = &getCurrentSchema;
+        api.select_schema = &selectSchema;
+        api.get_version = &getVersion;
+        api.get_caret_pos = &getCaretPos;
+        api.set_caret_pos = &setCaretPos;
+        api.process_key = &processKey;
+        api.select_candidate = &selectCandidate;
+        api.commit_composition = &commitComposition;
+        api.get_commit = &getCommit;
+        api.free_commit = &freeCommit;
+        api.clear_composition = &clearComposition;
+        api.candidate_list_from_index = &candidateListFromIndex;
+        api.candidate_list_next = &candidateListNext;
+        api.candidate_list_end = &candidateListEnd;
+        api.set_input = &setInput;
+        api.get_input = &getInput;
+        api.get_context = &getContext;
+        api.free_context = &freeContext;
+        return api;
+    }
+};
+
+void testComposerNoLearning() {
+    TempDir tmp;
+    {
+        std::ofstream f(tmp.path / "pinyin_simp.dict.yaml");
+        f << "机杼\tji zhu\t800\n";
+    }
+    {
+        std::ofstream f(tmp.path / "jizhu.dict.yaml");
+        f << "记住\tji zhu\t700\n";
+    }
+    jizhu::Spellings spellings;
+    assert(spellings.load(tmp.path));
+
+    FakeRime::reset();
+    RimeApi api = FakeRime::makeApi();
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(!composer.noLearning());
+
+    composer.history.remember("jizhu", "机杼");
+    composer.history.remember("jizhu", "机杼");
+    composer.history.remember("jizhushuru", "机杼输入");
+
+    // Normal mode uses history.predict() and learning schema.
+    for (char c : std::string_view("jizhu")) assert(composer.key(c));
+    auto normalView = composer.view();
+    assert(normalView.candidates.size() >= 2);
+    assert(normalView.candidates[0] == "机杼");
+    assert(normalView.candidates[1] == "机杼输入");
+
+    // No-learning mode switches to jizhu_private, skips history.predict(), and never selects on jizhu.
+    assert(composer.setNoLearning(true));
+    assert(composer.noLearning());
+    composer.clear(false);
+    FakeRime::selectOnLearning = 0;
+    FakeRime::selectOnPrivate = 0;
+    for (char c : std::string_view("jizhu")) assert(composer.key(c));
+    auto privateView = composer.view();
+    assert(privateView.candidates.size() == 1);
+    assert(privateView.candidates[0] == "记住");
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "记住");
+    assert(FakeRime::selectOnLearning == 0);
+    assert(FakeRime::selectOnPrivate == 1);
+
+    // Typo correction in no-learning mode skips history.predict() and probes on jizhu_private.
+    composer.clear(false);
+    for (char c : std::string_view("jizhhu")) assert(composer.key(c));
+    auto typoView = composer.view();
+    assert(!typoView.candidates.empty());
+    assert(typoView.candidates[0] == "记住");
+    assert(!FakeRime::probeSchemas.empty());
+    assert(FakeRime::probeSchemas.back() == "jizhu_private");
+
+    // Returning to normal mode restores jizhu schema and personal history.
+    assert(composer.setNoLearning(false));
+    assert(!composer.noLearning());
+    composer.clear(false);
+    for (char c : std::string_view("jizhu")) assert(composer.key(c));
+    assert(composer.view().candidates[0] == "机杼");
+
+    // Fail-closed: if jizhu_private cannot be selected, no-learning blocks Rime input/selection.
+    composer.clear(false);
+    FakeRime::rejectPrivateSchema = true;
+    FakeRime::processKeyOnLearning = 0;
+    FakeRime::selectOnLearning = 0;
+    assert(!composer.setNoLearning(true));
+    assert(!composer.key('j'));
+    assert(!composer.select(0));
+    assert(FakeRime::processKeyOnLearning == 0);
+    assert(FakeRime::selectOnLearning == 0);
+
+    // Leaving failed private mode restores normal jizhu session.
+    FakeRime::rejectPrivateSchema = false;
+    assert(composer.setNoLearning(false));
+    composer.clear(false);
+    for (char c : std::string_view("jizhu")) assert(composer.key(c));
+    assert(composer.view().candidates[0] == "机杼");
+}
+
 }  // namespace
 
 int main() {
     testSortedTablesAndLookups();
     testHistoryPredict();
     testSpellingsCorrection();
+    testComposerNoLearning();
     std::cout << "All input-core prediction tests passed!\n";
     return 0;
 }

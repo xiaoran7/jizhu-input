@@ -57,8 +57,10 @@ final class Rime {
         File profile = new File(context.getFilesDir(), "rime");
         File shared = new File(profile, "shared");
         Files.createDirectories(shared.toPath());
-        File marker = new File(profile, "schema-1.1-" + BuildConfig.VERSION_CODE);
-        boolean deploy = !marker.isFile() || !new File(profile, "build/jizhu.table.bin").isFile();
+        File marker = new File(profile, "schema-1.2-" + BuildConfig.VERSION_CODE);
+        boolean deploy = !marker.isFile()
+                || !new File(profile, "build/jizhu.table.bin").isFile()
+                || !new File(profile, "build/jizhu_private.schema.yaml").isFile();
         if (deploy) {
             for (String file : context.getAssets().list("rime")) {
                 try (InputStream stream = context.getAssets().open("rime/" + file)) {
@@ -74,7 +76,7 @@ final class Rime {
     }
 
     private static native String open(String shared, String profile, boolean deploy);
-    static native void clear(boolean english);
+    static native boolean clear(boolean english, boolean noLearning);
     static native void remember(String spelling, byte[] text);
     static native State step(int key, int selection);
 }

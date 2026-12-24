@@ -88,7 +88,7 @@ if (target === 'windows') {
   copyFileSync(path.join(cache, 'windows/dist/lib/rime.dll'), path.join(output, 'rime.dll'));
   copyFileSync(path.join(core, 'THIRD_PARTY_NOTICES.txt'), path.join(output, 'THIRD_PARTY_NOTICES.txt'));
   mkdirSync(path.join(output, 'rime'), { recursive: true });
-  for (const file of ['default.yaml', 'jizhu.schema.yaml', 'jizhu.dict.yaml', 'pinyin_simp.dict.yaml']) {
+  for (const file of ['default.yaml', 'jizhu.schema.yaml', 'jizhu_private.schema.yaml', 'jizhu.dict.yaml', 'pinyin_simp.dict.yaml']) {
     const dir = file === 'pinyin_simp.dict.yaml' ? path.join(cache, 'shared') : path.join(core, 'rime');
     copyFileSync(path.join(dir, file), path.join(output, 'rime', file));
   }
