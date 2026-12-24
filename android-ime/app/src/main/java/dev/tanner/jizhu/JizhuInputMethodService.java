@@ -73,6 +73,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private String session;
     private boolean preferChinese = true;
     private InputPolicy policy = InputPolicy.DEFAULT;
+    private InputPolicy.FieldKey activeField;
     private boolean fieldChinese = true;
     private boolean symbols;
     private boolean moreSymbols;
@@ -113,8 +114,12 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
         int inputType = info == null ? InputType.TYPE_NULL : info.inputType;
-        policy = InputPolicy.classify(info);
-        fieldChinese = policy.defaultChinese(preferChinese);
+        InputPolicy nextPolicy = InputPolicy.classify(info);
+        InputPolicy.FieldKey nextField = InputPolicy.FieldKey.of(info);
+        fieldChinese = nextPolicy.resolveFieldChinese(
+                preferChinese, restarting, policy, activeField, nextField, fieldChinese);
+        policy = nextPolicy;
+        activeField = nextField;
         boolean numeric = InputPolicy.isNumericClass(inputType);
         session = UUID.randomUUID().toString();
         selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
@@ -139,6 +144,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onFinishInput() {
         cancelVoice();
+        activeField = null;
         super.onFinishInput();
     }
 

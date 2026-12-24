@@ -164,4 +164,34 @@ public class InputPolicyTest {
         assertEquals("英文 · 无痕", incognitoUri.modeLabel(false, true, false));
         assertEquals("简体拼音 · 无痕", incognitoUri.modeLabel(true, true, false));
     }
+
+    @Test public void restartingSameFieldPreservesManualLanguageToggle() {
+        InputPolicy uri = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 0);
+        InputPolicy incognitoUri = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        InputPolicy password = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
+        InputPolicy.FieldKey addressBar = new InputPolicy.FieldKey("com.android.chrome", 42, "url_bar");
+        InputPolicy.FieldKey otherField = new InputPolicy.FieldKey("com.android.chrome", 99, "search_box");
+
+        // Initial focus in URI field defaults to English even when global preference is Chinese.
+        assertFalse(uri.resolveFieldChinese(true, false, InputPolicy.DEFAULT, null, addressBar, true));
+        // Same-field restart after manually switching to Chinese preserves Chinese.
+        assertTrue(uri.resolveFieldChinese(true, true, uri, addressBar, addressBar, true));
+        // Same-field restart when still English preserves English.
+        assertFalse(uri.resolveFieldChinese(true, true, uri, addressBar, addressBar, false));
+        // Non-restart reconnect (e.g. leaving and re-entering the field) resets to Latin default.
+        assertFalse(uri.resolveFieldChinese(true, false, uri, addressBar, addressBar, true));
+        // Restarting after onFinishInput (previousField == null) resets to Latin default.
+        assertFalse(uri.resolveFieldChinese(true, true, uri, null, addressBar, true));
+        // Restarting into a different field resets to Latin default.
+        assertFalse(uri.resolveFieldChinese(true, true, uri, addressBar, otherField, true));
+        // Restarting with a changed policy (e.g. incognito flag toggled) resets to Latin default.
+        assertFalse(incognitoUri.resolveFieldChinese(true, true, uri, addressBar, addressBar, true));
+        // Direct-only fields never keep Chinese mode even on same-field restart.
+        assertFalse(password.resolveFieldChinese(true, true, password, addressBar, addressBar, true));
+        // Null EditorInfo produces null FieldKey.
+        assertNull(InputPolicy.FieldKey.of(null));
+    }
 }

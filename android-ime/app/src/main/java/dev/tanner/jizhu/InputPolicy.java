@@ -10,6 +10,13 @@ record InputPolicy(Mode mode, boolean noLearning) {
         DIRECT_ONLY
     }
 
+    record FieldKey(String packageName, int fieldId, String fieldName) {
+        static FieldKey of(EditorInfo info) {
+            if (info == null) return null;
+            return new FieldKey(info.packageName, info.fieldId, info.fieldName);
+        }
+    }
+
     static final InputPolicy DEFAULT = new InputPolicy(Mode.CHINESE_DEFAULT, false);
 
     static InputPolicy classify(EditorInfo info) {
@@ -72,6 +79,19 @@ record InputPolicy(Mode mode, boolean noLearning) {
 
     boolean defaultChinese(boolean preferChinese) {
         return mode == Mode.CHINESE_DEFAULT && preferChinese;
+    }
+
+    boolean resolveFieldChinese(boolean preferChinese, boolean restarting,
+                                InputPolicy previousPolicy, FieldKey previousField,
+                                FieldKey currentField, boolean previousFieldChinese) {
+        if (restarting
+                && !directOnly()
+                && this.equals(previousPolicy)
+                && previousField != null
+                && previousField.equals(currentField)) {
+            return previousFieldChinese;
+        }
+        return defaultChinese(preferChinese);
     }
 
     boolean persistsLanguagePreference() {
