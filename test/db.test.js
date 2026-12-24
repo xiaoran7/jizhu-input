@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase } from '../src/db.js';
 
 function createTestDatabase() {
@@ -315,40 +316,70 @@ test('Osmat overview reports zero and non-zero training dataset sample counts', 
   );
 });
 
-test('statistics and overview queries use covering indexes with time-range scans and no grouping temp B-tree on daily_input', t => {
+test('statistics and overview queries use covering indexes on raw fallback and rollup tables on full UTC days', t => {
   const { database } = createTestDatabase();
   t.after(() => closeDatabase(database));
 
-  const plans = [];
-  const spy = {
-    prepare(sql) {
-      plans.push({
-        sql,
-        details: database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
-      });
-      return database.prepare(sql);
-    }
+  const runWithSpy = range => {
+    const plans = [];
+    const spy = {
+      prepare(sql) {
+        plans.push({
+          sql,
+          details: database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
+        });
+        return database.prepare(sql);
+      }
+    };
+    getOsmatOverview(spy, range);
+    return plans;
   };
 
-  getOsmatOverview(spy, { fromMs: 0, toMs: 86_400_000 });
+  // Sub-day window falls back to raw tables and uses covering indexes with no grouping temp B-tree on daily_input
+  const rawPlans = runWithSpy({ fromMs: 0, toMs: 43_200_000 });
 
-  const inputStatsPlan = plans[0].details;
+  const inputStatsPlan = rawPlans[0].details;
   assert.ok(inputStatsPlan.some(line => line.includes('COVERING INDEX idx_input_events_stats_cover')));
 
-  const voiceStatsPlan = plans[1].details;
+  const voiceStatsPlan = rawPlans[1].details;
   assert.ok(voiceStatsPlan.some(line => line.includes('COVERING INDEX idx_voice_events_stats_cover')));
 
-  const dailyInputPlan = plans[2].details;
+  const dailyInputPlan = rawPlans[2].details;
   assert.ok(dailyInputPlan.some(line => line.includes('COVERING INDEX idx_input_events_day_occurred')));
   assert.equal(dailyInputPlan.some(line => line.includes('USE TEMP B-TREE FOR GROUP BY')), false);
 
-  const dailyVoicePlan = plans[3].details;
+  const dailyVoicePlan = rawPlans[3].details;
   assert.ok(dailyVoicePlan.some(line => line.includes('COVERING INDEX idx_voice_events_stats_cover')));
 
-  const inputModelsPlan = plans[4].details;
+  const inputModelsPlan = rawPlans[4].details;
   assert.ok(inputModelsPlan.some(line =>
     line.includes('COVERING INDEX idx_input_events_models_cover') && line.includes('occurred_at_ms>')
   ));
+
+  // Full UTC day window uses rollup tables instead of scanning raw event/session tables
+  const rollupPlans = runWithSpy({ fromMs: 0, toMs: 86_400_000 });
+  const allRollupDetails = rollupPlans.flatMap(p => p.details);
+  for (const table of [
+    'input_daily_rollups',
+    'input_daily_devices',
+    'input_daily_apps',
+    'voice_daily_rollups',
+    'voice_daily_sessions',
+    'input_model_daily_rollups',
+    'voice_model_daily_rollups'
+  ]) {
+    assert.ok(
+      allRollupDetails.some(line => line.includes(table)),
+      `expected full-day overview query plan to read ${table}`
+    );
+  }
+  for (const rawTable of ['input_events', 'voice_events', 'voice_sessions']) {
+    assert.equal(
+      allRollupDetails.some(line => line.includes(rawTable)),
+      false,
+      `expected full-day overview query plan not to scan ${rawTable}`
+    );
+  }
 });
 
 test('statistics and overview handle empty ranges, NULL fields, kind variants, match rate, and negative timestamps', t => {
@@ -829,4 +860,379 @@ test('listVoiceEvents orders same-millisecond same-type events deterministically
     'b-correction-2',
     'a-completed'
   ]);
+});
+
+function computeRawGroundTruth(database, { fromMs, toMs }) {
+  const from = Number(fromMs);
+  const to = Number(toMs);
+  const input = {
+    ...database.prepare(`
+      SELECT
+        COUNT(*) AS event_count,
+        COUNT(DISTINCT device_id) AS device_count,
+        COUNT(DISTINCT app_id) AS app_count,
+        COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
+      FROM input_events
+      WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+    `).get(from, to)
+  };
+  const voice = {
+    ...database.prepare(`
+      SELECT
+        COUNT(*) AS event_count,
+        COUNT(DISTINCT session_id) AS session_count,
+        COALESCE(SUM(CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END), 0) AS correction_count,
+        AVG(CASE
+          WHEN final_text IS NOT NULL AND corrected_text IS NOT NULL
+          THEN CASE WHEN final_text = corrected_text THEN 1.0 ELSE 0.0 END
+        END) AS exact_final_match_rate
+      FROM voice_events
+      WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+    `).get(from, to)
+  };
+  const daily = database.prepare(`
+    SELECT
+      strftime('%Y-%m-%d', occurred_at_ms / 1000, 'unixepoch') AS day,
+      COUNT(*) AS event_count
+    FROM input_events
+    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+    GROUP BY day
+    ORDER BY day
+  `).all(from, to).map(r => ({ ...r }));
+  const voiceDaily = database.prepare(`
+    SELECT
+      strftime('%Y-%m-%d', occurred_at_ms / 1000.0, 'unixepoch') AS day,
+      COUNT(DISTINCT session_id) AS session_count,
+      COUNT(*) FILTER (WHERE event_type = 'final_transcript') AS transcript_count,
+      COALESCE(SUM(CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END), 0) AS correction_count
+    FROM voice_events
+    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+    GROUP BY day
+    ORDER BY day
+  `).all(from, to).map(r => ({ ...r }));
+  const inputModels = database.prepare(`
+    SELECT model_id, model_version,
+      COUNT(*) AS event_count,
+      MAX(occurred_at_ms) AS last_occurred_at_ms
+    FROM input_events
+    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+      AND model_id IS NOT NULL
+    GROUP BY model_id, model_version
+    ORDER BY last_occurred_at_ms DESC, model_id, model_version
+    LIMIT 100
+  `).all(from, to).map(r => ({ ...r }));
+  const voiceModels = database.prepare(`
+    SELECT model_id, model_version,
+      COUNT(*) AS session_count,
+      MAX(started_at_ms) AS last_started_at_ms
+    FROM voice_sessions
+    WHERE started_at_ms >= ? AND started_at_ms < ?
+      AND model_id IS NOT NULL
+    GROUP BY model_id, model_version
+    ORDER BY last_started_at_ms DESC, model_id, model_version
+    LIMIT 100
+  `).all(from, to).map(r => ({ ...r }));
+  return {
+    protocol: 'jizhu-input.osmat.v1',
+    from_ms: from,
+    to_ms: to,
+    statistics: {
+      from_ms: from,
+      to_ms: to,
+      input,
+      voice,
+      daily,
+      voice_daily: voiceDaily
+    },
+    input_models: inputModels,
+    voice_models: voiceModels,
+    training_datasets: []
+  };
+}
+
+function normalizeOverview(overview) {
+  return {
+    ...overview,
+    statistics: {
+      ...overview.statistics,
+      input: { ...overview.statistics.input },
+      voice: { ...overview.statistics.voice },
+      daily: overview.statistics.daily.map(r => ({ ...r })),
+      voice_daily: overview.statistics.voice_daily.map(r => ({ ...r }))
+    },
+    input_models: overview.input_models.map(r => ({ ...r })),
+    voice_models: overview.voice_models.map(r => ({ ...r })),
+    training_datasets: overview.training_datasets.map(r => ({ ...r }))
+  };
+}
+
+test('rollup queries match raw-table ground truth across full-day, partial-day, sub-day, negative, replay, NULL, and midnight-crossing cases', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const DAY = 86_400_000;
+  const HOUR = 3_600_000;
+  const d0 = Date.parse('2026-12-18T00:00:00.000Z');
+  const d1 = d0 + DAY;
+  const d2 = d0 + 2 * DAY;
+  const d3 = d0 + 3 * DAY;
+
+  // Input events across 4 UTC days with overlapping devices/apps, NULL fields, out-of-order ingestion, and duplicate replays
+  const inputEvents = [
+    { event_id: 'p-1', event_type: 'candidate_accepted', device_id: 'dev-a', app_id: 'app-1', occurred_at_ms: d0 + 2 * HOUR, model_id: 'librime', model_version: '1.16.1', payload: { kind: 'completion' } },
+    { event_id: 'p-2', event_type: 'candidate_accepted', device_id: 'dev-b', app_id: null, occurred_at_ms: d0 + 22 * HOUR, model_id: 'librime', model_version: null, payload: { kind: 'correction' } },
+    // Out-of-order: later timestamp inserted before earlier timestamp on d1
+    { event_id: 'p-3', event_type: 'candidate_accepted', device_id: 'dev-a', app_id: 'app-2', occurred_at_ms: d1 + 18 * HOUR, model_id: 'librime', model_version: '1.16.1', payload: { kind: 'personal' } },
+    { event_id: 'p-4', event_type: 'candidate_accepted', device_id: 'dev-c', app_id: 'app-1', occurred_at_ms: d1 + 6 * HOUR, model_id: 'librime', model_version: '1.16.1', payload: { kind: 'mixed' } },
+    { event_id: 'p-5', event_type: 'key_pressed', device_id: 'dev-a', app_id: 'app-3', occurred_at_ms: d2 + 12 * HOUR, model_id: null, model_version: null, payload: { kind: 'completion' } },
+    { event_id: 'p-6', event_type: 'candidate_accepted', device_id: 'dev-b', app_id: null, occurred_at_ms: d3 + 4 * HOUR, model_id: 'jizhu-core', model_version: '0.8.2', payload: { kind: 'pinyin' } },
+    { event_id: 'p-7', event_type: 'candidate_accepted', device_id: 'dev-d', app_id: 'app-4', occurred_at_ms: d3 + 20 * HOUR, model_id: 'librime', model_version: null, payload: { kind: 'mixed' } },
+    // Negative timestamp event
+    { event_id: 'p-neg', event_type: 'candidate_accepted', device_id: 'dev-neg', app_id: 'app-neg', occurred_at_ms: -1, model_id: 'legacy', model_version: null, payload: { kind: 'completion' } }
+  ];
+  for (const ev of inputEvents) {
+    assert.equal(insertInputEvent(database, ev).created, true);
+  }
+  // Idempotent duplicate replay must not double-count rollups
+  assert.equal(insertInputEvent(database, inputEvents[0]).created, false);
+  // Conflicting replay must fail without modifying rollups
+  assert.throws(() => insertInputEvent(database, { ...inputEvents[0], device_id: 'dev-conflict' }), /different content/);
+
+  // Voice sessions including one crossing UTC midnight (d0 -> d1 -> d2) and NULL model_version
+  createVoiceSession(database, { session_id: 'vs-cross', device_id: 'dev-a', started_at_ms: d0 + 23 * HOUR, model_id: 'vosk-zh', model_version: null });
+  // Idempotent duplicate replay + conflict on voice session
+  assert.equal(createVoiceSession(database, { session_id: 'vs-cross', device_id: 'dev-a', started_at_ms: d0 + 23 * HOUR, model_id: 'vosk-zh', model_version: null }).created, false);
+  assert.throws(() => createVoiceSession(database, { session_id: 'vs-cross', device_id: 'dev-other', started_at_ms: d0 + 23 * HOUR, model_id: 'vosk-zh', model_version: null }), /different content/);
+
+  createVoiceSession(database, { session_id: 'vs-d2-late', device_id: 'dev-b', started_at_ms: d2 + 15 * HOUR, model_id: 'vosk-zh', model_version: '0.22' });
+  createVoiceSession(database, { session_id: 'vs-d2-early', device_id: 'dev-b', started_at_ms: d2 + 5 * HOUR, model_id: 'vosk-zh', model_version: '0.22' });
+  createVoiceSession(database, { session_id: 'vs-d3', device_id: 'dev-c', started_at_ms: d3 + 3 * HOUR, model_id: null, model_version: null });
+
+  const voiceEvents = [
+    // vs-cross spans d0, d1, and d2!
+    ['vs-cross', { event_id: 've-1', event_type: 'final_transcript', occurred_at_ms: d0 + 23 * HOUR + 1000, final_text: '记住' }],
+    ['vs-cross', { event_id: 've-2', event_type: 'user_correction', occurred_at_ms: d1 + 1000, final_text: '记住', corrected_text: '机杼' }],
+    ['vs-cross', { event_id: 've-3', event_type: 'user_correction', occurred_at_ms: d1 + 2000, final_text: '机杼', corrected_text: '机杼' }],
+    ['vs-cross', { event_id: 've-4', event_type: 'session_completed', occurred_at_ms: d2 + 1000 }],
+    ['vs-d2-late', { event_id: 've-5', event_type: 'user_correction', occurred_at_ms: d2 + 15 * HOUR + 1000, final_text: '测试', corrected_text: '测试' }],
+    ['vs-d3', { event_id: 've-6', event_type: 'user_correction', occurred_at_ms: d3 + 3 * HOUR + 1000, final_text: null, corrected_text: '补录' }]
+  ];
+  for (const [sid, ev] of voiceEvents) {
+    assert.equal(insertVoiceEvent(database, sid, ev).created, true);
+  }
+  // Idempotent duplicate replay + conflict on voice event
+  assert.equal(insertVoiceEvent(database, voiceEvents[1][0], voiceEvents[1][1]).created, false);
+  assert.throws(() => insertVoiceEvent(database, voiceEvents[1][0], { ...voiceEvents[1][1], corrected_text: '不同' }), /different content/);
+
+  // Test a wide matrix of time windows against raw ground truth
+  const windows = [
+    // Full-day windows (pure rollup)
+    { name: 'full 4 days', fromMs: d0, toMs: d3 + DAY },
+    { name: 'full single day d1', fromMs: d1, toMs: d2 },
+    { name: 'full 2 days d1..d2', fromMs: d1, toMs: d3 },
+    // Partial-day boundaries (left-only, right-only, both sides)
+    { name: 'left boundary + full days', fromMs: d0 + 12 * HOUR, toMs: d3 },
+    { name: 'full days + right boundary', fromMs: d1, toMs: d3 + 12 * HOUR },
+    { name: 'both left and right boundaries', fromMs: d0 + 12 * HOUR, toMs: d3 + 12 * HOUR },
+    { name: 'tight boundaries around midnight crossing', fromMs: d0 + 23 * HOUR, toMs: d2 + 2000 },
+    // Sub-day windows (raw fallback)
+    { name: 'sub-day single UTC day', fromMs: d1 + 1 * HOUR, toMs: d1 + 20 * HOUR },
+    { name: 'sub-day crossing midnight without full day', fromMs: d0 + 20 * HOUR, toMs: d1 + 10 * HOUR },
+    // Empty ranges
+    { name: 'empty equal', fromMs: d1, toMs: d1 },
+    { name: 'empty inverted', fromMs: d2, toMs: d1 },
+    // Negative timestamp fallback
+    { name: 'negative start into positive', fromMs: -DAY, toMs: d1 },
+    // Epoch 0 start (must not include -1 event)
+    { name: 'epoch 0 to d0', fromMs: 0, toMs: d0 }
+  ];
+
+  for (const w of windows) {
+    const actualOverview = normalizeOverview(getOsmatOverview(database, w));
+    const expectedOverview = computeRawGroundTruth(database, w);
+    assert.deepEqual(actualOverview, expectedOverview, `overview mismatch for window: ${w.name}`);
+
+    const actualStats = {
+      ...getStatistics(database, w),
+      input: { ...getStatistics(database, w).input },
+      voice: { ...getStatistics(database, w).voice },
+      daily: getStatistics(database, w).daily.map(r => ({ ...r })),
+      voice_daily: getStatistics(database, w).voice_daily.map(r => ({ ...r }))
+    };
+    assert.deepEqual(actualStats, expectedOverview.statistics, `statistics mismatch for window: ${w.name}`);
+  }
+
+  // Explicit check: vs-cross counted once in voice.session_count across d0..d2, but on each day in voice_daily
+  const crossStats = getStatistics(database, { fromMs: d0 + 20 * HOUR, toMs: d2 + 5 * HOUR });
+  assert.equal(crossStats.voice.session_count, 1);
+  assert.deepEqual(
+    crossStats.voice_daily.map(r => ({ day: r.day, session_count: r.session_count })),
+    [
+      { day: '2026-12-18', session_count: 1 },
+      { day: '2026-12-19', session_count: 1 },
+      { day: '2026-12-20', session_count: 1 }
+    ]
+  );
+});
+
+test('rollup model queries preserve NULL-first tie-breaking order and LIMIT 100 truncation', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const DAY = 86_400_000;
+  const d0 = Date.parse('2026-12-20T00:00:00.000Z');
+  const tiedTs = d0 + 10_000;
+
+  // Insert 105 distinct (model_id, model_version) pairs with tied timestamps and NULL versions
+  insertInputEvent(database, {
+    event_id: 'tie-null',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at_ms: tiedTs,
+    model_id: 'model-000',
+    model_version: null
+  });
+  insertInputEvent(database, {
+    event_id: 'tie-str',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at_ms: tiedTs,
+    model_id: 'model-000',
+    model_version: 'a'
+  });
+  for (let i = 1; i <= 104; i++) {
+    const id = `model-${String(i).padStart(3, '0')}`;
+    insertInputEvent(database, {
+      event_id: `ie-limit-${i}`,
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at_ms: tiedTs,
+      model_id: id,
+      model_version: '1.0'
+    });
+    createVoiceSession(database, {
+      session_id: `vs-limit-${i}`,
+      device_id: 'dev-1',
+      started_at_ms: tiedTs,
+      model_id: id,
+      model_version: i === 1 ? null : '1.0'
+    });
+  }
+
+  for (const range of [
+    { fromMs: d0, toMs: d0 + DAY },
+    { fromMs: d0 - 1000, toMs: d0 + DAY + 1000 }
+  ]) {
+    const actual = normalizeOverview(getOsmatOverview(database, range));
+    const expected = computeRawGroundTruth(database, range);
+    assert.equal(actual.input_models.length, 100);
+    assert.equal(actual.voice_models.length, 100);
+    assert.equal(actual.input_models[0].model_id, 'model-000');
+    assert.equal(actual.input_models[0].model_version, null);
+    assert.equal(actual.input_models[1].model_id, 'model-000');
+    assert.equal(actual.input_models[1].model_version, 'a');
+    assert.deepEqual(actual.input_models, expected.input_models);
+    assert.deepEqual(actual.voice_models, expected.voice_models);
+  }
+});
+
+test('openDatabase backfills rollups once for pre-populated legacy databases without duplicating on reopen', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-legacy-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const DAY = 86_400_000;
+  const d0 = Date.parse('2026-12-19T00:00:00.000Z');
+  const d1 = d0 + DAY;
+
+  // Create a legacy database containing only raw tables (no rollup tables or rollup_meta)
+  const legacyDb = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  legacyDb.exec(`
+    CREATE TABLE input_events (
+      event_id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      session_id TEXT,
+      app_id TEXT,
+      language TEXT,
+      occurred_at_ms INTEGER NOT NULL,
+      received_at_ms INTEGER NOT NULL,
+      timezone TEXT,
+      model_id TEXT,
+      model_version TEXT,
+      payload_json TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE voice_sessions (
+      session_id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      app_id TEXT,
+      language TEXT,
+      started_at_ms INTEGER NOT NULL,
+      ended_at_ms INTEGER,
+      model_id TEXT,
+      model_version TEXT,
+      status TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE voice_events (
+      event_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES voice_sessions(session_id),
+      event_type TEXT NOT NULL,
+      occurred_at_ms INTEGER NOT NULL,
+      received_at_ms INTEGER NOT NULL,
+      streaming_text TEXT,
+      final_text TEXT,
+      corrected_text TEXT,
+      payload_json TEXT NOT NULL
+    ) STRICT;
+  `);
+
+  legacyDb.prepare(`
+    INSERT INTO input_events VALUES
+      ('leg-1', 'candidate_accepted', 'dev-1', NULL, 'app-1', 'zh-CN', ?, ?, 'UTC', 'librime', '1.16.1', '{"kind":"completion"}'),
+      ('leg-2', 'candidate_accepted', 'dev-1', NULL, NULL, 'zh-CN', ?, ?, 'UTC', 'librime', NULL, '{"kind":"correction"}'),
+      ('leg-3', 'candidate_accepted', 'dev-2', NULL, 'app-2', 'zh-CN', ?, ?, 'UTC', 'jizhu-core', '0.8.2', '{"kind":"mixed"}'),
+      ('leg-neg', 'candidate_accepted', 'dev-neg', NULL, 'app-neg', 'zh-CN', -500, -400, 'UTC', 'old', NULL, '{"kind":"personal"}')
+  `).run(d0 + 1000, d0 + 1100, d0 + 2000, d0 + 2100, d1 + 1000, d1 + 1100);
+
+  legacyDb.prepare(`
+    INSERT INTO voice_sessions VALUES
+      ('leg-vs-1', 'dev-1', 'app-1', 'zh-CN', ?, ?, 'vosk-zh', '0.22', 'completed'),
+      ('leg-vs-2', 'dev-2', NULL, 'zh-CN', ?, NULL, 'vosk-zh', NULL, 'active')
+  `).run(d0 + 500, d1 + 500, d1 + 2000);
+
+  legacyDb.prepare(`
+    INSERT INTO voice_events VALUES
+      ('leg-ve-1', 'leg-vs-1', 'final_transcript', ?, ?, NULL, '记住', NULL, '{}'),
+      ('leg-ve-2', 'leg-vs-1', 'user_correction', ?, ?, NULL, '记住', '机杼', '{}'),
+      ('leg-ve-3', 'leg-vs-2', 'user_correction', ?, ?, NULL, '机杼', '机杼', '{}')
+  `).run(d0 + 600, d0 + 700, d1 + 400, d1 + 500, d1 + 2500, d1 + 2600);
+  legacyDb.close();
+
+  // First open triggers one-time backfill
+  const migrated = openDatabase(directory);
+  const fullRange = { fromMs: d0, toMs: d1 + DAY };
+  const partialRange = { fromMs: d0 + 1500, toMs: d1 + DAY };
+  const expectedFull = computeRawGroundTruth(migrated, fullRange);
+  const expectedPartial = computeRawGroundTruth(migrated, partialRange);
+  assert.deepEqual(normalizeOverview(getOsmatOverview(migrated, fullRange)), expectedFull);
+  assert.deepEqual(normalizeOverview(getOsmatOverview(migrated, partialRange)), expectedPartial);
+  assert.equal(migrated.prepare("SELECT value FROM rollup_meta WHERE key = 'daily_rollups_v1'").get().value, '1');
+  closeDatabase(migrated);
+
+  // Second open must NOT duplicate counts
+  const reopened = openDatabase(directory);
+  t.after(() => closeDatabase(reopened));
+  assert.deepEqual(normalizeOverview(getOsmatOverview(reopened, fullRange)), expectedFull);
+  assert.deepEqual(normalizeOverview(getOsmatOverview(reopened, partialRange)), expectedPartial);
 });

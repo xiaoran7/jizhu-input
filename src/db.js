@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { calculateTimeWeight, parseTimestamp } from './time-weight.js';
 
+const DAY_MS = 86_400_000;
+const ROLLUP_META_KEY = 'daily_rollups_v1';
+
 export function openDatabase(dataDirectory) {
   fs.mkdirSync(dataDirectory, { recursive: true });
   const database = new DatabaseSync(path.join(dataDirectory, 'jizhu.sqlite'));
@@ -105,8 +108,173 @@ export function openDatabase(dataDirectory) {
       ON training_samples (dataset_version, sample_at_ms, sample_id);
     CREATE INDEX IF NOT EXISTS idx_training_samples_sample_at
       ON training_samples (sample_at_ms, sample_id);
+
+    CREATE TABLE IF NOT EXISTS rollup_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS input_daily_rollups (
+      day_key INTEGER PRIMARY KEY,
+      event_count INTEGER NOT NULL,
+      candidate_accepted_count INTEGER NOT NULL,
+      completion_count INTEGER NOT NULL,
+      correction_count INTEGER NOT NULL,
+      personal_count INTEGER NOT NULL,
+      mixed_count INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS input_daily_devices (
+      day_key INTEGER NOT NULL,
+      device_id TEXT NOT NULL,
+      PRIMARY KEY (day_key, device_id)
+    ) STRICT, WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS input_daily_apps (
+      day_key INTEGER NOT NULL,
+      app_id TEXT NOT NULL,
+      PRIMARY KEY (day_key, app_id)
+    ) STRICT, WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS voice_daily_rollups (
+      day_key INTEGER PRIMARY KEY,
+      event_count INTEGER NOT NULL,
+      session_count INTEGER NOT NULL,
+      transcript_count INTEGER NOT NULL,
+      correction_count INTEGER NOT NULL,
+      exact_match_sum INTEGER NOT NULL,
+      exact_match_count INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS voice_daily_sessions (
+      day_key INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      PRIMARY KEY (day_key, session_id)
+    ) STRICT, WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS input_model_daily_rollups (
+      day_key INTEGER NOT NULL,
+      model_id TEXT NOT NULL,
+      model_version TEXT NOT NULL,
+      event_count INTEGER NOT NULL,
+      last_occurred_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (day_key, model_id, model_version)
+    ) STRICT, WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS voice_model_daily_rollups (
+      day_key INTEGER NOT NULL,
+      model_id TEXT NOT NULL,
+      model_version TEXT NOT NULL,
+      session_count INTEGER NOT NULL,
+      last_started_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (day_key, model_id, model_version)
+    ) STRICT, WITHOUT ROWID;
   `);
+  ensureDailyRollupsBackfilled(database);
   return database;
+}
+
+function ensureDailyRollupsBackfilled(database) {
+  const ready = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(ROLLUP_META_KEY);
+  if (ready?.value === '1') return;
+
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const inside = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(ROLLUP_META_KEY);
+    if (inside?.value === '1') {
+      database.exec('COMMIT');
+      return;
+    }
+
+    database.exec(`
+      DELETE FROM input_daily_rollups;
+      DELETE FROM input_daily_devices;
+      DELETE FROM input_daily_apps;
+      DELETE FROM voice_daily_rollups;
+      DELETE FROM voice_daily_sessions;
+      DELETE FROM input_model_daily_rollups;
+      DELETE FROM voice_model_daily_rollups;
+
+      INSERT INTO input_daily_rollups (
+        day_key, event_count, candidate_accepted_count,
+        completion_count, correction_count, personal_count, mixed_count
+      )
+      SELECT
+        occurred_at_ms / 86400000 AS day_key,
+        COUNT(*) AS event_count,
+        COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
+        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
+      FROM input_events
+      WHERE occurred_at_ms >= 0
+      GROUP BY occurred_at_ms / 86400000;
+
+      INSERT INTO input_daily_devices (day_key, device_id)
+      SELECT DISTINCT occurred_at_ms / 86400000, device_id
+      FROM input_events
+      WHERE occurred_at_ms >= 0;
+
+      INSERT INTO input_daily_apps (day_key, app_id)
+      SELECT DISTINCT occurred_at_ms / 86400000, app_id
+      FROM input_events
+      WHERE occurred_at_ms >= 0 AND app_id IS NOT NULL;
+
+      INSERT INTO voice_daily_rollups (
+        day_key, event_count, session_count, transcript_count,
+        correction_count, exact_match_sum, exact_match_count
+      )
+      SELECT
+        occurred_at_ms / 86400000 AS day_key,
+        COUNT(*) AS event_count,
+        COUNT(DISTINCT session_id) AS session_count,
+        COUNT(*) FILTER (WHERE event_type = 'final_transcript') AS transcript_count,
+        COALESCE(SUM(CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END), 0) AS correction_count,
+        COALESCE(SUM(CASE WHEN final_text IS NOT NULL AND corrected_text IS NOT NULL AND final_text = corrected_text THEN 1 ELSE 0 END), 0) AS exact_match_sum,
+        COALESCE(SUM(CASE WHEN final_text IS NOT NULL AND corrected_text IS NOT NULL THEN 1 ELSE 0 END), 0) AS exact_match_count
+      FROM voice_events
+      WHERE occurred_at_ms >= 0
+      GROUP BY occurred_at_ms / 86400000;
+
+      INSERT INTO voice_daily_sessions (day_key, session_id)
+      SELECT DISTINCT occurred_at_ms / 86400000, session_id
+      FROM voice_events
+      WHERE occurred_at_ms >= 0;
+
+      INSERT INTO input_model_daily_rollups (
+        day_key, model_id, model_version, event_count, last_occurred_at_ms
+      )
+      SELECT
+        occurred_at_ms / 86400000 AS day_key,
+        model_id,
+        COALESCE(model_version, '') AS model_version,
+        COUNT(*) AS event_count,
+        MAX(occurred_at_ms) AS last_occurred_at_ms
+      FROM input_events
+      WHERE occurred_at_ms >= 0 AND model_id IS NOT NULL
+      GROUP BY occurred_at_ms / 86400000, model_id, COALESCE(model_version, '');
+
+      INSERT INTO voice_model_daily_rollups (
+        day_key, model_id, model_version, session_count, last_started_at_ms
+      )
+      SELECT
+        started_at_ms / 86400000 AS day_key,
+        model_id,
+        COALESCE(model_version, '') AS model_version,
+        COUNT(*) AS session_count,
+        MAX(started_at_ms) AS last_started_at_ms
+      FROM voice_sessions
+      WHERE started_at_ms >= 0 AND model_id IS NOT NULL
+      GROUP BY started_at_ms / 86400000, model_id, COALESCE(model_version, '');
+    `);
+
+    database.prepare('INSERT OR REPLACE INTO rollup_meta (key, value) VALUES (?, ?)').run(ROLLUP_META_KEY, '1');
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function requiredString(value, fieldName) {
@@ -261,27 +429,81 @@ export function insertInputEvent(database, input, nowMs = Date.now()) {
     return withCreatedFlag(false, mapInputEvent(existing), 'event');
   }
 
-  database.prepare(`
-    INSERT INTO input_events (
-      event_id, event_type, device_id, session_id, app_id, language,
-      occurred_at_ms, received_at_ms, timezone, model_id, model_version, payload_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    eventId,
-    eventType,
-    deviceId,
-    sessionId,
-    appId,
-    language,
-    occurredAtMs,
-    nowMs,
-    timezone,
-    modelId,
-    modelVersion,
-    payloadJson
-  );
+  const candidateAccepted = eventType === 'candidate_accepted' ? 1 : 0;
+  const candidateKind = candidateAccepted && input.payload && typeof input.payload === 'object' && !Array.isArray(input.payload) && typeof input.payload.kind === 'string'
+    ? input.payload.kind
+    : null;
 
-  return withCreatedFlag(true, mapInputEvent(database.prepare('SELECT * FROM input_events WHERE event_id = ?').get(eventId)), 'event');
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    database.prepare(`
+      INSERT INTO input_events (
+        event_id, event_type, device_id, session_id, app_id, language,
+        occurred_at_ms, received_at_ms, timezone, model_id, model_version, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      eventId,
+      eventType,
+      deviceId,
+      sessionId,
+      appId,
+      language,
+      occurredAtMs,
+      nowMs,
+      timezone,
+      modelId,
+      modelVersion,
+      payloadJson
+    );
+
+    if (occurredAtMs >= 0) {
+      const dayKey = Math.floor(occurredAtMs / DAY_MS);
+      database.prepare(`
+        INSERT INTO input_daily_rollups (
+          day_key, event_count, candidate_accepted_count,
+          completion_count, correction_count, personal_count, mixed_count
+        ) VALUES (?, 1, ?, ?, ?, ?, ?)
+        ON CONFLICT (day_key) DO UPDATE SET
+          event_count = event_count + 1,
+          candidate_accepted_count = candidate_accepted_count + excluded.candidate_accepted_count,
+          completion_count = completion_count + excluded.completion_count,
+          correction_count = correction_count + excluded.correction_count,
+          personal_count = personal_count + excluded.personal_count,
+          mixed_count = mixed_count + excluded.mixed_count
+      `).run(
+        dayKey,
+        candidateAccepted,
+        candidateKind === 'completion' ? 1 : 0,
+        candidateKind === 'correction' ? 1 : 0,
+        candidateKind === 'personal' ? 1 : 0,
+        candidateKind === 'mixed' ? 1 : 0
+      );
+
+      database.prepare('INSERT OR IGNORE INTO input_daily_devices (day_key, device_id) VALUES (?, ?)').run(dayKey, deviceId);
+
+      if (appId !== null) {
+        database.prepare('INSERT OR IGNORE INTO input_daily_apps (day_key, app_id) VALUES (?, ?)').run(dayKey, appId);
+      }
+
+      if (modelId !== null) {
+        database.prepare(`
+          INSERT INTO input_model_daily_rollups (
+            day_key, model_id, model_version, event_count, last_occurred_at_ms
+          ) VALUES (?, ?, ?, 1, ?)
+          ON CONFLICT (day_key, model_id, model_version) DO UPDATE SET
+            event_count = event_count + 1,
+            last_occurred_at_ms = MAX(last_occurred_at_ms, excluded.last_occurred_at_ms)
+        `).run(dayKey, modelId, modelVersion ?? '', occurredAtMs);
+      }
+    }
+
+    const inserted = database.prepare('SELECT * FROM input_events WHERE event_id = ?').get(eventId);
+    database.exec('COMMIT');
+    return withCreatedFlag(true, mapInputEvent(inserted), 'event');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function createVoiceSession(database, input) {
@@ -305,22 +527,42 @@ export function createVoiceSession(database, input) {
     return withCreatedFlag(false, mapVoiceSession(existing), 'session');
   }
 
-  database.prepare(`
-    INSERT INTO voice_sessions (
-      session_id, device_id, app_id, language, started_at_ms,
-      model_id, model_version, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
-  `).run(
-    sessionId,
-    deviceId,
-    appId,
-    language,
-    startedAtMs,
-    modelId,
-    modelVersion
-  );
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    database.prepare(`
+      INSERT INTO voice_sessions (
+        session_id, device_id, app_id, language, started_at_ms,
+        model_id, model_version, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
+    `).run(
+      sessionId,
+      deviceId,
+      appId,
+      language,
+      startedAtMs,
+      modelId,
+      modelVersion
+    );
 
-  return withCreatedFlag(true, mapVoiceSession(database.prepare('SELECT * FROM voice_sessions WHERE session_id = ?').get(sessionId)), 'session');
+    if (startedAtMs >= 0 && modelId !== null) {
+      const dayKey = Math.floor(startedAtMs / DAY_MS);
+      database.prepare(`
+        INSERT INTO voice_model_daily_rollups (
+          day_key, model_id, model_version, session_count, last_started_at_ms
+        ) VALUES (?, ?, ?, 1, ?)
+        ON CONFLICT (day_key, model_id, model_version) DO UPDATE SET
+          session_count = session_count + 1,
+          last_started_at_ms = MAX(last_started_at_ms, excluded.last_started_at_ms)
+      `).run(dayKey, modelId, modelVersion ?? '', startedAtMs);
+    }
+
+    const inserted = database.prepare('SELECT * FROM voice_sessions WHERE session_id = ?').get(sessionId);
+    database.exec('COMMIT');
+    return withCreatedFlag(true, mapVoiceSession(inserted), 'session');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now()) {
@@ -374,6 +616,32 @@ export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now())
         SET ended_at_ms = MAX(COALESCE(ended_at_ms, ?), ?), status = 'completed'
         WHERE session_id = ?
       `).run(occurredAtMs, occurredAtMs, sessionId);
+    }
+
+    if (occurredAtMs >= 0) {
+      const dayKey = Math.floor(occurredAtMs / DAY_MS);
+      const sessionAdded = Number(
+        database.prepare('INSERT OR IGNORE INTO voice_daily_sessions (day_key, session_id) VALUES (?, ?)').run(dayKey, sessionId).changes
+      );
+      const transcriptInc = eventType === 'final_transcript' ? 1 : 0;
+      const correctionInc = correctedText !== null && correctedText.length > 0 ? 1 : 0;
+      const hasExactPair = finalText !== null && correctedText !== null;
+      const exactMatchCountInc = hasExactPair ? 1 : 0;
+      const exactMatchSumInc = hasExactPair && finalText === correctedText ? 1 : 0;
+
+      database.prepare(`
+        INSERT INTO voice_daily_rollups (
+          day_key, event_count, session_count, transcript_count,
+          correction_count, exact_match_sum, exact_match_count
+        ) VALUES (?, 1, ?, ?, ?, ?, ?)
+        ON CONFLICT (day_key) DO UPDATE SET
+          event_count = event_count + 1,
+          session_count = session_count + excluded.session_count,
+          transcript_count = transcript_count + excluded.transcript_count,
+          correction_count = correction_count + excluded.correction_count,
+          exact_match_sum = exact_match_sum + excluded.exact_match_sum,
+          exact_match_count = exact_match_count + excluded.exact_match_count
+      `).run(dayKey, sessionAdded, transcriptInc, correctionInc, exactMatchSumInc, exactMatchCountInc);
     }
 
     const inserted = database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId);
@@ -540,12 +808,29 @@ export function selectionSamples(database, { fromMs, toMs, limit }) {
   };
 }
 
-export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) {
-  const range = { from: Number(fromMs), to: Number(toMs) };
-  if (!Number.isFinite(range.from) || !Number.isFinite(range.to)) {
-    throw new TypeError('fromMs and toMs must be finite numbers');
+function splitUtcDayWindow(from, to) {
+  if (from < 0 || to <= from) {
+    return { useRollups: false };
   }
+  const fullStartDay = Math.ceil(from / DAY_MS);
+  const fullEndDayExclusive = Math.floor(to / DAY_MS);
+  if (fullStartDay >= fullEndDayExclusive) {
+    return { useRollups: false };
+  }
+  const fullStartMs = fullStartDay * DAY_MS;
+  const fullEndMs = fullEndDayExclusive * DAY_MS;
+  return {
+    useRollups: true,
+    fullStartDay,
+    fullEndDayExclusive,
+    fullStartMs,
+    fullEndMs,
+    hasLeftBoundary: from < fullStartMs,
+    hasRightBoundary: fullEndMs < to
+  };
+}
 
+function getRawStatistics(database, range) {
   const input = database.prepare(`
     SELECT
       COUNT(*) AS event_count,
@@ -584,8 +869,8 @@ export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) 
         GROUP BY occurred_at_ms / 86400000
         ORDER BY occurred_at_ms / 86400000
       `).all(
-        Math.floor(Math.ceil(range.from) / 86_400_000),
-        Math.floor((Math.ceil(range.to) - 1) / 86_400_000),
+        Math.floor(Math.ceil(range.from) / DAY_MS),
+        Math.floor((Math.ceil(range.to) - 1) / DAY_MS),
         range.from,
         range.to
       )
@@ -633,30 +918,344 @@ export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) 
   };
 }
 
-export function getOsmatOverview(database, { fromMs = 0, toMs = Date.now() } = {}) {
-  const statistics = getStatistics(database, { fromMs, toMs });
-  const inputModels = database.prepare(`
-    SELECT model_id, model_version,
+function queryInputBoundaryCounts(database, dayKey, fromMs, toMs) {
+  return database.prepare(`
+    SELECT
+      strftime('%Y-%m-%d', ? * 86400, 'unixepoch') AS day,
       COUNT(*) AS event_count,
-      MAX(occurred_at_ms) AS last_occurred_at_ms
+      COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
+      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
     FROM input_events
     WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
-      AND model_id IS NOT NULL
+  `).get(dayKey, fromMs, toMs);
+}
+
+function queryVoiceBoundaryCounts(database, dayKey, fromMs, toMs) {
+  return database.prepare(`
+    SELECT
+      strftime('%Y-%m-%d', ? * 86400, 'unixepoch') AS day,
+      COUNT(*) AS event_count,
+      COUNT(DISTINCT session_id) AS session_count,
+      COUNT(*) FILTER (WHERE event_type = 'final_transcript') AS transcript_count,
+      COALESCE(SUM(CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END), 0) AS correction_count,
+      COALESCE(SUM(CASE
+        WHEN final_text IS NOT NULL AND corrected_text IS NOT NULL
+        THEN CASE WHEN final_text = corrected_text THEN 1.0 ELSE 0.0 END
+      END), 0) AS exact_match_sum,
+      COUNT(CASE
+        WHEN final_text IS NOT NULL AND corrected_text IS NOT NULL
+        THEN CASE WHEN final_text = corrected_text THEN 1.0 ELSE 0.0 END
+      END) AS exact_match_count
+    FROM voice_events
+    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+  `).get(dayKey, fromMs, toMs);
+}
+
+function queryDistinctAcrossRollupAndBoundaries(database, { rollupTable, rawTable, column, extraRawCondition = '', window, range }) {
+  if (!window.hasLeftBoundary && !window.hasRightBoundary) {
+    return database.prepare(`
+      SELECT COUNT(DISTINCT ${column}) AS count
+      FROM ${rollupTable}
+      WHERE day_key >= ? AND day_key < ?
+    `).get(window.fullStartDay, window.fullEndDayExclusive).count;
+  }
+
+  const parts = [`SELECT ${column} FROM ${rollupTable} WHERE day_key >= ? AND day_key < ?`];
+  const params = [window.fullStartDay, window.fullEndDayExclusive];
+  const rawFilter = extraRawCondition ? ` AND ${extraRawCondition}` : '';
+
+  if (window.hasLeftBoundary) {
+    parts.push(`SELECT ${column} FROM ${rawTable} WHERE occurred_at_ms >= ? AND occurred_at_ms < ?${rawFilter}`);
+    params.push(range.from, window.fullStartMs);
+  }
+  if (window.hasRightBoundary) {
+    parts.push(`SELECT ${column} FROM ${rawTable} WHERE occurred_at_ms >= ? AND occurred_at_ms < ?${rawFilter}`);
+    params.push(window.fullEndMs, range.to);
+  }
+
+  return database.prepare(`SELECT COUNT(*) AS count FROM (${parts.join(' UNION ')})`).get(...params).count;
+}
+
+export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) {
+  const range = { from: Number(fromMs), to: Number(toMs) };
+  if (!Number.isFinite(range.from) || !Number.isFinite(range.to)) {
+    throw new TypeError('fromMs and toMs must be finite numbers');
+  }
+
+  const window = splitUtcDayWindow(range.from, range.to);
+  if (!window.useRollups) {
+    return getRawStatistics(database, range);
+  }
+
+  const inputRollupRows = database.prepare(`
+    SELECT
+      strftime('%Y-%m-%d', day_key * 86400, 'unixepoch') AS day,
+      event_count,
+      candidate_accepted_count,
+      completion_count,
+      correction_count,
+      personal_count,
+      mixed_count
+    FROM input_daily_rollups
+    WHERE day_key >= ? AND day_key < ?
+    ORDER BY day_key ASC
+  `).all(window.fullStartDay, window.fullEndDayExclusive);
+
+  const leftInput = window.hasLeftBoundary
+    ? queryInputBoundaryCounts(database, window.fullStartDay - 1, range.from, window.fullStartMs)
+    : null;
+  const rightInput = window.hasRightBoundary
+    ? queryInputBoundaryCounts(database, window.fullEndDayExclusive, window.fullEndMs, range.to)
+    : null;
+
+  let inputEventCount = 0;
+  let candidateAcceptedCount = 0;
+  let completionCount = 0;
+  let correctionCount = 0;
+  let personalCount = 0;
+  let mixedCount = 0;
+  const daily = [];
+
+  if (leftInput && leftInput.event_count > 0) {
+    inputEventCount += leftInput.event_count;
+    candidateAcceptedCount += leftInput.candidate_accepted_count;
+    completionCount += leftInput.completion_count;
+    correctionCount += leftInput.correction_count;
+    personalCount += leftInput.personal_count;
+    mixedCount += leftInput.mixed_count;
+    daily.push({ day: leftInput.day, event_count: leftInput.event_count });
+  }
+  for (const row of inputRollupRows) {
+    inputEventCount += row.event_count;
+    candidateAcceptedCount += row.candidate_accepted_count;
+    completionCount += row.completion_count;
+    correctionCount += row.correction_count;
+    personalCount += row.personal_count;
+    mixedCount += row.mixed_count;
+    daily.push({ day: row.day, event_count: row.event_count });
+  }
+  if (rightInput && rightInput.event_count > 0) {
+    inputEventCount += rightInput.event_count;
+    candidateAcceptedCount += rightInput.candidate_accepted_count;
+    completionCount += rightInput.completion_count;
+    correctionCount += rightInput.correction_count;
+    personalCount += rightInput.personal_count;
+    mixedCount += rightInput.mixed_count;
+    daily.push({ day: rightInput.day, event_count: rightInput.event_count });
+  }
+
+  const deviceCount = queryDistinctAcrossRollupAndBoundaries(database, {
+    rollupTable: 'input_daily_devices',
+    rawTable: 'input_events',
+    column: 'device_id',
+    window,
+    range
+  });
+  const appCount = queryDistinctAcrossRollupAndBoundaries(database, {
+    rollupTable: 'input_daily_apps',
+    rawTable: 'input_events',
+    column: 'app_id',
+    extraRawCondition: 'app_id IS NOT NULL',
+    window,
+    range
+  });
+
+  const voiceRollupRows = database.prepare(`
+    SELECT
+      strftime('%Y-%m-%d', day_key * 86400, 'unixepoch') AS day,
+      event_count,
+      session_count,
+      transcript_count,
+      correction_count,
+      exact_match_sum,
+      exact_match_count
+    FROM voice_daily_rollups
+    WHERE day_key >= ? AND day_key < ?
+    ORDER BY day_key ASC
+  `).all(window.fullStartDay, window.fullEndDayExclusive);
+
+  const leftVoice = window.hasLeftBoundary
+    ? queryVoiceBoundaryCounts(database, window.fullStartDay - 1, range.from, window.fullStartMs)
+    : null;
+  const rightVoice = window.hasRightBoundary
+    ? queryVoiceBoundaryCounts(database, window.fullEndDayExclusive, window.fullEndMs, range.to)
+    : null;
+
+  let voiceEventCount = 0;
+  let voiceCorrectionCount = 0;
+  let exactMatchSum = 0;
+  let exactMatchCount = 0;
+  const voiceDaily = [];
+
+  if (leftVoice && leftVoice.event_count > 0) {
+    voiceEventCount += leftVoice.event_count;
+    voiceCorrectionCount += leftVoice.correction_count;
+    exactMatchSum += leftVoice.exact_match_sum;
+    exactMatchCount += leftVoice.exact_match_count;
+    voiceDaily.push({
+      day: leftVoice.day,
+      session_count: leftVoice.session_count,
+      transcript_count: leftVoice.transcript_count,
+      correction_count: leftVoice.correction_count
+    });
+  }
+  for (const row of voiceRollupRows) {
+    voiceEventCount += row.event_count;
+    voiceCorrectionCount += row.correction_count;
+    exactMatchSum += row.exact_match_sum;
+    exactMatchCount += row.exact_match_count;
+    voiceDaily.push({
+      day: row.day,
+      session_count: row.session_count,
+      transcript_count: row.transcript_count,
+      correction_count: row.correction_count
+    });
+  }
+  if (rightVoice && rightVoice.event_count > 0) {
+    voiceEventCount += rightVoice.event_count;
+    voiceCorrectionCount += rightVoice.correction_count;
+    exactMatchSum += rightVoice.exact_match_sum;
+    exactMatchCount += rightVoice.exact_match_count;
+    voiceDaily.push({
+      day: rightVoice.day,
+      session_count: rightVoice.session_count,
+      transcript_count: rightVoice.transcript_count,
+      correction_count: rightVoice.correction_count
+    });
+  }
+
+  const voiceSessionCount = queryDistinctAcrossRollupAndBoundaries(database, {
+    rollupTable: 'voice_daily_sessions',
+    rawTable: 'voice_events',
+    column: 'session_id',
+    window,
+    range
+  });
+
+  return {
+    from_ms: range.from,
+    to_ms: range.to,
+    input: {
+      event_count: inputEventCount,
+      device_count: deviceCount,
+      app_count: appCount,
+      candidate_accepted_count: candidateAcceptedCount,
+      completion_count: completionCount,
+      correction_count: correctionCount,
+      personal_count: personalCount,
+      mixed_count: mixedCount
+    },
+    voice: {
+      event_count: voiceEventCount,
+      session_count: voiceSessionCount,
+      correction_count: voiceCorrectionCount,
+      exact_final_match_rate: exactMatchCount > 0 ? exactMatchSum / exactMatchCount : null
+    },
+    daily,
+    voice_daily: voiceDaily
+  };
+}
+
+function queryModelRollups(database, { rollupTable, rawTable, countCol, lastTimeCol, rawTimeCol, window, range }) {
+  if (!window.useRollups) {
+    return database.prepare(`
+      SELECT model_id, model_version,
+        COUNT(*) AS ${countCol},
+        MAX(${rawTimeCol}) AS ${lastTimeCol}
+      FROM ${rawTable}
+      WHERE ${rawTimeCol} >= ? AND ${rawTimeCol} < ?
+        AND model_id IS NOT NULL
+      GROUP BY model_id, model_version
+      ORDER BY ${lastTimeCol} DESC, model_id, model_version
+      LIMIT 100
+    `).all(range.from, range.to);
+  }
+
+  if (!window.hasLeftBoundary && !window.hasRightBoundary) {
+    return database.prepare(`
+      SELECT
+        model_id,
+        NULLIF(model_version, '') AS model_version,
+        SUM(${countCol}) AS ${countCol},
+        MAX(${lastTimeCol}) AS ${lastTimeCol}
+      FROM ${rollupTable}
+      WHERE day_key >= ? AND day_key < ?
+      GROUP BY model_id, model_version
+      ORDER BY ${lastTimeCol} DESC, model_id ASC, NULLIF(model_version, '') ASC
+      LIMIT 100
+    `).all(window.fullStartDay, window.fullEndDayExclusive);
+  }
+
+  const parts = [`
+    SELECT model_id, model_version, ${countCol}, ${lastTimeCol}
+    FROM ${rollupTable}
+    WHERE day_key >= ? AND day_key < ?
+  `];
+  const params = [window.fullStartDay, window.fullEndDayExclusive];
+
+  if (window.hasLeftBoundary) {
+    parts.push(`
+      SELECT model_id, COALESCE(model_version, '') AS model_version,
+        COUNT(*) AS ${countCol},
+        MAX(${rawTimeCol}) AS ${lastTimeCol}
+      FROM ${rawTable}
+      WHERE ${rawTimeCol} >= ? AND ${rawTimeCol} < ?
+        AND model_id IS NOT NULL
+      GROUP BY model_id, COALESCE(model_version, '')
+    `);
+    params.push(range.from, window.fullStartMs);
+  }
+  if (window.hasRightBoundary) {
+    parts.push(`
+      SELECT model_id, COALESCE(model_version, '') AS model_version,
+        COUNT(*) AS ${countCol},
+        MAX(${rawTimeCol}) AS ${lastTimeCol}
+      FROM ${rawTable}
+      WHERE ${rawTimeCol} >= ? AND ${rawTimeCol} < ?
+        AND model_id IS NOT NULL
+      GROUP BY model_id, COALESCE(model_version, '')
+    `);
+    params.push(window.fullEndMs, range.to);
+  }
+
+  return database.prepare(`
+    SELECT
+      model_id,
+      NULLIF(model_version, '') AS model_version,
+      SUM(${countCol}) AS ${countCol},
+      MAX(${lastTimeCol}) AS ${lastTimeCol}
+    FROM (${parts.join(' UNION ALL ')})
     GROUP BY model_id, model_version
-    ORDER BY last_occurred_at_ms DESC, model_id, model_version
+    ORDER BY ${lastTimeCol} DESC, model_id ASC, NULLIF(model_version, '') ASC
     LIMIT 100
-  `).all(Number(fromMs), Number(toMs));
-  const voiceModels = database.prepare(`
-    SELECT model_id, model_version,
-      COUNT(*) AS session_count,
-      MAX(started_at_ms) AS last_started_at_ms
-    FROM voice_sessions
-    WHERE started_at_ms >= ? AND started_at_ms < ?
-      AND model_id IS NOT NULL
-    GROUP BY model_id, model_version
-    ORDER BY last_started_at_ms DESC, model_id, model_version
-    LIMIT 100
-  `).all(Number(fromMs), Number(toMs));
+  `).all(...params);
+}
+
+export function getOsmatOverview(database, { fromMs = 0, toMs = Date.now() } = {}) {
+  const statistics = getStatistics(database, { fromMs, toMs });
+  const range = { from: statistics.from_ms, to: statistics.to_ms };
+  const window = splitUtcDayWindow(range.from, range.to);
+  const inputModels = queryModelRollups(database, {
+    rollupTable: 'input_model_daily_rollups',
+    rawTable: 'input_events',
+    countCol: 'event_count',
+    lastTimeCol: 'last_occurred_at_ms',
+    rawTimeCol: 'occurred_at_ms',
+    window,
+    range
+  });
+  const voiceModels = queryModelRollups(database, {
+    rollupTable: 'voice_model_daily_rollups',
+    rawTable: 'voice_sessions',
+    countCol: 'session_count',
+    lastTimeCol: 'last_started_at_ms',
+    rawTimeCol: 'started_at_ms',
+    window,
+    range
+  });
   const trainingDatasets = database.prepare(`
     SELECT dataset_version, as_of_ms, half_life_days,
       (SELECT COUNT(*) FROM training_samples s
@@ -667,8 +1266,8 @@ export function getOsmatOverview(database, { fromMs = 0, toMs = Date.now() } = {
   `).all();
   return {
     protocol: 'jizhu-input.osmat.v1',
-    from_ms: Number(fromMs),
-    to_ms: Number(toMs),
+    from_ms: range.from,
+    to_ms: range.to,
     statistics,
     input_models: inputModels,
     voice_models: voiceModels,

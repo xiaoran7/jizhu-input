@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- SQLite 新增按 UTC 自然日增量维护的聚合表（`input_daily_rollups`、`input_daily_devices`、`input_daily_apps`、`voice_daily_rollups`、`voice_daily_sessions`、`input_model_daily_rollups`、`voice_model_daily_rollups`）与迁移标记表 `rollup_meta`：写入输入事件、创建语音会话及写入语音事件时在同一事务内原子更新日汇总并跳过幂等重复或冲突请求，启动打开既有数据库时一次性回填历史汇总；`getStatistics` 与 `getOsmatOverview` 将非负时间窗口拆分为整日汇总与至多两段原始表边界切片（跨日去重、精确匹配率加权合并及 `NULL` 模型版本分组保持等价），无完整自然日或起始时间为负时回退至原始表覆盖索引查询，并补充等价性、排序截断与旧库迁移回归测试。
 - SQLite 为输入事件与语音事件增加覆盖表达式索引及时间列前置的按模型部分覆盖索引，清理前缀冗余的 `idx_input_events_occurred_at` 与 `idx_voice_events_occurred_at` 单列索引，改写统计与 Osmat 概览查询以消除回表、重复 JSON 解析、逐行 `strftime` 与 `daily_input` 分组临时 B-tree（负时间戳保留原有 `strftime` 回退），并补充索引、查询计划与边界等价回归测试。
 - Windows 听写仅对无修饰键的功能键、锁定键（CapsLock/NumLock/ScrollLock）、媒体与浏览器键、截屏/暂停/打印/休眠键及左右 Ctrl/Alt 放行而不取消当前会话（带修饰键的组合如 `Ctrl+F5`、`Alt+F4` 立即取消听写）；改稿阶段支持 `` ` ``、`~`、`{`、`|`、`}` 以及大写锁定下直接输入 ASCII 字母（保留未按 Shift 的 `【`、`、`、`】` 与导航删除键）；语音模型加载期间按 Enter 作为安全空操作不再提前发送 `stop` 导致误报麦克风或模型错误。
 - Windows TSF `Runtime` 加载时缓存 `app_id`、`device_id` 和 `model_version`，将个人历史恢复延迟至首次组词按键并仅逆向解析尾部最近 200 条记录，按账本 `mtime`/`size`（单次 `GetFileAttributesExW`）增量同步跨进程更新并按版本号在同进程多 `Editor` 间同步；选词账本写入改为有界内存缓冲，按 16 条/8 KiB 阈值、候选窗空闲定时器、`Deactivate()` 或 `Runtime` 析构单次刷盘，写入失败时保留待刷批次重试（超出 64 KiB 硬上限时淘汰最旧整行），`Deactivate()` 刷盘后释放 `Runtime` 避免 `rime.dll` 常驻锁文件。
