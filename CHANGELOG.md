@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Android 输入法新增纯 Java 听写状态辅助类 `DictationState`，在 `onCreateInputView()` 重建输入视图前快照当前听写草稿文本与经边界钳制的选区位置并在新建 `EditText` 后恢复，同时在 `refresh()` 中统一同步 `draft` 可见性/可编辑态与 `keys` 可见性；`onStartInput()` 仅在同一带有效字段标识（`fieldId` 非 `0`/`View.NO_ID` 或 `fieldName` 非空）的 `FieldKey` 非直输重启（`restarting && !policy.directOnly() && sameField`）时保留活跃听写（跨字段、空字段或无字段标识重启时保守清空草稿，避免误提交到其他输入框），策略不变且有听写会话时保留组词，策略变化（如普通模式切入无痕模式）时快照草稿并调用 `reset()`/`clearRime()` 同步 Rime 学习策略且保留草稿与选区，`onFinishInputView(false)` 仅停止活跃录音以防后台继续采集音频并保留未确认的听写草稿，补充 `DictationStateTest` 单元测试。
 - Windows 候选窗将换行提示宽度纳入卡片初始宽度计算（受 `limit` 上限约束）并将提示文本绘制矩形限制在卡片内边距范围内，避免窄屏或高 DPI 下补全与纠错提示溢出圆角边框并在位图边缘截断，同时补充 `popup_layout_test.cpp` 单元测试并接入 `windows-tsf/build.ps1 -Test`。
 - SQLite 为输入事件与语音事件增加覆盖表达式索引及时间列前置的按模型部分覆盖索引，清理前缀冗余的 `idx_input_events_occurred_at` 与 `idx_voice_events_occurred_at` 单列索引，改写统计与 Osmat 概览查询以消除回表、重复 JSON 解析、逐行 `strftime` 与 `daily_input` 分组临时 B-tree（负时间戳保留原有 `strftime` 回退），并补充索引、查询计划与边界等价回归测试。
 - Windows 听写仅对无修饰键的功能键、锁定键（CapsLock/NumLock/ScrollLock）、媒体与浏览器键、截屏/暂停/打印/休眠键及左右 Ctrl/Alt 放行而不取消当前会话（带修饰键的组合如 `Ctrl+F5`、`Alt+F4` 立即取消听写）；改稿阶段支持 `` ` ``、`~`、`{`、`|`、`}` 以及大写锁定下直接输入 ASCII 字母（保留未按 Shift 的 `【`、`、`、`】` 与导航删除键）；语音模型加载期间按 Enter 作为安全空操作不再提前发送 `stop` 导致误报麦克风或模型错误。
