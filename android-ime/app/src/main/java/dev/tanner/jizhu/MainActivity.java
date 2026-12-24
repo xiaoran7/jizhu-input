@@ -16,7 +16,6 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -45,15 +44,13 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         ui = new Ui(this);
         events = JizhuEventReporter.get(this);
+        int cream = getColor(R.color.jizhu_cream);
+        WindowInsetsHelper.applyLegacySystemBarColors(getWindow(), cream);
         var root = new FrameLayout(this);
-        root.setBackgroundColor(getColor(R.color.jizhu_cream));
+        root.setBackgroundColor(cream);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int bottom = insets.getSystemWindowInsetBottom();
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                bottom = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()).bottom;
-            }
-            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                    insets.getSystemWindowInsetRight(), bottom);
+            WindowInsetsHelper.Edges edges = WindowInsetsHelper.activityInsets(insets);
+            v.setPadding(edges.left(), edges.top(), edges.right(), edges.bottom());
             return insets;
         });
         ScrollView scroll = new ScrollView(this);
