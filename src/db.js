@@ -459,12 +459,12 @@ export function listVoiceEvents(database, sessionId, { fromMs = 0, toMs = Date.n
   const rows = database.prepare(`
     SELECT * FROM voice_events
     WHERE session_id = ? AND occurred_at_ms >= ? AND occurred_at_ms < ?
-    ORDER BY occurred_at_ms, CASE event_type
+    ORDER BY occurred_at_ms ASC, CASE event_type
       WHEN 'partial_transcript' THEN 0
       WHEN 'final_transcript' THEN 1
       WHEN 'user_correction' THEN 2
       WHEN 'session_completed' THEN 3
-      ELSE 4 END, rowid
+      ELSE 4 END ASC, event_id ASC
     LIMIT ?
   `).all(sessionId, Number(fromMs), Number(toMs), limit);
   return rows.map(mapVoiceEvent);
