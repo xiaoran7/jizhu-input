@@ -1087,6 +1087,36 @@ int wmain(int argc, wchar_t** argv) {
     assert(first.contents().ends_with(L"““"));
     for (WPARAM nav : {VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN}) press(nav, false);
     assert(popup().empty());
+    // Non-typing system, volume, media, lock, browser, and launch keys pass through without resetting Editor.
+    const WPARAM passthrough_keys[] = {
+        VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP,
+        VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_MEDIA_PLAY_PAUSE,
+        VK_NUMLOCK, VK_SCROLL, VK_SNAPSHOT, VK_PAUSE, VK_PRINT, VK_SLEEP,
+        VK_BROWSER_BACK, VK_BROWSER_HOME, VK_LAUNCH_MAIL, VK_LAUNCH_APP2
+    };
+    type("TUCENG");
+    press(VK_DOWN);
+    for (WPARAM key : passthrough_keys) {
+        press(key, false);
+        assert(popup().find(L"选中 2") != std::wstring::npos);
+    }
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"涂层"));
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    for (WPARAM key : passthrough_keys) press(key, false);
+    shift(true);
+    press(VK_OEM_7);
+    shift(false);
+    assert(first.contents().ends_with(L"涂层“”"));
+    press(VK_OEM_7);
+    for (WPARAM key : passthrough_keys) press(key, false);
+    press(VK_OEM_7);
+    assert(first.contents().ends_with(L"涂层“”‘’"));
+    press('3', false);
+    for (WPARAM key : passthrough_keys) press(key, false);
+    press(VK_OEM_PERIOD, false);
     // English context must not leak across focus loss or idle shortcut reset.
     type("HELLO ");
     assert(first.contents().ends_with(L"hello "));
