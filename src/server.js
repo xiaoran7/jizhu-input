@@ -96,10 +96,26 @@ function queryLimit(url, defaultValue, maximum) {
   return value;
 }
 
+function parseQueryTimestamp(rawValue, fieldName) {
+  if (rawValue === null || rawValue === undefined) return null;
+  const trimmed = rawValue.trim();
+  if (trimmed === '') return null;
+  if (/^-?\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed);
+    if (!Number.isSafeInteger(numeric)) {
+      throw new TypeError(`${fieldName} must be an ISO timestamp or milliseconds`);
+    }
+    return parseTimestamp(numeric === 0 ? 0 : numeric, fieldName);
+  }
+  return parseTimestamp(trimmed, fieldName);
+}
+
 function queryRange(url) {
+  const fromMs = parseQueryTimestamp(url.searchParams.get('from'), 'from');
+  const toMs = parseQueryTimestamp(url.searchParams.get('to'), 'to');
   return {
-    fromMs: url.searchParams.has('from') ? parseTimestamp(url.searchParams.get('from'), 'from') : 0,
-    toMs: url.searchParams.has('to') ? parseTimestamp(url.searchParams.get('to'), 'to') : Date.now()
+    fromMs: fromMs ?? 0,
+    toMs: toMs ?? Date.now()
   };
 }
 
