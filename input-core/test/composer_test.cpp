@@ -1,0 +1,377 @@
+#include "composer.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct FakeRimeState {
+    RimeSessionId mainSession = 1;
+    RimeSessionId nextSession = 2;
+    bool mainIssued = false;
+    std::string input;
+    std::string preedit;
+    size_t caret = 0;
+    std::vector<std::string> candidates;
+    std::string pendingCommit;
+    std::vector<int> iteratorStarts;
+    std::vector<size_t> selectedNativeIndices;
+
+    void resetComposition() {
+        input.clear();
+        caret = 0;
+        pendingCommit.clear();
+    }
+};
+
+struct FakeIterator {
+    FakeRimeState* state = nullptr;
+    int nextIndex = 0;
+};
+
+FakeRimeState* g_state = nullptr;
+
+RimeSessionId fakeCreateSession() {
+    if (!g_state) return 0;
+    if (!g_state->mainIssued) {
+        g_state->mainIssued = true;
+        return g_state->mainSession;
+    }
+    return g_state->nextSession++;
+}
+
+Bool fakeDestroySession(RimeSessionId) { return True; }
+
+Bool fakeGetCurrentSchema(RimeSessionId, char* schemaId, size_t bufferSize) {
+    const char* name = "jizhu";
+    if (!schemaId || bufferSize <= std::strlen(name)) return False;
+    std::strcpy(schemaId, name);
+    return True;
+}
+
+Bool fakeSelectSchema(RimeSessionId, const char*) { return True; }
+
+const char* fakeGetVersion() { return "fake-rime-1.0"; }
+
+size_t fakeGetCaretPos(RimeSessionId) { return g_state ? g_state->caret : 0; }
+
+void fakeSetCaretPos(RimeSessionId, size_t pos) {
+    if (!g_state) return;
+    g_state->caret = std::min(pos, g_state->input.size());
+}
+
+Bool fakeProcessKey(RimeSessionId, int keycode, int) {
+    if (!g_state) return False;
+    if (keycode == 0xff08) {
+        if (g_state->caret == 0) return False;
+        g_state->input.erase(g_state->caret - 1, 1);
+        --g_state->caret;
+        return True;
+    }
+    if (keycode == 0xffff) {
+        if (g_state->caret >= g_state->input.size()) return False;
+        g_state->input.erase(g_state->caret, 1);
+        return True;
+    }
+    if (keycode >= 32 && keycode < 127) {
+        g_state->input.insert(g_state->caret, 1, static_cast<char>(keycode));
+        ++g_state->caret;
+        return True;
+    }
+    return False;
+}
+
+Bool fakeSelectCandidate(RimeSessionId, size_t index) {
+    if (!g_state || index >= g_state->candidates.size()) return False;
+    g_state->selectedNativeIndices.push_back(index);
+    g_state->pendingCommit = g_state->candidates[index];
+    return True;
+}
+
+Bool fakeCommitComposition(RimeSessionId) { return True; }
+
+Bool fakeGetCommit(RimeSessionId, RimeCommit* commit) {
+    if (!g_state || !commit || g_state->pendingCommit.empty()) return False;
+    commit->text = g_state->pendingCommit.data();
+    return True;
+}
+
+Bool fakeFreeCommit(RimeCommit* commit) {
+    if (commit) commit->text = nullptr;
+    return True;
+}
+
+void fakeClearComposition(RimeSessionId) {
+    if (g_state) g_state->resetComposition();
+}
+
+Bool fakeCandidateListFromIndex(RimeSessionId, RimeCandidateListIterator* it, int index) {
+    if (!g_state || !it || index < 0) return False;
+    g_state->iteratorStarts.push_back(index);
+    it->ptr = new FakeIterator{g_state, index};
+    it->index = -1;
+    it->candidate.text = nullptr;
+    it->candidate.comment = nullptr;
+    return True;
+}
+
+Bool fakeCandidateListNext(RimeCandidateListIterator* it) {
+    if (!it || !it->ptr) return False;
+    auto* fake = static_cast<FakeIterator*>(it->ptr);
+    if (fake->nextIndex < 0 || static_cast<size_t>(fake->nextIndex) >= fake->state->candidates.size()) {
+        return False;
+    }
+    it->index = fake->nextIndex;
+    it->candidate.text = fake->state->candidates[static_cast<size_t>(fake->nextIndex)].data();
+    ++fake->nextIndex;
+    return True;
+}
+
+void fakeCandidateListEnd(RimeCandidateListIterator* it) {
+    if (!it || !it->ptr) return;
+    delete static_cast<FakeIterator*>(it->ptr);
+    it->ptr = nullptr;
+}
+
+Bool fakeSetInput(RimeSessionId, const char*) { return False; }
+
+Bool fakeGetContext(RimeSessionId, RimeContext* ctx) {
+    if (!g_state || !ctx) return False;
+    ctx->composition.sel_start = 0;
+    ctx->composition.cursor_pos = static_cast<int>(g_state->preedit.size());
+    ctx->composition.length = static_cast<int>(g_state->preedit.size());
+    ctx->composition.preedit = g_state->preedit.data();
+    ctx->menu.num_candidates = 0;
+    ctx->commit_text_preview = nullptr;
+    return True;
+}
+
+Bool fakeFreeContext(RimeContext*) { return True; }
+
+const char* fakeGetInput(RimeSessionId) {
+    return g_state ? g_state->input.c_str() : "";
+}
+
+RimeApi makeFakeApi() {
+    RimeApi api{};
+    api.create_session = fakeCreateSession;
+    api.destroy_session = fakeDestroySession;
+    api.get_current_schema = fakeGetCurrentSchema;
+    api.select_schema = fakeSelectSchema;
+    api.get_version = fakeGetVersion;
+    api.get_caret_pos = fakeGetCaretPos;
+    api.set_caret_pos = fakeSetCaretPos;
+    api.process_key = fakeProcessKey;
+    api.select_candidate = fakeSelectCandidate;
+    api.commit_composition = fakeCommitComposition;
+    api.get_commit = fakeGetCommit;
+    api.free_commit = fakeFreeCommit;
+    api.clear_composition = fakeClearComposition;
+    api.candidate_list_from_index = fakeCandidateListFromIndex;
+    api.candidate_list_next = fakeCandidateListNext;
+    api.candidate_list_end = fakeCandidateListEnd;
+    api.set_input = fakeSetInput;
+    api.get_context = fakeGetContext;
+    api.free_context = fakeFreeContext;
+    api.get_input = fakeGetInput;
+    return api;
+}
+
+std::vector<std::string> makeCandidates(size_t count) {
+    std::vector<std::string> items;
+    items.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        items.push_back("c" + std::to_string(i));
+    }
+    return items;
+}
+
+void typeString(jizhu::Composer& composer, const std::string& text) {
+    for (char ch : text) {
+        assert(composer.key(static_cast<unsigned char>(ch)));
+    }
+}
+
+void testPage2DeduplicationAndSelectIndexMapping() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = makeCandidates(22);  // c0..c21
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // Promote c10 (exact, preferred) and c12 (completion, secondary) on page 1.
+    composer.history.remember("jizhu", "c10");
+    composer.history.remember("jizhu", "c10");
+    composer.history.remember("jizhushuru", "c12");
+
+    typeString(composer, "jizhu");
+    state.iteratorStarts.clear();
+
+    auto page1 = composer.view();
+    assert(!page1.previous);
+    assert(page1.next);
+    assert((page1.candidates == std::vector<std::string>{
+        "c10", "c12", "c0", "c1", "c2", "c3", "c4", "c5", "c6"}));
+
+    // Page forward to page 2: c10 (index 10) and c12 (index 12) must be skipped.
+    composer.page(false);
+    assert(state.iteratorStarts.size() == 1);
+    assert(state.iteratorStarts[0] == 10);
+
+    auto page2 = composer.view();
+    assert(page2.previous);
+    assert(page2.next);
+    assert((page2.candidates == std::vector<std::string>{
+        "c7", "c8", "c9", "c11", "c13", "c14", "c15", "c16", "c17"}));
+
+    // Backward pagination and re-entering page 2 must preserve page contents and cursor_.
+    composer.page(true);
+    auto backToPage1 = composer.view();
+    assert(!backToPage1.previous);
+    assert(backToPage1.next);
+    assert(backToPage1.candidates == page1.candidates);
+
+    composer.page(false);
+    auto page2Again = composer.view();
+    assert(page2Again.candidates == page2.candidates);
+    assert(state.iteratorStarts.size() == 2);
+    assert(state.iteratorStarts[1] == 19);
+
+    // Page forward to page 3: starts from native index 19 after lookahead c18.
+    composer.page(false);
+    auto page3 = composer.view();
+    assert(page3.previous);
+    assert(!page3.next);
+    assert((page3.candidates == std::vector<std::string>{"c18", "c19", "c20", "c21"}));
+
+    // Selecting "c19" (slot 1 on page 3) must map to absolute native index 19.
+    assert(composer.select(1));
+    assert(state.selectedNativeIndices.size() == 1);
+    assert(state.selectedNativeIndices[0] == 19);
+    assert(composer.takeCommit() == "c19");
+}
+
+void testDuplicateAtEndOfListSetsNextFalse() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = makeCandidates(17);  // c0..c16
+    state.candidates.push_back("末词");     // native index 17
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    composer.history.remember("jizhu", "末词");
+    composer.history.remember("jizhu", "末词");
+
+    typeString(composer, "jizhu");
+
+    auto page1 = composer.view();
+    assert(!page1.previous);
+    assert(page1.next);
+    assert((page1.candidates == std::vector<std::string>{
+        "末词", "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"}));
+
+    // Page 2 fills c8..c16 (9 items), then inspects index 17 ("末词"), skips it,
+    // and exhausts the iterator so view().next must be false.
+    composer.page(false);
+    auto page2 = composer.view();
+    assert(page2.previous);
+    assert(!page2.next);
+    assert((page2.candidates == std::vector<std::string>{
+        "c8", "c9", "c10", "c11", "c12", "c13", "c14", "c15", "c16"}));
+
+    // Further forward paging is a no-op and must not produce an empty page.
+    composer.page(false);
+    assert(composer.view().candidates == page2.candidates);
+
+    // Selecting "c16" (slot 8 on page 2) maps to absolute native index 16.
+    assert(composer.select(8));
+    assert(state.selectedNativeIndices.size() == 1);
+    assert(state.selectedNativeIndices[0] == 16);
+    assert(composer.takeCommit() == "c16");
+}
+
+void testEarlyReturnProtectingFirstNativeNotRecordedAsPromoted() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = makeCandidates(11);  // c0..c10
+    state.candidates.push_back("c0");       // native index 11 repeats c0
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // Secondary completion suggestion ("c0") matches choices_[0] (native 0).
+    // Composer::add must return early without promoting or recording "c0".
+    composer.history.remember("jizhushuru", "c0");
+
+    typeString(composer, "jizhu");
+
+    auto page1 = composer.view();
+    assert((page1.candidates == std::vector<std::string>{
+        "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"}));
+
+    composer.page(false);
+    auto page2 = composer.view();
+    assert((page2.candidates == std::vector<std::string>{"c9", "c10", "c0"}));
+
+    // Going back to page 1 and selecting slot 0 must still invoke native candidate 0.
+    composer.page(true);
+    assert(composer.select(0));
+    assert(state.selectedNativeIndices.size() == 1);
+    assert(state.selectedNativeIndices[0] == 0);
+    assert(composer.takeCommit() == "c0");
+}
+
+void testRefreshClearsPromotedState() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = makeCandidates(13);  // c0..c12
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    composer.history.remember("jizhu", "c10");
+    composer.history.remember("jizhu", "c10");
+
+    typeString(composer, "jizhu");
+    composer.page(false);
+    auto page2Jizhu = composer.view();
+    assert(std::find(page2Jizhu.candidates.begin(), page2Jizhu.candidates.end(), "c10") ==
+           page2Jizhu.candidates.end());
+
+    // Clearing and typing a different spelling without history must not suppress "c10".
+    composer.clear();
+    state.preedit = "ni hao";
+    typeString(composer, "nihao");
+    composer.page(false);
+    auto page2Nihao = composer.view();
+    assert((page2Nihao.candidates == std::vector<std::string>{"c9", "c10", "c11", "c12"}));
+}
+
+}  // namespace
+
+int main() {
+    testPage2DeduplicationAndSelectIndexMapping();
+    testDuplicateAtEndOfListSetsNextFalse();
+    testEarlyReturnProtectingFirstNativeNotRecordedAsPromoted();
+    testRefreshClearsPromotedState();
+    std::cout << "All input-core composer tests passed!\n";
+    return 0;
+}
