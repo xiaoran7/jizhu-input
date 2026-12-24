@@ -856,9 +856,22 @@ public final class JizhuInputMethodService extends InputMethodService {
         voiceButton.setVisibility(direct ? View.GONE : View.VISIBLE);
     }
 
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (shouldReleaseVoiceModel(level)) Dictation.releaseModel();
+    }
+
+    @SuppressWarnings("deprecation") // Keep RUNNING_LOW/CRITICAL for API 26-33 alongside BACKGROUND on API 34+.
+    static boolean shouldReleaseVoiceModel(int level) {
+        return level >= TRIM_MEMORY_BACKGROUND
+                || level == TRIM_MEMORY_RUNNING_LOW
+                || level == TRIM_MEMORY_RUNNING_CRITICAL;
+    }
+
     @Override public void onDestroy() {
         destroyed = true;
         cancelVoice();
+        Dictation.releaseModel();
         super.onDestroy();
     }
 }
