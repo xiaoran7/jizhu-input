@@ -101,6 +101,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private String suggestion;
     private EditText draft;
     private boolean listening;
+    private final DictationState dictation = new DictationState();
 
     @Override public void onCreate() {
         super.onCreate();
@@ -129,12 +130,16 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
         int inputType = info == null ? InputType.TYPE_NULL : info.inputType;
+        InputPolicy previousPolicy = policy;
+        InputPolicy.FieldKey previousField = activeField;
         InputPolicy nextPolicy = InputPolicy.classify(info);
         InputPolicy.FieldKey nextField = InputPolicy.FieldKey.of(info);
         fieldChinese = nextPolicy.resolveFieldChinese(
-                preferChinese, restarting, policy, activeField, nextField, fieldChinese);
+                preferChinese, restarting, previousPolicy, previousField, nextField, fieldChinese);
         policy = nextPolicy;
         activeField = nextField;
+        boolean sameField = DictationState.isSameKnownField(previousField, nextField);
+        boolean policyChanged = !nextPolicy.equals(previousPolicy);
         boolean numeric = InputPolicy.isNumericClass(inputType);
         passwordField = policy.directOnly() && KeyTouch.isPasswordInputType(inputType);
         session = UUID.randomUUID().toString();
@@ -142,7 +147,17 @@ public final class JizhuInputMethodService extends InputMethodService {
         showingPanel = shift = locked = moreSymbols = false;
         symbols = numeric;
         cancelKeyInteractions();
-        cancelVoice();
+        if (DictationState.shouldCancelOnStartInput(restarting, policy.directOnly(), sameField)) {
+            cancelVoice();
+        } else if (DictationState.shouldClearCompositionOnStartInput(
+                restarting, policy.directOnly(), sameField, recording != null, transcript != null, policyChanged)) {
+            snapshotDraft();
+            if (policy.noLearning()) suggestion = null;
+            reset();
+        } else if (policy.noLearning() && suggestion != null) {
+            suggestion = null;
+            refresh();
+        }
         if (keys != null) updateKeyboard();
     }
 
@@ -169,7 +184,12 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onFinishInputView(boolean finishingInput) {
         cancelKeyInteractions();
-        cancelVoice();
+        switch (DictationState.finishViewAction(finishingInput, recording != null, transcript != null)) {
+            case CANCEL_ALL -> cancelVoice();
+            case STOP_RECORDING -> stopRecording();
+            case PRESERVE -> snapshotDraft();
+            case NONE -> reset();
+        }
         super.onFinishInputView(finishingInput);
     }
 
@@ -234,6 +254,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public View onCreateInputView() {
+        snapshotDraft();
         cancelKeyInteractions();
         letterRowResetters.clear();
         symbolRowResetters.clear();
@@ -252,21 +273,24 @@ public final class JizhuInputMethodService extends InputMethodService {
         });
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xfff5f9ff, 0xffe8effd, 0xfff6f6ff}));
+        boolean landscape = isLandscape();
+        int toolbarHeightDp = ImeLayout.toolbarHeightDp(landscape);
+        int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
         draft = new EditText(this);
         draft.setShowSoftInputOnFocus(false);
         draft.setSaveEnabled(false);
-        draft.setTextSize(18);
+        ui.applyImeTextSize(draft, 18, candidateHeightDp);
         draft.setTextColor(INK);
         draft.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
         draft.setMaxLines(3);
         draft.setBackground(ui.surface(PAPER, 10));
         draft.setVisibility(View.GONE);
+        applyDraftState();
         root.addView(draft, -1, -2);
-        boolean landscape = isLandscape();
         toolbar = ui.row();
         toolbar.setPadding(ui.dp(8), 0, ui.dp(4), 0);
-        initToolbar();
-        root.addView(toolbar, -1, ui.dp(ImeLayout.toolbarHeightDp(landscape)));
+        initToolbar(landscape);
+        root.addView(toolbar, -1, ui.dp(toolbarHeightDp));
         candidateStrip = new CandidateStrip(ui, root, landscape, key -> step(key, -1), this::reset);
         keys = ui.column();
         keys.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
@@ -274,13 +298,15 @@ public final class JizhuInputMethodService extends InputMethodService {
             @Override public void onViewDetachedFromWindow(View v) { cancelKeyInteractions(); }
         });
         root.addView(keys);
-        keyPreview = new KeyPreviewPopup(ui, keys, () -> passwordField);
+        int keyHeightDp = keyHeight();
+        keyPreview = new KeyPreviewPopup(ui, keys, keyHeightDp, () -> passwordField);
         initKeys();
-        panel = new Symbols(ui, this::punctuation, () -> {
+        int panelHeightDp = toolbarHeightDp + 4 * (keyHeightDp + 6);
+        panel = new Symbols(ui, panelHeightDp, this::punctuation, () -> {
             showingPanel = false;
             refresh();
         });
-        int height = ui.dp(ImeLayout.toolbarHeightDp(landscape)) + 4 * (ui.dp(keyHeight()) + 2 * ui.dp(3));
+        int height = ui.dp(toolbarHeightDp) + 4 * (ui.dp(keyHeightDp) + 2 * ui.dp(3));
         root.addView(panel.root, -1, height);
         updateKeyboard();
         refresh();
@@ -342,7 +368,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 cancelShiftLongPress = shiftHandle.onOtherKeyDown();
             }
             for (char keyChar : LETTERS[row].toCharArray()) {
-                Button key = ui.keyButton("", KEY, 21, null);
+                Button key = ui.imeKeyButton("", KEY, 21, keyHeight(), null);
                 hints.add(hinted(line, key, letterRowResetters, v -> pressLetter(keyChar)));
                 letterKeys[letterIndex++] = key;
             }
@@ -384,7 +410,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 v -> openPanel(chineseMarks() ? Symbols.Category.CHINESE : Symbols.Category.ENGLISH));
         symbolsKey = addTouchDownKey(controls, "123", ImeLayout.SYMBOLS_KEY_WEIGHT, ACTION, false,
                 controlRowResetters, v -> toggleSymbols());
-        comma = ui.keyButton(",", KEY, 21, null);
+        comma = ui.imeKeyButton(",", KEY, 21, keyHeight(), null);
         period = hinted(controls, comma, controlRowResetters, v -> punctuation(comma.getText().toString()));
         spaceKey = addKey(controls, "", ImeLayout.SPACE_KEY_WEIGHT, KEY, v -> {
             if (!spaceKeyState.shouldRunClick()) return;
@@ -446,9 +472,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         cell.setElevation(ui.dp(1));
         key.setBackground(ui.ripple(0, 7));
         cell.addView(key, -1, -1);
-        var hint = ui.label("", isLandscape() ? 8 : 10);
+        boolean landscape = isLandscape();
+        var hint = ui.imeLabel("", landscape ? 8 : 10, landscape ? 13 : 16);
         hint.setTextColor(0xff9298a5);
-        hint.setIncludeFontPadding(false);
         hint.setGravity(Gravity.CENTER);
         cell.addView(hint, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         resetters.add(ui.attachHintedKey(key, tap, keyPreview, settlePendingKeys));
@@ -623,11 +649,12 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private Ui.KeyButton addKey(LinearLayout line, String title, float weight, int color, View.OnClickListener click) {
         int size = title.length() == 1 ? 21 : 15;
-        Ui.KeyButton key = ui.keyButton(title, color, size, click);
+        int heightDp = keyHeight();
+        Ui.KeyButton key = ui.imeKeyButton(title, color, size, heightDp, click);
         key.setTextColor(TEXT);
         key.setElevation(ui.dp(1));
         key.setBackground(ui.ripple(color, 7));
-        line.addView(key, ui.cell(weight, keyHeight()));
+        line.addView(key, ui.cell(weight, heightDp));
         return key;
     }
 
@@ -787,6 +814,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void replaceDraft(String text) {
+        if (draft == null) return;
         suggestion = null;
         int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
         int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
@@ -796,7 +824,42 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         draft.getText().replace(from, to, text);
         draft.setSelection(from + text.length());
+        snapshotDraft();
         refresh();
+    }
+
+    private void snapshotDraft() {
+        if (draft == null || !DictationState.isActive(recording != null, transcript != null)) return;
+        CharSequence text = draft.getText();
+        dictation.snapshot(text == null ? "" : text, draft.getSelectionStart(), draft.getSelectionEnd());
+    }
+
+    private void applyDraftState() {
+        if (draft == null || !DictationState.isActive(recording != null, transcript != null)) return;
+        draft.setText(dictation.text());
+        int start = dictation.selectionStart();
+        int end = dictation.selectionEnd();
+        if (start == end) draft.setSelection(start);
+        else draft.setSelection(start, end);
+    }
+
+    private static int toAndroidVisibility(DictationState.Visibility visibility) {
+        return switch (visibility) {
+            case VISIBLE -> View.VISIBLE;
+            case INVISIBLE -> View.INVISIBLE;
+            case GONE -> View.GONE;
+        };
+    }
+
+    private void syncDraftViews() {
+        DictationState.ViewState viewState = DictationState.viewState(recording != null, transcript != null);
+        if (draft != null) {
+            draft.setVisibility(toAndroidVisibility(viewState.draftVisibility()));
+            draft.setEnabled(viewState.draftEnabled());
+        }
+        if (keys != null) {
+            keys.setVisibility(showingPanel ? View.GONE : toAndroidVisibility(viewState.keysVisibility()));
+        }
     }
 
     private void startVoice() {
@@ -809,14 +872,15 @@ public final class JizhuInputMethodService extends InputMethodService {
         recording = new Dictation();
         listening = false;
         cancelKeyInteractions();
-        draft.setText("正在加载离线模型…");
-        draft.setVisibility(View.VISIBLE);
-        draft.setEnabled(false);
-        keys.setVisibility(View.INVISIBLE);
+        dictation.setText("正在加载离线模型…");
+        if (draft != null) draft.setText(dictation.text());
         refresh();
         recording.start(getApplicationContext(), partial -> {
-            draft.setText(partial);
-            draft.setSelection(draft.length());
+            dictation.setText(partial);
+            if (draft != null) {
+                draft.setText(partial);
+                draft.setSelection(draft.length());
+            }
             if (!listening) {
                 listening = true;
                 refresh();
@@ -828,16 +892,18 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
             recording = null;
             transcript = result;
-            draft.setEnabled(true);
-            draft.setText(result.text());
-            draft.setSelection(draft.length());
-            keys.setVisibility(View.VISIBLE);
-            updateKeyboard();
+            dictation.setText(result.text());
+            if (draft != null) {
+                draft.setText(result.text());
+                draft.setSelection(draft.length());
+            }
+            if (keys != null) updateKeyboard();
             refresh();
             if (!policy.noLearning()) {
                 EditorInfo info = getCurrentInputEditorInfo();
                 JizhuEventReporter.get(this).suggest(info == null ? null : info.packageName, result.text(), match -> {
-                    if (policy.noLearning() || transcript != result || !draft.getText().toString().equals(result.text())) return;
+                    if (policy.noLearning() || transcript != result || draft == null
+                            || !draft.getText().toString().equals(result.text())) return;
                     suggestion = match;
                     refresh();
                 });
@@ -850,23 +916,36 @@ public final class JizhuInputMethodService extends InputMethodService {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
     }
 
+    private void stopRecording() {
+        if (recording != null) recording.cancel();
+        recording = null;
+        listening = false;
+        if (transcript == null) {
+            dictation.clear();
+            if (draft != null) draft.setText("");
+            reset();
+        } else {
+            refresh();
+        }
+    }
+
     private void cancelVoice() {
         if (recording != null) recording.cancel();
         recording = null;
+        listening = false;
         boolean editing = transcript != null;
         transcript = null;
         suggestion = null;
+        dictation.clear();
         if (draft != null) {
             draft.setText("");
-            draft.setVisibility(View.GONE);
-            keys.setVisibility(View.VISIBLE);
-            if (editing) updateKeyboard();
+            if (editing && keys != null) updateKeyboard();
         }
         reset();
     }
 
     private void confirmVoice() {
-        String edited = draft.getText().toString().trim();
+        String edited = (draft != null ? draft.getText().toString() : dictation.text()).trim();
         if (edited.isEmpty()) {
             voiceError("已取消空白听写");
             return;
@@ -885,10 +964,10 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void refresh() {
+        syncDraftViews();
         if (candidateStrip == null) return;
         boolean idle = recording == null && pending.isEmpty() && !state.active() && transcript == null;
         panel.root.setVisibility(showingPanel ? View.VISIBLE : View.GONE);
-        keys.setVisibility(showingPanel ? View.GONE : recording != null ? View.INVISIBLE : View.VISIBLE);
         toolbar.setVisibility(idle && !showingPanel ? View.VISIBLE : View.GONE);
         candidateStrip.begin(state, !idle && !showingPanel, chinese(), !pending.isEmpty());
         if (symbols && chineseSymbols != chineseMarks()) updateSymbolKeys();
@@ -916,11 +995,13 @@ public final class JizhuInputMethodService extends InputMethodService {
         } else if (transcript != null) {
             candidateStrip.setPreeditText("点文字可修改", "");
             candidateStrip.choice("确认上屏", GOLD, v -> confirmVoice());
-            if (suggestion != null) {
+            if (suggestion != null && draft != null) {
                 boolean original = draft.getText().toString().equals(transcript.text());
                 candidateStrip.choice(original ? "常用改法" : "还原原文", ROSE, v -> {
+                    if (draft == null) return;
                     draft.setText(original ? suggestion : transcript.text());
                     draft.setSelection(draft.length());
+                    snapshotDraft();
                     refresh();
                 });
             }
@@ -935,26 +1016,27 @@ public final class JizhuInputMethodService extends InputMethodService {
         candidateStrip.finish();
     }
 
-    private void initToolbar() {
-        var dream = ui.button("✦", 0, 24, v -> openSettings(true));
+    private void initToolbar(boolean landscape) {
+        int toolSizeDp = landscape ? 38 : 43;
+        var dream = ui.imeAutoSizeButton("✦", 0, 24, toolSizeDp, v -> openSettings(true));
         dream.setContentDescription("梦游设置");
         dream.setTextColor(0xffffffff);
         dream.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xffba99ff, 0xff90acff, 0xff7eddff}));
         ((GradientDrawable) dream.getBackground()).setShape(GradientDrawable.OVAL);
         tool(dream);
-        modeLabel = ui.button("", 0, 16, v -> switchLanguage());
+        modeLabel = ui.imeAutoSizeButton("", 0, 16, toolSizeDp, v -> switchLanguage());
         modeLabel.setContentDescription("切换中英文");
         tool(modeLabel);
         tool(ui.iconButton(R.drawable.ic_settings, "设置", 0, v -> openSettings(false)));
         tool(ui.iconButton(R.drawable.ic_keyboard, "切换键盘", 0,
                 v -> getSystemService(InputMethodManager.class).showInputMethodPicker()));
-        var face = ui.button("☺︎", 0, 24, v -> openPanel(Symbols.Category.EMOJI));
+        var face = ui.imeAutoSizeButton("☺︎", 0, 24, toolSizeDp, v -> openPanel(Symbols.Category.EMOJI));
         face.setContentDescription("表情");
         tool(face);
         voiceButton = ui.iconButton(R.drawable.ic_mic, "离线听写", 0, v -> startVoice());
         tool(voiceButton);
-        var hide = ui.button("﹀", 0, 18, v -> requestHideSelf(0));
+        var hide = ui.imeAutoSizeButton("﹀", 0, 18, toolSizeDp, v -> requestHideSelf(0));
         hide.setContentDescription("收起键盘");
         tool(hide);
     }
