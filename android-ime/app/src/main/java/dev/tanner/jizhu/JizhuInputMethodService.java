@@ -252,27 +252,30 @@ public final class JizhuInputMethodService extends InputMethodService {
             return insets;
         });
         root.setBackgroundColor(getColor(R.color.jizhu_cream));
+        boolean landscape = isLandscape();
+        int toolbarHeightDp = ImeLayout.toolbarHeightDp(landscape);
+        int preeditHeightDp = ImeLayout.preeditBarHeightDp(landscape);
+        int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
         draft = new EditText(this);
         draft.setShowSoftInputOnFocus(false);
         draft.setSaveEnabled(false);
-        draft.setTextSize(18);
+        ui.applyImeTextSize(draft, 18, candidateHeightDp);
         draft.setTextColor(INK);
         draft.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
         draft.setMaxLines(3);
         draft.setBackground(ui.surface(PAPER, 10));
         draft.setVisibility(View.GONE);
         root.addView(draft, -1, -2);
-        boolean landscape = isLandscape();
         toolbar = ui.row();
         toolbar.setPadding(ui.dp(8), 0, ui.dp(4), 0);
-        initToolbar();
-        root.addView(toolbar, -1, ui.dp(ImeLayout.toolbarHeightDp(landscape)));
+        initToolbar(toolbarHeightDp);
+        root.addView(toolbar, -1, ui.dp(toolbarHeightDp));
         preeditBar = ui.row();
         preeditBar.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         preeditScroll = new HorizontalScrollView(this);
         preeditScroll.setHorizontalScrollBarEnabled(false);
         preeditScroll.setFillViewport(true);
-        preedit = ui.label("", 14);
+        preedit = ui.imeLabel("", 14, preeditHeightDp);
         preedit.setTextColor(MUTED);
         preedit.setSingleLine();
         preeditScroll.addView(preedit, new FrameLayout.LayoutParams(
@@ -283,7 +286,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         preedit.addOnLayoutChangeListener(relayout);
         preeditScroll.addOnLayoutChangeListener(relayout);
         preeditBar.addView(preeditScroll, new LinearLayout.LayoutParams(0, -1, 1));
-        preeditHint = ui.label("", 12);
+        preeditHint = ui.imeLabel("", 12, preeditHeightDp);
         preeditHint.setTextColor(MUTED);
         preeditHint.setSingleLine();
         preeditHint.setEllipsize(TextUtils.TruncateAt.END);
@@ -291,7 +294,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         preeditHint.setPadding(ui.dp(8), 0, 0, 0);
         preeditHint.setVisibility(View.GONE);
         preeditBar.addView(preeditHint, -2, -1);
-        root.addView(preeditBar, -1, ui.dp(ImeLayout.preeditBarHeightDp(landscape)));
+        root.addView(preeditBar, -1, ui.dp(preeditHeightDp));
         candidateBar = ui.row();
         strip = new HorizontalScrollView(this);
         strip.setHorizontalScrollBarEnabled(false);
@@ -299,16 +302,16 @@ public final class JizhuInputMethodService extends InputMethodService {
         strip.addView(candidates, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
         candidateBar.addView(strip, new LinearLayout.LayoutParams(0, -1, 1));
-        previous = ui.button("‹", 0, 24, v -> step(Rime.PREVIOUS, -1));
-        next = ui.button("›", 0, 24, v -> step(Rime.NEXT, -1));
-        cancel = ui.button("×", 0, 19, v -> reset());
+        previous = ui.imeAutoSizeButton("‹", 0, 24, candidateHeightDp, v -> step(Rime.PREVIOUS, -1));
+        next = ui.imeAutoSizeButton("›", 0, 24, candidateHeightDp, v -> step(Rime.NEXT, -1));
+        cancel = ui.imeAutoSizeButton("×", 0, 19, candidateHeightDp, v -> reset());
         previous.setContentDescription("上一页");
         next.setContentDescription("下一页");
         cancel.setContentDescription("取消组词");
         for (Button button : new Button[]{previous, next, cancel}) {
             candidateBar.addView(button, ui.dp(ImeLayout.CANDIDATE_ACTION_WIDTH_DP), -1);
         }
-        root.addView(candidateBar, -1, ui.dp(ImeLayout.candidateBarHeightDp(landscape)));
+        root.addView(candidateBar, -1, ui.dp(candidateHeightDp));
         keys = ui.column();
         keys.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View v) {}
@@ -324,7 +327,8 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void initKeyPreview() {
         dismissKeyPreview();
-        keyPreviewText = ui.label("", 28);
+        int previewHeightDp = Math.max(keyHeight() + 12, 56);
+        keyPreviewText = ui.imeLabel("", 28, previewHeightDp);
         keyPreviewText.setGravity(Gravity.CENTER);
         keyPreviewText.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         keyPreviewText.setTextColor(INK);
@@ -685,10 +689,11 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private Ui.KeyButton addKey(LinearLayout line, String title, float weight, int color, View.OnClickListener click) {
         int size = title.length() == 1 ? 21 : 15;
-        Ui.KeyButton key = ui.keyButton(title, color, size, click);
+        int heightDp = keyHeight();
+        Ui.KeyButton key = ui.imeKeyButton(title, color, size, heightDp, click);
         if (color == PAPER) key.setElevation(ui.dp(1));
         if (color != INK) key.setBackground(ui.ripple(color, 10, 1, BORDER));
-        line.addView(key, ui.cell(weight, keyHeight()));
+        line.addView(key, ui.cell(weight, heightDp));
         return key;
     }
 
@@ -948,10 +953,11 @@ public final class JizhuInputMethodService extends InputMethodService {
             button.setPressed(false);
             button.jumpDrawablesToCurrentState();
         } else {
-            button = ui.button(text, color, 18, action);
+            int candidateHeightDp = ImeLayout.candidateBarHeightDp(isLandscape());
+            button = ui.imeButton(text, color, 18, candidateHeightDp, action);
             button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
             var params = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(ImeLayout.candidateBarHeightDp(isLandscape())));
+                    LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(candidateHeightDp));
             params.setMargins(ui.dp(2), 0, ui.dp(2), 0);
             candidates.addView(button, params);
             candidatePool.add(button);
@@ -1060,11 +1066,11 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
     }
 
-    private void initToolbar() {
+    private void initToolbar(int toolbarHeightDp) {
         var mark = new android.widget.ImageView(this);
         mark.setImageResource(R.drawable.ic_jizhu_icon);
         toolbar.addView(mark, ui.dp(31), ui.dp(31));
-        modeLabel = ui.label("", 15);
+        modeLabel = ui.imeLabel("", 15, toolbarHeightDp);
         modeLabel.setPadding(ui.dp(5), 0, 0, 0);
         toolbar.addView(modeLabel, new LinearLayout.LayoutParams(0, -2, 1));
         toolbar.addView(ui.iconButton(R.drawable.ic_keyboard, "切换键盘", 0,
@@ -1073,7 +1079,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         toolbar.addView(ui.iconButton(R.drawable.ic_settings, "设置", 0, v ->
                 startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))),
                 ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
-        voiceButton = ui.button("听写", GOLD, 15, v -> startVoice());
+        voiceButton = ui.imeButton("听写", GOLD, 15, ImeLayout.MIN_TOUCH_TARGET_DP, v -> startVoice());
         ui.icon(voiceButton, R.drawable.ic_mic);
         voiceButton.setPadding(ui.dp(15), 0, ui.dp(15), 0);
         toolbar.addView(voiceButton, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
