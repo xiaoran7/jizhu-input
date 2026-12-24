@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import dependencies from '../input-core/dependencies.json' with { type: 'json' };
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -67,6 +67,86 @@ function assertDelivered(bundle) {
   assert.deepEqual(actual.map(e => e.occurred_at_ms), events.map(e => Date.parse(e.occurred_at)));
   assert.equal(actual[0].final_text, events[0].final_text);
   assert.equal(actual[1].corrected_text, events[1].corrected_text ?? null);
+}
+
+function writeSilentWav(filePath, durationMs = 200) {
+  const sampleRate = 16000;
+  const dataBytes = Math.floor((sampleRate * durationMs) / 1000) * 2;
+  const buffer = Buffer.alloc(44 + dataBytes);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + dataBytes, 4);
+  buffer.write('WAVE', 8);
+  buffer.write('fmt ', 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(dataBytes, 40);
+  writeFileSync(filePath, buffer);
+}
+
+function startWorker(envOverrides = {}) {
+  const child = spawn(program, ['--tsf-worker', 'verify-worker'], {
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      LOCALAPPDATA: sandbox,
+      JIZHU_VOICE_SERVER: '',
+      JIZHU_API_TOKEN: '',
+      JIZHU_VOICE_MODEL: '',
+      JIZHU_VOICE_WAV: wav,
+      JIZHU_VOICE_MODEL_ID: '',
+      JIZHU_VOICE_MODEL_VERSION: '',
+      JIZHU_VOICE_IDLE_MS: '',
+      ...envOverrides
+    }
+  });
+  let buffered = '';
+  const queue = [];
+  const waiters = [];
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    buffered += chunk;
+    let end;
+    while ((end = buffered.indexOf('\n')) !== -1) {
+      const line = buffered.slice(0, end).replace(/\r$/, '');
+      buffered = buffered.slice(end + 1);
+      if (waiters.length) waiters.shift().resolve(line);
+      else queue.push(line);
+    }
+  });
+  const exitPromise = once(child, 'exit');
+  const nextLine = (timeoutMs = 30000) => {
+    if (queue.length) return Promise.resolve(queue.shift());
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = waiters.findIndex(w => w.resolve === onResolve);
+        if (index !== -1) waiters.splice(index, 1);
+        reject(new Error(`Timed out waiting for worker output after ${timeoutMs}ms`));
+      }, timeoutMs);
+      const onResolve = line => {
+        clearTimeout(timer);
+        resolve(line);
+      };
+      waiters.push({ resolve: onResolve });
+    });
+  };
+  const waitFor = async (predicate, timeoutMs = 30000) => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('Timed out waiting for expected worker reply');
+      const line = await nextLine(remaining);
+      if (predicate(line)) return line;
+    }
+  };
+  const send = command => child.stdin.write(command + '\n');
+  return { child, send, nextLine, waitFor, exitPromise };
 }
 
 try {
@@ -140,6 +220,96 @@ try {
   assert.equal(labeled.model_id, 'test-model');
   assert.equal(labeled.model_version, 'test-version');
   console.log('Vosk, recovery, isolation, 401, receipt validation and concurrent sync passed');
+
+  // Verify warm --tsf-worker reuse, latency speedup, cancel/restart, empty recovery, and idle release.
+  {
+    const beforeCount = bundles().length;
+    const worker = startWorker();
+    try {
+      const t0 = performance.now();
+      worker.send('start 1');
+      await worker.waitFor(line => line === 'ready 1');
+      const coldMs = performance.now() - t0;
+      await worker.waitFor(line => line.startsWith('partial 1 '));
+      worker.send('stop 1');
+      const final1 = await worker.waitFor(line => line.startsWith('final 1 '));
+      const text1 = final1.slice('final 1 '.length);
+      assert.ok(text1.length > 0);
+      worker.send('commit 1 ' + text1);
+      await worker.waitFor(line => line === 'saved 1');
+      assert.equal(worker.child.exitCode, null);
+
+      const t1 = performance.now();
+      worker.send('start 2');
+      await worker.waitFor(line => line === 'ready 2');
+      const warmMs = performance.now() - t1;
+      assert.ok(warmMs < coldMs, `Expected warm start (${warmMs.toFixed(1)}ms) to beat cold load (${coldMs.toFixed(1)}ms)`);
+      await worker.waitFor(line => line.startsWith('partial 2 '));
+      worker.send('stop 2');
+      const final2 = await worker.waitFor(line => line.startsWith('final 2 '));
+      const text2 = final2.slice('final 2 '.length);
+      assert.ok(text2.length > 0);
+      worker.send('commit 2 ' + text2);
+      await worker.waitFor(line => line === 'saved 2');
+      assert.equal(bundles().length, beforeCount + 2);
+      assert.equal(bundles().at(-1).session.app_id, 'verify-worker');
+
+      // Cancel mid-recording and immediately start a fresh session ID.
+      worker.send('start 3');
+      await worker.waitFor(line => line === 'ready 3');
+      worker.send('cancel 3');
+      worker.send('start 4');
+      await worker.waitFor(line => line === 'ready 4');
+      worker.send('stop 4');
+      await worker.waitFor(line => line.startsWith('final 4 '));
+      worker.send('cancel 4');
+      assert.equal(worker.child.exitCode, null);
+
+      worker.send('shutdown');
+      const [code, signal] = await worker.exitPromise;
+      assert.equal(code, 0);
+      assert.equal(signal, null);
+      console.log(`Warm worker reuse passed (cold=${coldMs.toFixed(1)}ms warm=${warmMs.toFixed(1)}ms)`);
+    } finally {
+      if (worker.child.exitCode === null) worker.child.kill();
+    }
+
+    // Empty recognition result must keep the worker warm for the next utterance.
+    const silentWav = path.join(sandbox, 'silent.wav');
+    writeSilentWav(silentWav);
+    const silentWorker = startWorker({ JIZHU_VOICE_WAV: silentWav });
+    try {
+      silentWorker.send('start 1');
+      await silentWorker.waitFor(line => line === 'ready 1');
+      await silentWorker.waitFor(line => line === 'error 1 empty recognition result');
+      assert.equal(silentWorker.child.exitCode, null);
+      silentWorker.send('start 2');
+      await silentWorker.waitFor(line => line === 'ready 2');
+      silentWorker.send('cancel 2');
+      silentWorker.send('shutdown');
+      const [code, signal] = await silentWorker.exitPromise;
+      assert.equal(code, 0);
+      assert.equal(signal, null);
+    } finally {
+      if (silentWorker.child.exitCode === null) silentWorker.child.kill();
+    }
+
+    // Idle release timeout must free the model and terminate cleanly.
+    const idleWorker = startWorker({ JIZHU_VOICE_IDLE_MS: '300' });
+    try {
+      idleWorker.send('start 1');
+      await idleWorker.waitFor(line => line === 'ready 1');
+      idleWorker.send('cancel 1');
+      const [code, signal] = await Promise.race([
+        idleWorker.exitPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Idle worker did not exit')), 10000))
+      ]);
+      assert.equal(code, 0);
+      assert.equal(signal, null);
+    } finally {
+      if (idleWorker.child.exitCode === null) idleWorker.child.kill();
+    }
+  }
 
   if (tsfHost) {
     // The editor must be usable and the DLL unloadable during a retry.
