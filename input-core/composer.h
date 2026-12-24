@@ -64,13 +64,36 @@ public:
 
     bool ready() const { return session_ != 0; }
     bool englishContext() const { return englishContext_; }
+    bool noLearning() const { return noLearning_; }
     const char* version() const { return api_->get_version(); }
     History history;
     const Suggestion& selection() const { return selection_; }
 
+    bool setNoLearning(bool enabled) {
+        if (!session_) return false;
+        if (noLearning_ == enabled && (!enabled || !privateUnavailable_)) return true;
+        api_->clear_composition(session_);
+        if (probe_) {
+            api_->destroy_session(probe_);
+            probe_ = 0;
+        }
+        noLearning_ = enabled;
+        privateUnavailable_ = false;
+        if (!api_->select_schema(session_, activeSchema())) {
+            if (enabled) privateUnavailable_ = true;
+            else {
+                api_->destroy_session(session_);
+                session_ = 0;
+            }
+            return false;
+        }
+        return true;
+    }
+
     size_t caret() const { return caret_; }
 
     void move(size_t position) {
+        if (sessionBlocked()) return;
         caret_ = std::min(position, raw_.size());
         if (segmentStart_) {
             auto previous = segmentStart_;
@@ -84,6 +107,7 @@ public:
     }
 
     bool key(int code) {
+        if (sessionBlocked()) return false;
         // At the end Backspace undoes the last selection. Inside a segment it edits a letter.
         if (code == 0xff08 && segmentStart_ && segmentCaret_ > segmentStart_ && caret_ > 0 && caret_ < raw_.size()) {
             --caret_;
@@ -107,6 +131,7 @@ public:
     }
 
     bool select(size_t index, Confirm mode = Confirm::candidate) {
+        if (sessionBlocked()) return false;
         if (index >= pageSize || start_ + index >= choices_.size()) return false;
         auto choice = choices_[start_ + index];
         if (choice.native >= 0) {
@@ -140,7 +165,7 @@ public:
 
     void clear(bool englishContext = false) {
         englishContext_ = englishContext;
-        api_->clear_composition(session_);
+        if (session_) api_->clear_composition(session_);
         raw_.clear();
         caret_ = 0;
         pending_.clear();
@@ -190,11 +215,16 @@ private:
     size_t segmentCaret_ = 0;
     size_t segmentStart_ = 0;
     bool englishContext_ = false;
+    bool noLearning_ = false;
+    bool privateUnavailable_ = false;
     Suggestion selection_;
     std::vector<Choice> choices_;
     std::vector<std::string> promoted_;
     size_t start_ = 0;
     int cursor_ = 0;
+
+    const char* activeSchema() const { return noLearning_ ? "jizhu_private" : "jizhu"; }
+    bool sessionBlocked() const { return !session_ || (noLearning_ && privateUnavailable_); }
 
     // Keep the absolute Rime index even when a local suggestion shifts the page boundary.
     void fill() {
@@ -211,7 +241,14 @@ private:
 
     // Use a second session for lookups so probing never confirms or edits the live composition.
     std::string translate(const std::string& code) {
-        if (!probe_) probe_ = api_->create_session();
+        if (sessionBlocked()) return {};
+        if (!probe_) {
+            probe_ = api_->create_session();
+            if (probe_ && !api_->select_schema(probe_, activeSchema())) {
+                api_->destroy_session(probe_);
+                probe_ = 0;
+            }
+        }
         if (!probe_ || !api_->set_input(probe_, code.c_str())) return {};
         RimeContext ctx{};
         RIME_STRUCT_INIT(RimeContext, ctx);
@@ -311,6 +348,11 @@ private:
         cursor_ = 0;
         choices_.clear();
         promoted_.clear();
+        if (sessionBlocked()) {
+            preedit_.clear();
+            segmentStart_ = 0;
+            return;
+        }
         const char* input = api_->get_input(session_);
         std::string lower = input ? input : "";
         if (raw_.size() != lower.size()) raw_ = lower;
@@ -336,10 +378,10 @@ private:
                                : mixed(lower, fullPinyin);
         Prediction predicted;
         if (!englishTypo) {
-            predicted = history.predict(raw_);
+            if (!noLearning_) predicted = history.predict(raw_);
             if (predicted.exact.text.empty() && !extra.spelling.empty() &&
                 (extra.preferred || predicted.alternative.text.empty())) {
-                auto learned = history.predict(extra.spelling).exact;
+                auto learned = noLearning_ ? Suggestion{} : history.predict(extra.spelling).exact;
                 extra.text = learned.text.empty() ? translate(extra.spelling) : learned.text;
                 if (extra.text.empty()) extra.preferred = false;
             }

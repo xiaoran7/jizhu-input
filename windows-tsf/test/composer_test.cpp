@@ -317,7 +317,15 @@ int wmain(int argc, wchar_t** argv) {
     assert(popup().empty() && first.contents() == baseline && !fs::exists(ledger));
     first.scope = IS_DEFAULT;
     shortcut();
-    press(VK_F5, false);
+    for (WPARAM key : {VK_F5, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_VOLUME_MUTE, VK_MEDIA_PLAY_PAUSE,
+                       VK_BROWSER_BACK, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU}) {
+        press(key, false);
+        assert(popup().find(L"正在加载语音模型") != std::wstring::npos);
+    }
+    press(VK_RETURN);
+    assert(popup().find(L"正在加载语音模型") != std::wstring::npos);
+    waitFor([] { return popup().find(L"说完了") != std::wstring::npos; });
+    press(VK_ESCAPE);
     assert(popup().empty());
     shortcut();
     press('A');
@@ -339,6 +347,18 @@ int wmain(int argc, wchar_t** argv) {
         state[VK_SHIFT] = pressed ? 128 : 0;
         assert(SetKeyboardState(state));
     };
+    auto caps = [&](bool on) {
+        state[VK_CAPITAL] = on ? 1 : 0;
+        assert(SetKeyboardState(state));
+    };
+    auto ctrl = [&](bool pressed) {
+        state[VK_CONTROL] = pressed ? 128 : 0;
+        assert(SetKeyboardState(state));
+    };
+    auto alt = [&](bool pressed) {
+        state[VK_MENU] = pressed ? 128 : 0;
+        assert(SetKeyboardState(state));
+    };
     auto releaseShift = [&](WPARAM key, bool expected) {
         shift(false);
         auto before = first.contents();
@@ -346,6 +366,16 @@ int wmain(int argc, wchar_t** argv) {
         assert(first.contents() == before);
         if (expected) assert(keys->OnKeyUp(first.context, key, 0, &eaten) == S_OK && eaten);
     };
+    shortcut();
+    ctrl(true);
+    press(VK_F5, false);
+    ctrl(false);
+    assert(popup().empty());
+    shortcut();
+    alt(true);
+    press(VK_F4, false);
+    alt(false);
+    assert(popup().empty());
 
     auto dictate = [&] {
         shortcut();
@@ -374,7 +404,31 @@ int wmain(int argc, wchar_t** argv) {
     for (WPARAM key : {VK_UP, VK_DOWN, VK_TAB, VK_PRIOR, VK_NEXT}) press(key);
     assert(popup().find(L"改稿") != std::wstring::npos && popup().find(original) != std::wstring::npos &&
            first.contents() == baseline);
+    for (WPARAM key : {VK_F5, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_VOLUME_UP, VK_LCONTROL, VK_RMENU}) {
+        press(key, false);
+        assert(popup().find(L"改稿") != std::wstring::npos && popup().find(original) != std::wstring::npos);
+    }
     press(VK_HOME);
+    for (WPARAM key : {VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6}) press(key);
+    shift(true);
+    for (WPARAM key : {VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6}) press(key);
+    shift(false);
+    assert(popup().find(L"`【、】~{|}" + original) != std::wstring::npos && first.contents() == baseline);
+    for (int i = 0; i < 8; ++i) press(VK_BACK);
+    caps(true);
+    press('A');
+    shift(true);
+    press('B');
+    shift(false);
+    assert(popup().find(L"Ab" + original) != std::wstring::npos && popup().find(L"改稿") != std::wstring::npos &&
+           first.contents() == baseline);
+    assert(keys->OnTestKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && eaten);
+    assert(keys->OnTestKeyDown(first.context, VK_ESCAPE, 0, &eaten) == S_OK && eaten);
+    press(VK_LEFT);
+    press(VK_DELETE);
+    press(VK_BACK);
+    assert(popup().find(L"Ab") == std::wstring::npos && popup().find(original) != std::wstring::npos);
+    caps(false);
     shift(true);
     for (WPARAM key : {'2', '3', '5', '7', '8'}) press(key);
     shift(false);
@@ -439,6 +493,13 @@ int wmain(int argc, wchar_t** argv) {
     assert(bundle.find("\"app_id\":\"composer_test.exe\"") != std::string::npos);
     assert(bundle.find("session_completed") != std::string::npos && !std::getline(voices, bundle));
     voices.close();
+    waitFor([&] {
+        std::ifstream f(sandbox / "Jizhu/Input/input-events.ndjson");
+        std::string line;
+        int lines = 0;
+        while (std::getline(f, line)) ++lines;
+        return lines >= 3;
+    });
     std::ifstream events(sandbox / "Jizhu/Input/input-events.ndjson");
     std::string row;
     int count = 0;
@@ -722,6 +783,14 @@ int wmain(int argc, wchar_t** argv) {
     click(35, 65);
     assert(popup().empty() && first.contents() == beforeMove);
     SendMessage(first.field, EM_SETSEL, beforeMove.size(), beforeMove.size());
+    waitFor([&] {
+        std::ifstream f(sandbox / "Jizhu/Input/input-events.ndjson");
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.find(R"("candidate":"中国人")") != std::string::npos) return true;
+        }
+        return false;
+    });
     std::ifstream selections(sandbox / "Jizhu/Input/input-events.ndjson");
     int fixes = 0;
     int sentences = 0;
@@ -767,6 +836,14 @@ int wmain(int argc, wchar_t** argv) {
     first.reject = false;
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"小红书世界，"));
+    waitFor([&] {
+        std::ifstream f(sandbox / "Jizhu/Input/input-events.ndjson");
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.find(R"("input":"shijie")") != std::string::npos) return true;
+        }
+        return false;
+    });
     std::ifstream retries(sandbox / "Jizhu/Input/input-events.ndjson");
     int successes = 0;
     while (std::getline(retries, row)) {
@@ -896,14 +973,6 @@ int wmain(int argc, wchar_t** argv) {
     press('1');
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"“test”hello，"));
-    auto ctrl = [&](bool pressed) {
-        state[VK_CONTROL] = pressed ? 128 : 0;
-        assert(SetKeyboardState(state));
-    };
-    auto caps = [&](bool on) {
-        state[VK_CAPITAL] = on ? 1 : 0;
-        assert(SetKeyboardState(state));
-    };
     for (WPARAM key : {'2', '3', '5', '7', '8'}) {
         press('5', false);
         shift(true);
@@ -1250,6 +1319,45 @@ int wmain(int argc, wchar_t** argv) {
     assert(SetKeyboardState(state));
     type("HE");
     assert(popup().find(L"1 和 ") != std::wstring::npos);
+    press(VK_ESCAPE);
+    // Buffered ledger writes flush at the 16-commit threshold and on Deactivate();
+    // external appends to the ledger are synced incrementally on the next composition.
+    ime->Deactivate();
+    assert(ime->Activate(&manager, 42) == S_OK);
+    keys = manager.sink;
+    assert(fs::remove(typing));
+    for (int i = 0; i < 15; ++i) {
+        type("NIHAO");
+        press(VK_SPACE);
+    }
+    assert(!fs::exists(typing));
+    type("NIHAO");
+    press(VK_SPACE);
+    assert(fs::exists(typing));
+    {
+        std::ifstream batch(typing);
+        int lines = 0;
+        while (std::getline(batch, row)) ++lines;
+        assert(lines == 16);
+    }
+    const auto afterBatch = fs::file_size(typing);
+    type("JIZHU");
+    choose(L"记住");
+    assert(fs::file_size(typing) == afterBatch);
+    ime->Deactivate();
+    assert(fs::file_size(typing) > afterBatch);
+    assert(ime->Activate(&manager, 42) == S_OK);
+    keys = manager.sink;
+    type("JIZU");
+    assert(popup().find(L"纠错 jizhu") != std::wstring::npos && popup().find(L"2 记住") != std::wstring::npos);
+    press(VK_ESCAPE);
+    {
+        std::ofstream external(typing, std::ios::app | std::ios::binary);
+        assert(external.is_open());
+        external << "{\"event_type\":\"candidate_accepted\",\"payload\":{\"input\":\"ceshi\",\"spelling\":\"ceshi\",\"candidate\":\"测试词\"}}\n";
+    }
+    type("CESHI");
+    assert(popup().find(L"测试词") != std::wstring::npos);
     press(VK_ESCAPE);
     shortcut();
     ime->Deactivate();

@@ -12,8 +12,65 @@ final class ImeLayout {
     static final int LANDSCAPE_DEFAULT_KEY_HEIGHT_DP = 36;
     private static final int KEYBOARD_VERTICAL_MARGIN_DP = 5 + 4 * 6;
     static final float LANDSCAPE_MAX_KEYBOARD_RATIO = 0.65f;
+    static final int ROOT_HORIZONTAL_PADDING_DP = 4;
+    static final int KEY_HORIZONTAL_MARGIN_DP = 2;
+    static final int ROW1_HORIZONTAL_PADDING_DP = 16;
+    static final float LETTER_KEY_WEIGHT = 1.0f;
+    static final int ROW2_LETTER_COUNT = 7;
+    static final float SHIFT_KEY_WEIGHT = 1.5f;
+    static final float BACKSPACE_KEY_WEIGHT = 1.5f;
+    static final float SYMBOLS_KEY_WEIGHT = 1.35f;
+    static final float LANG_KEY_WEIGHT = 1.1f;
+    static final float COMMA_KEY_WEIGHT = 1.0f;
+    static final float SPACE_KEY_WEIGHT = 3.0f;
+    static final float PERIOD_KEY_WEIGHT = 1.0f;
+    static final float APOSTROPHE_KEY_WEIGHT = 1.0f;
+    static final float ENTER_KEY_WEIGHT = 1.65f;
 
     private ImeLayout() {}
+
+    static boolean showApostropheKey(boolean chinese, boolean symbols) {
+        return chinese && !symbols;
+    }
+
+    static float spaceKeyWeight(boolean showApostrophe) {
+        return showApostrophe ? SPACE_KEY_WEIGHT : SPACE_KEY_WEIGHT + APOSTROPHE_KEY_WEIGHT;
+    }
+
+    static float row2TotalWeight() {
+        return SHIFT_KEY_WEIGHT + ROW2_LETTER_COUNT * LETTER_KEY_WEIGHT + BACKSPACE_KEY_WEIGHT;
+    }
+
+    static float controlRowTotalWeight(boolean direct) {
+        return SYMBOLS_KEY_WEIGHT
+                + (direct ? 0f : LANG_KEY_WEIGHT)
+                + COMMA_KEY_WEIGHT
+                + SPACE_KEY_WEIGHT
+                + PERIOD_KEY_WEIGHT
+                + APOSTROPHE_KEY_WEIGHT
+                + ENTER_KEY_WEIGHT;
+    }
+
+    static float keyWidthDp(int screenWidthDp, int rowHorizontalPaddingDp, int keyCount,
+                            float keyWeight, float totalWeight) {
+        float rowInnerWidth = screenWidthDp - 2f * ROOT_HORIZONTAL_PADDING_DP - 2f * rowHorizontalPaddingDp;
+        float distributable = rowInnerWidth - keyCount * 2f * KEY_HORIZONTAL_MARGIN_DP;
+        return distributable * (keyWeight / totalWeight);
+    }
+
+    static float row2LetterWidthDp(int screenWidthDp) {
+        return keyWidthDp(screenWidthDp, 0, ROW2_LETTER_COUNT + 2, LETTER_KEY_WEIGHT, row2TotalWeight());
+    }
+
+    static float row2FirstLetterLeftDp(int screenWidthDp) {
+        float shiftWidth = keyWidthDp(screenWidthDp, 0, ROW2_LETTER_COUNT + 2, SHIFT_KEY_WEIGHT, row2TotalWeight());
+        return ROOT_HORIZONTAL_PADDING_DP + 2f * KEY_HORIZONTAL_MARGIN_DP + shiftWidth + KEY_HORIZONTAL_MARGIN_DP;
+    }
+
+    static float controlKeyWidthDp(int screenWidthDp, boolean direct, boolean showApostrophe, float keyWeight) {
+        int keyCount = 5 + (direct ? 0 : 1) + (showApostrophe ? 1 : 0);
+        return keyWidthDp(screenWidthDp, 0, keyCount, keyWeight, controlRowTotalWeight(direct));
+    }
 
     static int preeditBarHeightDp(boolean landscape) {
         return landscape ? LANDSCAPE_PREEDIT_BAR_HEIGHT_DP : PORTRAIT_PREEDIT_BAR_HEIGHT_DP;

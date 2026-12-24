@@ -12,6 +12,8 @@ namespace {
 using namespace Gdiplus;
 
 constexpr UINT_PTR focusTimer = 2;
+constexpr UINT_PTR flushTimer = 3;
+constexpr UINT flushDelayMs = 1000;
 constexpr int shadow = 10;
 constexpr int margin = 8;
 constexpr int digitWidth = 15;
@@ -267,14 +269,34 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
 }  // namespace
 
 Editor::~Editor() {
+    flush();
     if (popup_) DestroyWindow(popup_);
     if (frame_) DeleteObject(frame_);
     if (graphics_) Gdiplus::GdiplusShutdown(graphics_);
 }
 
+void Editor::flush() {
+    if (popup_) KillTimer(popup_, flushTimer);
+    if (runtime_) runtime_->flushLedger();
+}
+
+void Editor::updateFlushTimer() {
+    if (!popup_ || !runtime_) return;
+    if (runtime_->hasPendingLedger()) {
+        SetTimer(popup_, flushTimer, flushDelayMs, nullptr);
+    } else {
+        KillTimer(popup_, flushTimer);
+    }
+}
+
 LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
     auto editor = reinterpret_cast<Editor*>(data);
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (message == WM_TIMER && w == flushTimer) {
+        KillTimer(window, flushTimer);
+        editor->flush();
+        return 0;
+    }
     if (message == WM_TIMER && w == focusTimer && editor->status_.empty() &&
         editor->status_caret_ == std::wstring::npos) {
         RECT before = editor->caret;
