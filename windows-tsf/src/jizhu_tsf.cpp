@@ -147,11 +147,7 @@ public:
     JizhuInputProcessor() { g_object_count.fetch_add(1); }
 
     ~JizhuInputProcessor() {
-        deactivate(false);
-        if (runtime_) {
-            if (runtime_.use_count() > 1) runtime_->flush();
-            runtime_.reset();
-        }
+        Deactivate();
         g_object_count.fetch_sub(1);
     }
 
@@ -202,7 +198,6 @@ public:
             key_session(context_, key, 0, false, &eaten);
         };
         editor_ = std::move(editor);
-        runtime_ = editor_->runtime();
         constexpr wchar_t label[] = L"机杼听写";
         if (keystrokes_->PreserveKey(client_id_, GUID_JIZHU_DICTATION, &JIZHU_DICTATION_KEY,
                                      label, std::size(label) - 1) == S_OK) {
@@ -212,7 +207,25 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Deactivate() override {
-        deactivate(true);
+        if (dictation_) {
+            dictation_.reset();
+            keystrokes_->UnpreserveKey(GUID_JIZHU_DICTATION, &JIZHU_DICTATION_KEY);
+        }
+        if (keystrokes_) {
+            keystrokes_->UnadviseKeyEventSink(client_id_);
+            keystrokes_->Release();
+            keystrokes_ = nullptr;
+        }
+        change_context(nullptr);
+        if (editor_) {
+            auto runtime = editor_->runtime();
+            editor_.reset();
+            // When another Editor in the same process still holds Runtime,
+            // flush once so this session's commits hit disk. Otherwise, let
+            // `runtime` drop here so ~Runtime() performs a single bounded
+            // stop(500ms) that drains pending writes and releases rime.dll.
+            if (runtime && runtime.use_count() > 1) runtime->flush();
+        }
         return S_OK;
     }
 
@@ -256,23 +269,6 @@ public:
     }
 
 private:
-    void deactivate(bool flush_editor) {
-        if (dictation_) {
-            dictation_.reset();
-            keystrokes_->UnpreserveKey(GUID_JIZHU_DICTATION, &JIZHU_DICTATION_KEY);
-        }
-        if (keystrokes_) {
-            keystrokes_->UnadviseKeyEventSink(client_id_);
-            keystrokes_->Release();
-            keystrokes_ = nullptr;
-        }
-        change_context(nullptr);
-        if (editor_) {
-            if (flush_editor) editor_->flush();
-            editor_.reset();
-        }
-    }
-
     void change_context(ITfContext* next) {
         if (next == context_ && next && field_ == GetFocus()) return;
         shift_tap_ = false;
@@ -437,7 +433,6 @@ private:
     Selection selection_;
     ITfContext* context_ = nullptr;
     TfClientId client_id_{};
-    std::shared_ptr<jizhu::Runtime> runtime_;
     std::unique_ptr<jizhu::Editor> editor_;
     std::unique_ptr<jizhu::Dictation> dictation_;
 };

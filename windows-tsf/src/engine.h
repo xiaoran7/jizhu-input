@@ -54,7 +54,6 @@ public:
     const std::string& commit() const { return text_; }
     void inserted();
     void finishCommit();
-    void flush();
     bool preediting() const { return !view_.input.empty(); }
     bool composing() const { return preediting() || !text_.empty(); }
     bool idle() const;

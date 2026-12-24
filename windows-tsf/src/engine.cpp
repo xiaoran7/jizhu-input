@@ -426,10 +426,6 @@ void Editor::inserted() {
     finishCommit();
 }
 
-void Editor::flush() {
-    if (runtime_) runtime_->flush();
-}
-
 void Editor::finishCommit() {
     after_digit_ = !text_.empty() && text_.back() >= '0' && text_.back() <= '9';
     if (text_.find("“") != std::string::npos) double_quote_open_ = true;

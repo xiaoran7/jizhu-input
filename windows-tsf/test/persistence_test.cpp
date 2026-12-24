@@ -421,6 +421,40 @@ void test_bounded_teardown_and_immediate_retired_state_release() {
     }
 }
 
+void test_single_stop_drains_pending_batch_without_prior_flush() {
+    TestGate gate;
+    bool loader_started = false;
+    std::vector<std::string> batches;
+
+    jizhu::PersistenceWorker worker(
+        [&](const jizhu::PersistenceWorker::StopFlag& stop_requested) {
+            gate.acquire();
+            loader_started = true;
+            gate.release();
+            gate.notify_all();
+            while (!stop_requested.load(std::memory_order_acquire)) {
+                sleep_ms(1);
+            }
+            return jizhu::PersistenceWorker::HistoryEntries{};
+        },
+        [&](const std::string& batch) {
+            batches.push_back(batch);
+            return true;
+        });
+
+    assert(gate.wait_for(1000ms, [&] { return loader_started; }));
+    assert(worker.enqueue("{\"id\":10}\n"));
+    assert(worker.enqueue("{\"id\":11}\n"));
+
+    // Calling stop() directly (without a preceding flush()) must abort the
+    // loader, drain all pending queued writes in a single final batch, join
+    // cleanly within one bounded timeout, and leave active_workers() == 0.
+    assert(worker.stop(500ms));
+    assert(jizhu::PersistenceWorker::active_workers() == 0);
+    assert(batches.size() == 1);
+    assert(batches[0] == "{\"id\":10}\n{\"id\":11}\n");
+}
+
 }  // namespace
 
 int main() {
@@ -431,6 +465,7 @@ int main() {
     test_interruptible_loader_on_stop();
     test_prepend_and_replace_respect_capacity_and_validation();
     test_bounded_teardown_and_immediate_retired_state_release();
+    test_single_stop_drains_pending_batch_without_prior_flush();
     std::cout << "All PersistenceWorker and History merge tests passed!\n";
     return 0;
 }
