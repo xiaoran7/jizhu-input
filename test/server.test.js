@@ -531,3 +531,149 @@ test('HTTP API keeps voice session ended_at_ms monotonic across out-of-order and
   assert.equal(inOrderState.body.status, 'completed');
   assert.equal(inOrderState.body.ended_at_ms, baseMs + 9000);
 });
+
+test('HTTP API rejects conflicting paired timestamps and non-numeric half_life_days with 400 without persisting', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+  const iso = '2026-12-20T12:30:15.220Z';
+  const ms = Date.parse(iso);
+
+  // Matching paired timestamps succeed
+  const okEvent = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'paired-http-event-ok',
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at: iso,
+      occurred_at_ms: ms,
+      payload: { candidate: '机杼' }
+    })
+  });
+  assert.equal(okEvent.status, 201);
+
+  // Conflicting occurred_at / occurred_at_ms on /v1/input/events -> 400
+  const badEvent = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'paired-http-event-bad',
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at: iso,
+      occurred_at_ms: ms + 1
+    })
+  });
+  assert.equal(badEvent.status, 400);
+  const listedEvents = await requestJson(server.baseUrl, '/v1/input/events');
+  assert.equal(listedEvents.body.events.length, 1);
+
+  // Conflicting started_at / started_at_ms on /v1/input/voice-sessions -> 400
+  const badSession = await requestJson(server.baseUrl, '/v1/input/voice-sessions', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: 'paired-http-voice-bad',
+      device_id: 'dev-1',
+      started_at: iso,
+      started_at_ms: ms + 100
+    })
+  });
+  assert.equal(badSession.status, 400);
+  assert.equal((await requestJson(server.baseUrl, '/v1/input/voice-sessions/paired-http-voice-bad')).status, 404);
+
+  // Create valid voice session with matching paired timestamps
+  const okSession = await requestJson(server.baseUrl, '/v1/input/voice-sessions', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: 'paired-http-voice-ok',
+      device_id: 'dev-1',
+      started_at: iso,
+      started_at_ms: ms
+    })
+  });
+  assert.equal(okSession.status, 201);
+
+  // Conflicting occurred_at / occurred_at_ms on /v1/input/voice-sessions/:id/events -> 400
+  const badVoiceEvent = await requestJson(server.baseUrl, '/v1/input/voice-sessions/paired-http-voice-ok/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'paired-http-ve-bad',
+      event_type: 'user_correction',
+      occurred_at: iso,
+      occurred_at_ms: ms + 50,
+      final_text: '记住',
+      corrected_text: '机杼'
+    })
+  });
+  assert.equal(badVoiceEvent.status, 400);
+  const listedVoiceEvents = await requestJson(server.baseUrl, '/v1/input/voice-sessions/paired-http-voice-ok/events');
+  assert.equal(listedVoiceEvents.body.events.length, 0);
+
+  // Matching voice event succeeds
+  const okVoiceEvent = await requestJson(server.baseUrl, '/v1/input/voice-sessions/paired-http-voice-ok/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'paired-http-ve-ok',
+      event_type: 'user_correction',
+      occurred_at: iso,
+      occurred_at_ms: ms,
+      final_text: '记住',
+      corrected_text: '机杼'
+    })
+  });
+  assert.equal(okVoiceEvent.status, 201);
+
+  // Conflicting as_of / as_of_ms on /v1/input/training/samples -> 400
+  const badTraining = await requestJson(server.baseUrl, '/v1/input/training/samples', {
+    method: 'POST',
+    body: JSON.stringify({
+      dataset_version: 'http-ds-conflict',
+      as_of: iso,
+      as_of_ms: ms + 99_999
+    })
+  });
+  assert.equal(badTraining.status, 400);
+
+  // Non-numeric and out-of-range half_life_days -> 400 without persisting
+  for (const invalidHalfLife of [true, false, [7], '7', 0, -1]) {
+    const res = await requestJson(server.baseUrl, '/v1/input/training/samples', {
+      method: 'POST',
+      body: JSON.stringify({
+        dataset_version: `http-ds-bad-hl-${JSON.stringify(invalidHalfLife)}`,
+        as_of_ms: ms,
+        half_life_days: invalidHalfLife
+      })
+    });
+    assert.equal(res.status, 400);
+  }
+
+  // Matching as_of / as_of_ms succeeds
+  const okTraining = await requestJson(server.baseUrl, '/v1/input/training/samples', {
+    method: 'POST',
+    body: JSON.stringify({
+      dataset_version: 'http-ds-ok',
+      as_of: iso,
+      as_of_ms: ms,
+      half_life_days: 30
+    })
+  });
+  assert.equal(okTraining.status, 201);
+  assert.equal(okTraining.body.inserted, 1);
+
+  // Existing dataset_version with conflicting as_of / as_of_ms returns 400 (not 409)
+  const conflictExisting = await requestJson(server.baseUrl, '/v1/input/training/samples', {
+    method: 'POST',
+    body: JSON.stringify({
+      dataset_version: 'http-ds-ok',
+      as_of: iso,
+      as_of_ms: ms + 1
+    })
+  });
+  assert.equal(conflictExisting.status, 400);
+
+  // Only the valid dataset was persisted
+  const overview = await requestJson(server.baseUrl, '/v1/osmat/overview');
+  assert.deepEqual(
+    overview.body.training_datasets.map(d => d.dataset_version),
+    ['http-ds-ok']
+  );
+});
