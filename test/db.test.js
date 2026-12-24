@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase } from '../src/db.js';
+import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase } from '../src/db.js';
 
 function createTestDatabase() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-input-'));
@@ -294,4 +294,282 @@ test('Osmat overview reports zero and non-zero training dataset sample counts', 
       { dataset_version: 'ds-empty', sample_count: 0 }
     ]
   );
+});
+
+test('voice session ended_at_ms stays monotonic across out-of-order session_completed events and rolls back on failure', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+
+  // Out-of-order: T0+9000 arrives first, then late T0+3000 arrives
+  createVoiceSession(database, {
+    session_id: 'voice-ooo',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+  const lateFirst = insertVoiceEvent(database, 'voice-ooo', {
+    event_id: 've-ooo-late',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 9000
+  });
+  assert.equal(lateFirst.created, true);
+  assert.equal(getVoiceSession(database, 'voice-ooo').ended_at_ms, baseMs + 9000);
+  assert.equal(getVoiceSession(database, 'voice-ooo').status, 'completed');
+
+  const earlyLate = insertVoiceEvent(database, 'voice-ooo', {
+    event_id: 've-ooo-early',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 3000
+  });
+  assert.equal(earlyLate.created, true);
+  assert.equal(getVoiceSession(database, 'voice-ooo').ended_at_ms, baseMs + 9000);
+  assert.equal(getVoiceSession(database, 'voice-ooo').status, 'completed');
+
+  // Idempotent retry of the earlier event keeps ended_at_ms unchanged
+  const retryEarly = insertVoiceEvent(database, 'voice-ooo', {
+    event_id: 've-ooo-early',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 3000
+  });
+  assert.equal(retryEarly.created, false);
+  assert.equal(getVoiceSession(database, 'voice-ooo').ended_at_ms, baseMs + 9000);
+
+  // In-order: T0+3000 arrives first, then T0+9000 advances ended_at_ms
+  createVoiceSession(database, {
+    session_id: 'voice-in-order',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+  insertVoiceEvent(database, 'voice-in-order', {
+    event_id: 've-io-early',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 3000
+  });
+  assert.equal(getVoiceSession(database, 'voice-in-order').ended_at_ms, baseMs + 3000);
+
+  insertVoiceEvent(database, 'voice-in-order', {
+    event_id: 've-io-late',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 9000
+  });
+  assert.equal(getVoiceSession(database, 'voice-in-order').ended_at_ms, baseMs + 9000);
+  assert.equal(getVoiceSession(database, 'voice-in-order').status, 'completed');
+
+  // Atomicity: failure during voice_sessions update rolls back voice_events insert
+  createVoiceSession(database, {
+    session_id: 'voice-atomic',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+  database.exec(`
+    CREATE TRIGGER fail_voice_session_update
+    BEFORE UPDATE ON voice_sessions
+    WHEN NEW.session_id = 'voice-atomic'
+    BEGIN
+      SELECT RAISE(ABORT, 'simulated session update failure');
+    END;
+  `);
+  assert.throws(() => insertVoiceEvent(database, 'voice-atomic', {
+    event_id: 've-atomic-fail',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 5000
+  }), /simulated session update failure/);
+  assert.equal(listVoiceEvents(database, 'voice-atomic', { toMs: baseMs + 10_000 }).length, 0);
+  assert.equal(getVoiceSession(database, 'voice-atomic').status, 'active');
+  assert.equal(getVoiceSession(database, 'voice-atomic').ended_at_ms, null);
+});
+
+test('paired timestamp fields accept matching values including epoch 0 and reject conflicts', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const iso = '2026-12-20T12:30:15.220Z';
+  const ms = Date.parse(iso);
+
+  const epochEvent = insertInputEvent(database, {
+    event_id: 'epoch-01',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at: '1970-01-01T00:00:00.000Z',
+    occurred_at_ms: 0
+  });
+  assert.equal(epochEvent.occurred_at_ms, 0);
+
+  const epochOnlyMs = insertInputEvent(database, {
+    event_id: 'epoch-02',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at_ms: 0
+  });
+  assert.equal(epochOnlyMs.occurred_at_ms, 0);
+
+  assert.throws(
+    () => insertInputEvent(database, {
+      event_id: 'conflict-input',
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at: iso,
+      occurred_at_ms: ms + 1
+    }),
+    error => error instanceof TypeError && /occurred_at and occurred_at_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM input_events WHERE event_id = ?').get('conflict-input'), undefined);
+
+  const session = createVoiceSession(database, {
+    session_id: 'paired-voice-01',
+    device_id: 'dev-1',
+    started_at: iso,
+    started_at_ms: ms
+  });
+  assert.equal(session.started_at_ms, ms);
+
+  assert.throws(
+    () => createVoiceSession(database, {
+      session_id: 'conflict-voice',
+      device_id: 'dev-1',
+      started_at: iso,
+      started_at_ms: ms + 1000
+    }),
+    error => error instanceof TypeError && /started_at and started_at_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM voice_sessions WHERE session_id = ?').get('conflict-voice'), undefined);
+
+  const voiceEvent = insertVoiceEvent(database, 'paired-voice-01', {
+    event_id: 'paired-ve-01',
+    event_type: 'user_correction',
+    occurred_at: iso,
+    occurred_at_ms: ms,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  assert.equal(voiceEvent.occurred_at_ms, ms);
+
+  assert.throws(
+    () => insertVoiceEvent(database, 'paired-voice-01', {
+      event_id: 'conflict-ve',
+      event_type: 'user_correction',
+      occurred_at: iso,
+      occurred_at_ms: ms + 1,
+      final_text: '记住',
+      corrected_text: '机杼'
+    }),
+    error => error instanceof TypeError && /occurred_at and occurred_at_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM voice_events WHERE event_id = ?').get('conflict-ve'), undefined);
+
+  const ds = generateTrainingSamples(database, {
+    dataset_version: 'ds-paired-ok',
+    as_of: iso,
+    as_of_ms: ms,
+    half_life_days: 30
+  });
+  assert.equal(ds.as_of_ms, ms);
+  assert.equal(ds.inserted, 1);
+
+  assert.throws(
+    () => generateTrainingSamples(database, {
+      dataset_version: 'ds-paired-conflict',
+      as_of: iso,
+      as_of_ms: ms + 99_999
+    }),
+    error => error instanceof TypeError && /as_of and as_of_ms/.test(error.message)
+  );
+  assert.equal(database.prepare('SELECT 1 FROM training_datasets WHERE dataset_version = ?').get('ds-paired-conflict'), undefined);
+
+  // Existing dataset_version with conflicting paired timestamps fails validation (TypeError) before conflict check
+  assert.throws(
+    () => generateTrainingSamples(database, {
+      dataset_version: 'ds-paired-ok',
+      as_of: iso,
+      as_of_ms: ms + 1
+    }),
+    error => error instanceof TypeError && error.code !== 'JIZHU_CONFLICT'
+  );
+});
+
+test('generateTrainingSamples strictly validates half_life_days as a positive finite number', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const asOfMs = Date.parse('2026-12-20T13:00:00.000Z');
+
+  for (const invalid of [true, false, [7], '7', {}, '']) {
+    assert.throws(
+      () => generateTrainingSamples(database, {
+        dataset_version: `ds-invalid-type-${JSON.stringify(invalid)}`,
+        as_of_ms: asOfMs,
+        half_life_days: invalid
+      }),
+      error => error instanceof TypeError && /half_life_days/.test(error.message)
+    );
+  }
+
+  for (const invalid of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => generateTrainingSamples(database, {
+        dataset_version: `ds-invalid-range-${String(invalid)}`,
+        as_of_ms: asOfMs,
+        half_life_days: invalid
+      }),
+      error => error instanceof RangeError && /half_life_days/.test(error.message)
+    );
+  }
+
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM training_datasets').get().count, 0);
+
+  const nullFallback = generateTrainingSamples(database, {
+    dataset_version: 'ds-null-half-life',
+    as_of_ms: asOfMs,
+    half_life_days: null
+  });
+  assert.equal(nullFallback.half_life_days, 45);
+});
+
+test('listVoiceEvents orders same-millisecond same-type events deterministically by event_id regardless of insertion order', t => {
+  const time = Date.parse('2026-12-20T12:30:15.500Z');
+  const seed = order => {
+    const { directory, database } = createTestDatabase();
+    t.after(() => {
+      closeDatabase(database);
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
+    createVoiceSession(database, {
+      session_id: 'voice-tie-break',
+      device_id: 'android-01',
+      started_at_ms: time - 1000
+    });
+    for (const event of order) {
+      insertVoiceEvent(database, 'voice-tie-break', {
+        occurred_at_ms: time,
+        ...event
+      });
+    }
+    return listVoiceEvents(database, 'voice-tie-break', { fromMs: time, toMs: time + 1 }).map(e => e.event_id);
+  };
+
+  const forward = seed([
+    { event_id: 'ev-a', event_type: 'partial_transcript', streaming_text: '机' },
+    { event_id: 'ev-b', event_type: 'partial_transcript', streaming_text: '机杼' }
+  ]);
+  const reverse = seed([
+    { event_id: 'ev-b', event_type: 'partial_transcript', streaming_text: '机杼' },
+    { event_id: 'ev-a', event_type: 'partial_transcript', streaming_text: '机' }
+  ]);
+  assert.deepEqual(forward, ['ev-a', 'ev-b']);
+  assert.deepEqual(reverse, ['ev-a', 'ev-b']);
+
+  const mixedStage = seed([
+    { event_id: 'a-completed', event_type: 'session_completed' },
+    { event_id: 'b-correction-2', event_type: 'user_correction', final_text: '记住', corrected_text: '机杼二' },
+    { event_id: 'b-correction-1', event_type: 'user_correction', final_text: '记住', corrected_text: '机杼一' },
+    { event_id: 'c-final', event_type: 'final_transcript', final_text: '记住' },
+    { event_id: 'd-partial-2', event_type: 'partial_transcript', streaming_text: '记住' },
+    { event_id: 'd-partial-1', event_type: 'partial_transcript', streaming_text: '记' }
+  ]);
+  assert.deepEqual(mixedStage, [
+    'd-partial-1',
+    'd-partial-2',
+    'c-final',
+    'b-correction-1',
+    'b-correction-2',
+    'a-completed'
+  ]);
 });

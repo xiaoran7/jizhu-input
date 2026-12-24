@@ -1,8 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+- 修复 HTTP 只读时间范围查询（`from`/`to`）未显式解析整数毫秒时间戳字符串的问题：在保持 ISO 8601 兼容的同时正确解析整数毫秒值（含 `0`、负值与大毫秒时间戳），将空字符串或纯空白视为未提供，并拒绝非安全整数、越界毫秒值及非法日期字符串（返回 HTTP 400）。
+
 ## [0.8.2] - 2026-12-23
 
 - Android 输入法将输入策略拆分为三级字段模式（`CHINESE_DEFAULT`、`LATIN_DEFAULT_SWITCHABLE`、`DIRECT_ONLY`）与独立的无痕学习标记（`noLearning`）：无痕浏览、联系人姓名和邮寄地址等普通文本框恢复中文拼音与离线听写，网址和邮箱字段默认英文并支持仅在当前字段切回中文而不改全局偏好，密码与数字类字段保持直接输入并隐藏中英/听写按钮；所有无痕字段跳过 `Rime.remember()`、改稿历史查询及 `selection.db` 持久化，工具栏区分直接输入、中英文与无痕状态，并补充 JUnit 4 单元测试。
+- 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
+- 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。
+- Windows TSF `key_session()` 放行音量、媒体、锁定（NumLock/ScrollLock）、截屏、暂停、打印、休眠、浏览器和启动器等非输入按键，透传时不重置编辑器，保持当前拼音组词弹窗、成对中文引号及数字后小数点状态。
+- Android 退格在无选区空闲态统一发送 `KeyEvent.KEYCODE_DEL`，语音听写草稿改用 `BreakIterator.getCharacterInstance()` 按字素簇删除，避免拆分多码点 Emoji 与组合变音符号，并移除未使用的单码点退格跟踪。
+- 共享核心 `Spellings::correction` 零词频连按兜底增加 `!looksEnglish` 守卫，避免未收录的 7 字母以上双写英文词被误判为首选纠错；`Composer::refresh` 在决定英文原文直出前先校验纠错结果，无法翻译时清除首选标记，且在英文特征词被词典纠错覆盖时仍保留原文作为次选。
+- 修复语音会话在乱序补传 `session_completed` 事件时 `voice_sessions.ended_at_ms` 被较早时间戳倒退覆盖的问题，改用 `MAX(COALESCE(ended_at_ms, ?), ?)` 保持单调不减，并将 `insertVoiceEvent` 中的事件追加与会话状态更新纳入同一事务。
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。
 - 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
