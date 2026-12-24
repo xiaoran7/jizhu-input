@@ -1,0 +1,205 @@
+package dev.tanner.jizhu;
+
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
+
+import org.junit.Test;
+
+import static dev.tanner.jizhu.InputPolicy.Mode;
+import static org.junit.Assert.*;
+
+public class InputPolicyTest {
+    @Test public void nonTextClassesAndNullInputsAreDirectOnlyWithNoLearning() {
+        int[] nonTextTypes = {
+                InputType.TYPE_NULL,
+                InputType.TYPE_CLASS_NUMBER,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+                InputType.TYPE_CLASS_PHONE,
+                InputType.TYPE_CLASS_DATETIME,
+                InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE,
+                0x00000005 // unknown class
+        };
+        for (int inputType : nonTextTypes) {
+            InputPolicy policy = InputPolicy.classify(inputType, 0);
+            assertEquals("inputType=" + inputType, Mode.DIRECT_ONLY, policy.mode());
+            assertTrue("inputType=" + inputType, policy.directOnly());
+            assertTrue("inputType=" + inputType, policy.noLearning());
+            assertFalse("inputType=" + inputType, policy.defaultChinese(true));
+            assertFalse("inputType=" + inputType, policy.persistsLanguagePreference());
+        }
+
+        InputPolicy nullInfo = InputPolicy.classify(null);
+        assertEquals(Mode.DIRECT_ONLY, nullInfo.mode());
+        assertTrue(nullInfo.noLearning());
+
+        InputPolicy zeroWithPrivate = InputPolicy.classify(0, EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        assertEquals(Mode.DIRECT_ONLY, zeroWithPrivate.mode());
+        assertTrue(zeroWithPrivate.noLearning());
+    }
+
+    @Test public void passwordTextVariationsAreDirectOnlyWithNoLearning() {
+        int[] passwordVariations = {
+                InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        };
+        for (int variation : passwordVariations) {
+            InputPolicy policy = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | variation, 0);
+            assertEquals(Mode.DIRECT_ONLY, policy.mode());
+            assertTrue(policy.directOnly());
+            assertTrue(policy.noLearning());
+            assertFalse(policy.defaultChinese(true));
+            assertFalse(policy.persistsLanguagePreference());
+        }
+    }
+
+    @Test public void uriAndEmailVariationsAreLatinDefaultSwitchable() {
+        int[] latinVariations = {
+                InputType.TYPE_TEXT_VARIATION_URI,
+                InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+        };
+        for (int variation : latinVariations) {
+            int inputType = InputType.TYPE_CLASS_TEXT | variation | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            InputPolicy normal = InputPolicy.classify(inputType, EditorInfo.IME_ACTION_GO);
+            assertEquals(Mode.LATIN_DEFAULT_SWITCHABLE, normal.mode());
+            assertFalse(normal.directOnly());
+            assertFalse("URI/email must not collide with TYPE_NUMBER_VARIATION_PASSWORD", normal.noLearning());
+            assertFalse(normal.defaultChinese(true));
+            assertFalse(normal.defaultChinese(false));
+            assertFalse(normal.persistsLanguagePreference());
+
+            InputPolicy incognito = InputPolicy.classify(inputType,
+                    EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            assertEquals(Mode.LATIN_DEFAULT_SWITCHABLE, incognito.mode());
+            assertFalse(incognito.directOnly());
+            assertTrue(incognito.noLearning());
+            assertFalse(incognito.defaultChinese(true));
+            assertFalse(incognito.persistsLanguagePreference());
+        }
+    }
+
+    @Test public void otherTextVariationsAreChineseDefaultAndRespectNoLearningFlag() {
+        int[] chineseVariations = {
+                InputType.TYPE_TEXT_VARIATION_NORMAL,
+                InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
+                InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE,
+                InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT,
+                InputType.TYPE_TEXT_VARIATION_FILTER,
+                InputType.TYPE_TEXT_VARIATION_EMAIL_SUBJECT,
+                InputType.TYPE_TEXT_VARIATION_PERSON_NAME,
+                InputType.TYPE_TEXT_VARIATION_POSTAL_ADDRESS,
+                InputType.TYPE_TEXT_VARIATION_PHONETIC
+        };
+        for (int variation : chineseVariations) {
+            int inputType = InputType.TYPE_CLASS_TEXT | variation | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            InputPolicy normal = InputPolicy.classify(inputType, EditorInfo.IME_ACTION_SEARCH);
+            assertEquals("variation=" + variation, Mode.CHINESE_DEFAULT, normal.mode());
+            assertFalse(normal.directOnly());
+            assertFalse(normal.noLearning());
+            assertTrue(normal.defaultChinese(true));
+            assertFalse(normal.defaultChinese(false));
+            assertTrue(normal.persistsLanguagePreference());
+
+            InputPolicy incognito = InputPolicy.classify(inputType,
+                    EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            assertEquals("variation=" + variation, Mode.CHINESE_DEFAULT, incognito.mode());
+            assertFalse(incognito.directOnly());
+            assertTrue(incognito.noLearning());
+            assertTrue(incognito.defaultChinese(true));
+            assertFalse(incognito.defaultChinese(false));
+            assertTrue(incognito.persistsLanguagePreference());
+        }
+    }
+
+    @Test public void unknownTextVariationsDefaultToNoLearning() {
+        int[] unknownVariations = {
+                0x00000100, // future/unlisted text variation
+                0x00000f00
+        };
+        for (int variation : unknownVariations) {
+            int inputType = InputType.TYPE_CLASS_TEXT | variation | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+            InputPolicy policy = InputPolicy.classify(inputType, EditorInfo.IME_ACTION_SEARCH);
+            assertEquals("variation=" + variation, Mode.CHINESE_DEFAULT, policy.mode());
+            assertFalse(policy.directOnly());
+            assertTrue("Unknown variation must conservatively disable learning", policy.noLearning());
+            assertTrue(policy.defaultChinese(true));
+            assertEquals("简体拼音 · 无痕", policy.modeLabel(true, true, false));
+            assertEquals("英文 · 无痕", policy.modeLabel(false, true, false));
+        }
+    }
+
+    @Test public void numericClassPreservesNumericKeyboardStartup() {
+        assertTrue(InputPolicy.isNumericClass(InputType.TYPE_CLASS_NUMBER));
+        assertTrue(InputPolicy.isNumericClass(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD));
+        assertTrue(InputPolicy.isNumericClass(InputType.TYPE_CLASS_PHONE));
+        assertTrue(InputPolicy.isNumericClass(InputType.TYPE_CLASS_DATETIME));
+        assertFalse(InputPolicy.isNumericClass(InputType.TYPE_NULL));
+        assertFalse(InputPolicy.isNumericClass(InputType.TYPE_CLASS_TEXT));
+        assertFalse(InputPolicy.isNumericClass(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+    }
+
+    @Test public void modeLabelDistinguishesDirectChineseEnglishAndPrivateNoLearning() {
+        InputPolicy direct = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
+        assertEquals("直接输入", direct.modeLabel(false, true, false));
+        assertEquals("直接输入", direct.modeLabel(false, false, true));
+
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        assertEquals("简体拼音", normal.modeLabel(true, true, false));
+        assertEquals("英文", normal.modeLabel(false, true, false));
+        assertEquals("正在加载拼音词库…", normal.modeLabel(true, false, true));
+        assertEquals("拼音词库加载失败", normal.modeLabel(true, false, false));
+
+        InputPolicy incognito = InputPolicy.classify(InputType.TYPE_CLASS_TEXT,
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        assertEquals("简体拼音 · 无痕", incognito.modeLabel(true, true, false));
+        assertEquals("英文 · 无痕", incognito.modeLabel(false, true, false));
+        assertEquals("正在加载拼音词库…", incognito.modeLabel(true, false, true));
+        assertEquals("拼音词库加载失败", incognito.modeLabel(true, false, false));
+
+        InputPolicy incognitoUri = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        assertEquals("英文 · 无痕", incognitoUri.modeLabel(false, true, false));
+        assertEquals("简体拼音 · 无痕", incognitoUri.modeLabel(true, true, false));
+
+        // When Rime.clear() fails to switch schema, Chinese mode surfaces a direct-output fallback notice.
+        assertEquals("无痕词库异常 · 直出", incognito.modeLabel(true, true, false, true));
+        assertEquals("英文 · 无痕", incognito.modeLabel(false, true, false, true));
+        assertEquals("无痕词库异常 · 直出", incognitoUri.modeLabel(true, true, false, true));
+        assertEquals("英文 · 无痕", incognitoUri.modeLabel(false, true, false, true));
+        assertEquals("拼音词库异常 · 直出", normal.modeLabel(true, true, false, true));
+        assertEquals("直接输入", direct.modeLabel(true, true, false, true));
+    }
+
+    @Test public void restartingSameFieldPreservesManualLanguageToggle() {
+        InputPolicy uri = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 0);
+        InputPolicy incognitoUri = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        InputPolicy password = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
+        InputPolicy.FieldKey addressBar = new InputPolicy.FieldKey("com.android.chrome", 42, "url_bar");
+        InputPolicy.FieldKey otherField = new InputPolicy.FieldKey("com.android.chrome", 99, "search_box");
+
+        // Initial focus in URI field defaults to English even when global preference is Chinese.
+        assertFalse(uri.resolveFieldChinese(true, false, InputPolicy.DEFAULT, null, addressBar, true));
+        // Same-field restart after manually switching to Chinese preserves Chinese.
+        assertTrue(uri.resolveFieldChinese(true, true, uri, addressBar, addressBar, true));
+        // Same-field restart when still English preserves English.
+        assertFalse(uri.resolveFieldChinese(true, true, uri, addressBar, addressBar, false));
+        // Non-restart reconnect (e.g. leaving and re-entering the field) resets to Latin default.
+        assertFalse(uri.resolveFieldChinese(true, false, uri, addressBar, addressBar, true));
+        // Restarting after onFinishInput (previousField == null) resets to Latin default.
+        assertFalse(uri.resolveFieldChinese(true, true, uri, null, addressBar, true));
+        // Restarting into a different field resets to Latin default.
+        assertFalse(uri.resolveFieldChinese(true, true, uri, addressBar, otherField, true));
+        // Restarting with a changed policy (e.g. incognito flag toggled) resets to Latin default.
+        assertFalse(incognitoUri.resolveFieldChinese(true, true, uri, addressBar, addressBar, true));
+        // Direct-only fields never keep Chinese mode even on same-field restart.
+        assertFalse(password.resolveFieldChinese(true, true, password, addressBar, addressBar, true));
+        // Null EditorInfo produces null FieldKey.
+        assertNull(InputPolicy.FieldKey.of(null));
+    }
+}

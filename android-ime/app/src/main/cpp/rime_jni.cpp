@@ -34,9 +34,11 @@ Java_dev_tanner_jizhu_Rime_open(JNIEnv* env, jclass, jstring shared, jstring use
     return env->NewStringUTF(engine->version());
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_dev_tanner_jizhu_Rime_clear(JNIEnv*, jclass, jboolean english) {
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_tanner_jizhu_Rime_clear(JNIEnv*, jclass, jboolean english, jboolean noLearning) {
+    bool ok = engine->setNoLearning(noLearning);
     engine->clear(english);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL

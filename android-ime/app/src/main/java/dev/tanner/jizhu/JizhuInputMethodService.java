@@ -68,11 +68,14 @@ public final class JizhuInputMethodService extends InputMethodService {
     private TextView preeditHint;
     private Rime.State state = Rime.IDLE;
     private String engineVersion;
+    private boolean rimeBlocked;
     private boolean loading = true;
     private boolean destroyed;
     private String session;
     private boolean preferChinese = true;
-    private boolean direct;
+    private InputPolicy policy = InputPolicy.DEFAULT;
+    private InputPolicy.FieldKey activeField;
+    private boolean fieldChinese = true;
     private boolean symbols;
     private boolean moreSymbols;
     private boolean chineseSymbols;
@@ -98,12 +101,15 @@ public final class JizhuInputMethodService extends InputMethodService {
             engineVersion = version;
             loading = false;
             if (version != null) {
-                Rime.clear(latin);
+                boolean ready = clearRime(latin);
                 // Reuse the visible composition. A field change or cancellation already cleared it.
-                if (chinese() && pending.isEmpty()) {
+                if (ready && chinese() && pending.isEmpty()) {
                     for (char letter : state.input().toCharArray()) state = Rime.step(letter, -1);
+                } else if (!ready && state.active()) {
+                    flushRaw();
                 }
             }
+            if (keys != null) updateKeyboard();
             refresh();
         });
         JizhuEventReporter.get(this).retry();
@@ -111,19 +117,16 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
-        int kind = info.inputType & InputType.TYPE_MASK_CLASS;
-        int variation = info.inputType & InputType.TYPE_MASK_VARIATION;
-        boolean numeric = kind == InputType.TYPE_CLASS_NUMBER || kind == InputType.TYPE_CLASS_PHONE
-                || kind == InputType.TYPE_CLASS_DATETIME;
-        direct = kind != InputType.TYPE_CLASS_TEXT || switch (variation) {
-            case InputType.TYPE_TEXT_VARIATION_NORMAL, InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
-                 InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE, InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT,
-                 InputType.TYPE_TEXT_VARIATION_FILTER, InputType.TYPE_TEXT_VARIATION_EMAIL_SUBJECT -> false;
-            default -> true;
-        }
-                || (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
+        int inputType = info == null ? InputType.TYPE_NULL : info.inputType;
+        InputPolicy nextPolicy = InputPolicy.classify(info);
+        InputPolicy.FieldKey nextField = InputPolicy.FieldKey.of(info);
+        fieldChinese = nextPolicy.resolveFieldChinese(
+                preferChinese, restarting, policy, activeField, nextField, fieldChinese);
+        policy = nextPolicy;
+        activeField = nextField;
+        boolean numeric = InputPolicy.isNumericClass(inputType);
         session = UUID.randomUUID().toString();
-        selection.reset(info.initialSelStart, info.initialSelEnd);
+        selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
         shift = locked = moreSymbols = false;
         symbols = numeric;
         cancelVoice();
@@ -135,7 +138,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         super.onUpdateSelection(oldStart, oldEnd, start, end, candidatesStart, candidatesEnd);
         if (start == oldStart && end == oldEnd) return;
         boolean ownEdit = selection.onUpdateSelection(oldStart, oldEnd, start, end);
-        if (!direct && !ownEdit) cancelVoice();
+        if (!policy.directOnly() && !ownEdit) cancelVoice();
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
@@ -145,12 +148,25 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onFinishInput() {
         cancelVoice();
+        activeField = null;
         super.onFinishInput();
+    }
+
+    private boolean clearRime(boolean english) {
+        if (engineVersion == null) {
+            rimeBlocked = false;
+            return false;
+        }
+        boolean ok = Rime.clear(english, policy.noLearning());
+        rimeBlocked = !ok;
+        return ok;
     }
 
     private void reset() {
         latin = afterDigit = false;
-        if (engineVersion != null) Rime.clear(false);
+        boolean wasBlocked = rimeBlocked;
+        clearRime(false);
+        if (wasBlocked != rimeBlocked && keys != null) updateKeyboard();
         clearPreview();
     }
 
@@ -264,7 +280,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         return root;
     }
 
-    private boolean chinese() { return preferChinese && !direct; }
+    private boolean chinese() { return fieldChinese && !policy.directOnly() && !rimeBlocked; }
 
     private void initKeys() {
         letterRows = ui.column();
@@ -322,8 +338,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         var controls = ui.row();
         symbolsKey = add(controls, "123", 1.5f, ROSE, v -> toggleSymbols());
         langKey = add(controls, "中", 1.25f, ROSE, v -> {
-            if (!flushRaw()) return;
-            preferChinese = !preferChinese;
+            if (policy.directOnly() || !flushRaw()) return;
+            fieldChinese = !fieldChinese;
+            if (policy.persistsLanguagePreference()) preferChinese = fieldChinese;
             symbols = moreSymbols = shift = locked = false;
             updateKeyboard();
             reset();
@@ -432,7 +449,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (symbols) updateSymbolKeys();
         else updateShift();
         symbolsKey.setText(symbols ? "ABC" : "123");
-        langKey.setVisibility(direct ? View.GONE : View.VISIBLE);
+        langKey.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
         langKey.setText(chinese() ? "中" : "英");
         updateControls();
     }
@@ -533,13 +550,16 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         if (!input.isEmpty()) {
             latin = state.kind().equals("english");
-            if (!direct && transcript == null) {
-                JizhuEventReporter.get(this).accepted(session, getCurrentInputEditorInfo().packageName,
+            if (!policy.noLearning() && transcript == null) {
+                EditorInfo info = getCurrentInputEditorInfo();
+                JizhuEventReporter.get(this).accepted(session, info == null ? null : info.packageName,
                         input, state, engineVersion);
             }
         } else if (state.active()) {
             latin = true;
-            if (engineVersion != null) Rime.clear(true);
+            boolean wasBlocked = rimeBlocked;
+            clearRime(true);
+            if (wasBlocked != rimeBlocked && keys != null) updateKeyboard();
         } else if (pending.isEmpty()) {
             // Standalone punctuation leaves the existing candidates and language context alone.
             return true;
@@ -629,7 +649,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void startVoice() {
-        if (direct || recording != null) return;
+        if (policy.directOnly() || recording != null) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             android.widget.Toast.makeText(this, "请先允许使用麦克风", android.widget.Toast.LENGTH_SHORT).show();
@@ -662,11 +682,14 @@ public final class JizhuInputMethodService extends InputMethodService {
             keys.setVisibility(View.VISIBLE);
             updateKeyboard();
             refresh();
-            JizhuEventReporter.get(this).suggest(getCurrentInputEditorInfo().packageName, result.text(), match -> {
-                if (transcript != result || !draft.getText().toString().equals(result.text())) return;
-                suggestion = match;
-                refresh();
-            });
+            if (!policy.noLearning()) {
+                EditorInfo info = getCurrentInputEditorInfo();
+                JizhuEventReporter.get(this).suggest(info == null ? null : info.packageName, result.text(), match -> {
+                    if (policy.noLearning() || transcript != result || !draft.getText().toString().equals(result.text())) return;
+                    suggestion = match;
+                    refresh();
+                });
+            }
         }, () -> voiceError("听写启动失败，请检查麦克风和设备存储"));
     }
 
@@ -702,7 +725,10 @@ public final class JizhuInputMethodService extends InputMethodService {
             return;
         }
         selection.onCommit(edited.length());
-        JizhuEventReporter.get(this).dictated(getCurrentInputEditorInfo().packageName, transcript, edited);
+        if (!policy.noLearning()) {
+            EditorInfo info = getCurrentInputEditorInfo();
+            JizhuEventReporter.get(this).dictated(info == null ? null : info.packageName, transcript, edited);
+        }
         cancelVoice();
     }
 
@@ -850,10 +876,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void updateToolbar() {
-        String mode = direct ? "直接输入" : chinese() ? "简体拼音" : "英文";
-        if (chinese() && engineVersion == null) mode = loading ? "正在加载拼音词库…" : "拼音词库加载失败";
-        modeLabel.setText(mode);
-        voiceButton.setVisibility(direct ? View.GONE : View.VISIBLE);
+        modeLabel.setText(policy.modeLabel(
+                fieldChinese && !policy.directOnly(), engineVersion != null, loading, rimeBlocked));
+        voiceButton.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
     }
 
     @Override public void onTrimMemory(int level) {
