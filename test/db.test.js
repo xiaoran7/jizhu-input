@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase } from '../src/db.js';
+import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase } from '../src/db.js';
 
 function createTestDatabase() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-input-'));
@@ -535,4 +535,87 @@ test('statistics and overview handle empty ranges, NULL fields, kind variants, m
     { day: '1969-12-31', session_count: 1, transcript_count: 1, correction_count: 0 },
     { day: '1970-01-01', session_count: 1, transcript_count: 0, correction_count: 1 }
   ]);
+});
+
+test('voice session ended_at_ms stays monotonic across out-of-order session_completed events and rolls back on failure', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+
+  // Out-of-order: T0+9000 arrives first, then late T0+3000 arrives
+  createVoiceSession(database, {
+    session_id: 'voice-ooo',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+  const lateFirst = insertVoiceEvent(database, 'voice-ooo', {
+    event_id: 've-ooo-late',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 9000
+  });
+  assert.equal(lateFirst.created, true);
+  assert.equal(getVoiceSession(database, 'voice-ooo').ended_at_ms, baseMs + 9000);
+  assert.equal(getVoiceSession(database, 'voice-ooo').status, 'completed');
+
+  const earlyLate = insertVoiceEvent(database, 'voice-ooo', {
+    event_id: 've-ooo-early',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 3000
+  });
+  assert.equal(earlyLate.created, true);
+  assert.equal(getVoiceSession(database, 'voice-ooo').ended_at_ms, baseMs + 9000);
+  assert.equal(getVoiceSession(database, 'voice-ooo').status, 'completed');
+
+  // Idempotent retry of the earlier event keeps ended_at_ms unchanged
+  const retryEarly = insertVoiceEvent(database, 'voice-ooo', {
+    event_id: 've-ooo-early',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 3000
+  });
+  assert.equal(retryEarly.created, false);
+  assert.equal(getVoiceSession(database, 'voice-ooo').ended_at_ms, baseMs + 9000);
+
+  // In-order: T0+3000 arrives first, then T0+9000 advances ended_at_ms
+  createVoiceSession(database, {
+    session_id: 'voice-in-order',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+  insertVoiceEvent(database, 'voice-in-order', {
+    event_id: 've-io-early',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 3000
+  });
+  assert.equal(getVoiceSession(database, 'voice-in-order').ended_at_ms, baseMs + 3000);
+
+  insertVoiceEvent(database, 'voice-in-order', {
+    event_id: 've-io-late',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 9000
+  });
+  assert.equal(getVoiceSession(database, 'voice-in-order').ended_at_ms, baseMs + 9000);
+  assert.equal(getVoiceSession(database, 'voice-in-order').status, 'completed');
+
+  // Atomicity: failure during voice_sessions update rolls back voice_events insert
+  createVoiceSession(database, {
+    session_id: 'voice-atomic',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+  database.exec(`
+    CREATE TRIGGER fail_voice_session_update
+    BEFORE UPDATE ON voice_sessions
+    WHEN NEW.session_id = 'voice-atomic'
+    BEGIN
+      SELECT RAISE(ABORT, 'simulated session update failure');
+    END;
+  `);
+  assert.throws(() => insertVoiceEvent(database, 'voice-atomic', {
+    event_id: 've-atomic-fail',
+    event_type: 'session_completed',
+    occurred_at_ms: baseMs + 5000
+  }), /simulated session update failure/);
+  assert.equal(listVoiceEvents(database, 'voice-atomic', { toMs: baseMs + 10_000 }).length, 0);
+  assert.equal(getVoiceSession(database, 'voice-atomic').status, 'active');
+  assert.equal(getVoiceSession(database, 'voice-atomic').ended_at_ms, null);
 });
