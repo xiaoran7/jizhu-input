@@ -3,6 +3,7 @@
 ## [0.8.2] - 2026-12-23
 
 - Windows TSF `Runtime` 加载时缓存 `app_id`、`device_id` 和 `model_version`，将个人历史恢复延迟至首次组词按键并在同进程停用/激活周期内复用缓存；选词账本写入改为有界内存缓冲，按 16 条/8 KiB 阈值、候选窗空闲定时器、`Deactivate()` 或 `Runtime` 析构单次刷盘并在写入失败时记录调试日志后清空缓冲，消除提交与激活路径上的逐次同步磁盘 I/O。
+- 修复语音会话在乱序补传 `session_completed` 事件时 `voice_sessions.ended_at_ms` 被较早时间戳倒退覆盖的问题，改用 `MAX(COALESCE(ended_at_ms, ?), ?)` 保持单调不减，并将 `insertVoiceEvent` 中的事件追加与会话状态更新纳入同一事务。
 - 未配置令牌的本机服务增加 Host、Origin、Sec-Fetch-Site 和代理转发头校验，所有 POST 写入接口强制要求 `application/json` 媒体类型（非 JSON 返回 415），防范跨站请求伪造和 DNS 重绑定。
 - SQLite 增加输入事件、语音会话、语音事件和训练样本复合索引，清理冗余的 idx_input_events_type 索引，并拆分训练样本筛选查询以命中索引。
 - 共享核心构建时按字典序排序英文词表、上下文短词和自适应词以支持二分查找，单独生成保留原顺序的 `embeddedEnglishWords` 维持混输优先级。`Composer::refresh` 复用单次 `fullSyllables` 检查，消除 `Spellings::correction` 循环内临时字符串和 `History::predict` 的 `std::map` 堆分配，并补充回归测试接入 Windows 构建校验。
