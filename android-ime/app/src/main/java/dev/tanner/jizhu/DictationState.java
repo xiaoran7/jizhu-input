@@ -78,8 +78,11 @@ final class DictationState {
     }
 
     static boolean shouldClearCompositionOnStartInput(boolean restarting, boolean direct,
-                                                      boolean hasRecording, boolean hasTranscript) {
-        return shouldCancelOnStartInput(restarting, direct) || !isActive(hasRecording, hasTranscript);
+                                                      boolean hasRecording, boolean hasTranscript,
+                                                      boolean policyChanged) {
+        return shouldCancelOnStartInput(restarting, direct)
+                || !isActive(hasRecording, hasTranscript)
+                || policyChanged;
     }
 
     static FinishViewAction finishViewAction(boolean finishingInput, boolean hasRecording, boolean hasTranscript) {

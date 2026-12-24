@@ -143,12 +143,14 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
         int inputType = info == null ? InputType.TYPE_NULL : info.inputType;
+        InputPolicy previousPolicy = policy;
         InputPolicy nextPolicy = InputPolicy.classify(info);
         InputPolicy.FieldKey nextField = InputPolicy.FieldKey.of(info);
         fieldChinese = nextPolicy.resolveFieldChinese(
-                preferChinese, restarting, policy, activeField, nextField, fieldChinese);
+                preferChinese, restarting, previousPolicy, activeField, nextField, fieldChinese);
         policy = nextPolicy;
         activeField = nextField;
+        boolean policyChanged = !nextPolicy.equals(previousPolicy);
         boolean numeric = InputPolicy.isNumericClass(inputType);
         passwordField = policy.directOnly() && KeyTouch.isPasswordInputType(inputType);
         session = UUID.randomUUID().toString();
@@ -159,7 +161,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (DictationState.shouldCancelOnStartInput(restarting, policy.directOnly())) {
             cancelVoice();
         } else if (DictationState.shouldClearCompositionOnStartInput(
-                restarting, policy.directOnly(), recording != null, transcript != null)) {
+                restarting, policy.directOnly(), recording != null, transcript != null, policyChanged)) {
+            snapshotDraft();
+            if (policy.noLearning()) suggestion = null;
             reset();
         } else if (policy.noLearning() && suggestion != null) {
             suggestion = null;

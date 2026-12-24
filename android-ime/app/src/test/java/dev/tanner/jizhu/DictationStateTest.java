@@ -1,5 +1,8 @@
 package dev.tanner.jizhu;
 
+import android.text.InputType;
+import android.view.inputmethod.EditorInfo;
+
 import org.junit.Test;
 
 import static dev.tanner.jizhu.DictationState.FinishViewAction;
@@ -111,21 +114,68 @@ public class DictationStateTest {
         // New field always cancels dictation and clears composition.
         assertTrue(DictationState.shouldCancelOnStartInput(false, false));
         assertTrue(DictationState.shouldCancelOnStartInput(false, true));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, true, false));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, false, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, false, true, false));
 
         // Direct-only field always cancels dictation even when restarting.
         assertTrue(DictationState.shouldCancelOnStartInput(true, true));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, true, false));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, false, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, false, true, false));
 
         // Restarting a non-direct field skips cancelVoice().
         assertFalse(DictationState.shouldCancelOnStartInput(true, false));
-        // Clear Rime composition only when no voice session is active.
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, false));
-        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, false));
-        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, false, true));
-        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, true));
+        // With unchanged policy, clear Rime composition only when no voice session is active.
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, false, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, false, true, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, false));
+
+        // With changed policy, always clear Rime composition so Rime syncs the new policy.
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, true, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, true));
+    }
+
+    @Test public void restartingFromNormalToIncognitoSyncsRimeWhilePreservingDraftAndSelection() {
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        InputPolicy incognito = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT, EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        InputPolicy latin = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 0);
+
+        assertFalse(normal.noLearning());
+        assertTrue(incognito.noLearning());
+        assertFalse(incognito.directOnly());
+        assertNotEquals(normal, incognito);
+
+        DictationState state = new DictationState();
+        state.snapshot("今天下午开会讨论", 2, 6);
+
+        // Normal -> incognito restart while editing transcript draft:
+        // do not cancel dictation, but clear composition so reset()/clearRime() syncs noLearning to Rime.
+        boolean normalToIncognito = !incognito.equals(normal);
+        assertFalse(DictationState.shouldCancelOnStartInput(true, incognito.directOnly()));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                true, incognito.directOnly(), false, true, normalToIncognito));
+
+        // Draft text, selection, and editable review view state remain intact for continued editing.
+        assertEquals("今天下午开会讨论", state.text());
+        assertEquals(2, state.selectionStart());
+        assertEquals(6, state.selectionEnd());
+        ViewState review = DictationState.viewState(false, true);
+        assertEquals(Visibility.VISIBLE, review.draftVisibility());
+        assertTrue(review.draftEnabled());
+        assertEquals(Visibility.VISIBLE, review.keysVisibility());
+
+        // Incognito -> normal and Chinese -> Latin policy transitions also force Rime sync.
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                true, normal.directOnly(), false, true, !normal.equals(incognito)));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                true, latin.directOnly(), false, true, !latin.equals(normal)));
+
+        // Unchanged policy during draft editing keeps active composition intact.
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(
+                true, incognito.directOnly(), false, true, !incognito.equals(incognito)));
     }
 
     @Test public void finishInputViewStopsRecordingWhenHiddenAndPreservesTranscriptDraft() {
