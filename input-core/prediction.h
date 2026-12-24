@@ -160,6 +160,7 @@ inline bool englishCompound(std::string_view input) {
         if (input.size() <= suffix.size()) continue;
         const auto prefix = input.size() - suffix.size();
         if (input.substr(prefix) == suffix && known(input.substr(0, prefix))) return true;
+        if (input.substr(0, suffix.size()) == suffix && known(input.substr(suffix.size()))) return true;
     }
     for (size_t i = 3; i + 3 <= input.size(); ++i) {
         if (known(input.substr(0, i)) && known(input.substr(i))) return true;

@@ -3,10 +3,14 @@
 ## [Unreleased]
 
 - Windows TSF 使用原生 Win32 线程与 `SRWLOCK`/`CONDITION_VARIABLE`（不引入静态 `-pthread`）将 `input-events.ndjson` 的尾部 256 KiB 历史恢复与选词追加卸载至进程级有界后台工作线程（队列上限 256 条、按唤醒周期合并批量追加、启动时缓存 `app_id`/`device_id`/`model_version` 元数据），并跨 `Activate`/`Deactivate` 复用 `Runtime` 避免频繁启停线程。历史加载循环支持停机中断，冷启动首键提供单次 15 ms 有界等待，上屏选词同步更新带版本号的共享历史快照供同进程多编辑器复用，写入失败通过 `OutputDebugStringW` 报告而非静默丢弃；停用与析构消除 `flush()`/`stop()` 叠加等待（单次有界超时上限 500 ms），超时转入 `retired` 的线程退出时立即释放 `State` 与队列内存且不分离线程，`DllCanUnloadNow()` 在工作线程活跃期间返回 `S_FALSE`。
+- 修复 `Composer::move` 重开已确认分段前提前将 Rime 光标重置到末尾导致 `segmentCaret_` 被覆写、光标绘制错位及段首退格误删字母的问题，并补充回归测试接入 Windows 构建校验。
+- Windows 候选窗处理 `WM_LBUTTONDBLCLK` 避免连点翻页或选词漏响应，重绘后按当前鼠标位置重算悬停高亮并维持 `TME_LEAVE` 追踪，同时通过 `WM_SETCURSOR` 在可点击目标上显示手型光标。
+- 共享核心 `Composer` 记录首页提权的候选文本，翻页调用 `Composer::fill` 时跳过已提权的 Rime 原生候选并保持绝对候选序号与 `view().next` 翻页判断准确，避免首页提权词在后续页重复出现，并补充 `input-core/test/composer_test.cpp` 回归测试。
 - 修复 HTTP 只读时间范围查询（`from`/`to`）未显式解析整数毫秒时间戳字符串的问题：在保持 ISO 8601 兼容的同时正确解析整数毫秒值（含 `0`、负值与大毫秒时间戳），将空字符串或纯空白视为未提供，并拒绝非安全整数、越界毫秒值及非法日期字符串（返回 HTTP 400）。
 
 ## [0.8.2] - 2026-12-23
 
+- 英文上下文跳过中英混输拆分并将含元音的非完整拼音串保留为英文首候选，混输命中时始终在第二位保留原文；收紧 `Composer::mixed` 对首字母大写前缀、1-2 字母词缀（如 `re-`、`de-`、`-er`）及双写辅音 `-ing` 后缀（如 `chatting`、`letting`）的拦截，并扩展 `englishCompound` 支持 `compoundSuffixes` 前缀匹配（如 `AICode`、`AIModel`）。
 - 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
 - 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。
 - Windows TSF `key_session()` 放行音量、媒体、锁定（NumLock/ScrollLock）、截屏、暂停、打印、休眠、浏览器和启动器等非输入按键，透传时不重置编辑器，保持当前拼音组词弹窗、成对中文引号及数字后小数点状态。

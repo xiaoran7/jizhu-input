@@ -460,7 +460,7 @@ int wmain(int argc, wchar_t** argv) {
     events.close();
     assert(count == 3);
 
-    auto click = [&](int x, int y, bool dragOut = false) {
+    auto click = [&](int x, int y, bool dragOut = false, UINT down = WM_LBUTTONDOWN) {
         auto window = popupWindow();
         RECT bounds{};
         GetClientRect(window, &bounds);
@@ -469,18 +469,41 @@ int wmain(int argc, wchar_t** argv) {
         assert(SendMessage(window, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE);
         LPARAM point = MAKELPARAM(left, int(y * scale));
         auto before = popup();
-        SendMessage(window, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessage(window, down, MK_LBUTTON, point);
         assert(popup() == before);
         SendMessage(window, WM_LBUTTONUP, 0, dragOut ? MAKELPARAM(-2, -2) : point);
         assert(GetFocus() == field && GetCapture() != window);
     };
+    auto checkCursor = [&](int x, int y, LPCWSTR expected) {
+        auto window = popupWindow();
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        float scale = GetDpiForWindow(window) / 96.f;
+        POINT point{(x < 0 ? bounds.right : 0) + int(x * scale), int(y * scale)};
+        assert(ClientToScreen(window, &point));
+        POINT saved{};
+        bool restore = GetCursorPos(&saved) != FALSE;
+        bool moved = SetCursorPos(point.x, point.y) != FALSE;
+        assert(SendMessage(window, WM_SETCURSOR, reinterpret_cast<WPARAM>(window),
+                           MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
+        if (moved) assert(GetCursor() == LoadCursorW(nullptr, expected));
+        if (restore) SetCursorPos(saved.x, saved.y);
+    };
     assert(!(GetWindowLong(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT));
     type("WDWDAD");
+    checkCursor(-33, 30, IDC_HAND);
+    checkCursor(-57, 30, IDC_ARROW);
+    checkCursor(35, 65, IDC_HAND);
+    checkCursor(2, 2, IDC_ARROW);
     click(-33, 30, true);
     assert(popup().find(L"‹") == std::wstring::npos);
     click(-33, 30);
     assert(popup().find(L"1 我对") != std::wstring::npos);
-    click(35, 65);
+    click(-57, 30, false, WM_LBUTTONDBLCLK);
+    assert(popup().find(L"‹") == std::wstring::npos && popup().find(L"1 我的伟大的") != std::wstring::npos);
+    click(-33, 30, false, WM_LBUTTONDBLCLK);
+    assert(popup().find(L"1 我对") != std::wstring::npos);
+    click(35, 65, false, WM_LBUTTONDBLCLK);
     assert(popup().find(L"我对w") != std::wstring::npos);
     press(VK_BACK);
     assert(popup().find(L"1 我的伟大的") != std::wstring::npos);
@@ -1076,6 +1099,88 @@ int wmain(int argc, wchar_t** argv) {
     }
     type("NI");
     press(VK_ESCAPE);
+    auto typeCase = [&](const std::string& text) {
+        for (char ch : text) {
+            if (ch >= 'A' && ch <= 'Z') {
+                shift(true);
+                press(ch);
+                shift(false);
+            } else if (ch >= 'a' && ch <= 'z') {
+                press(ch - 'a' + 'A');
+            } else {
+                press(ch);
+            }
+        }
+    };
+    // Active English context skips mixed() and keeps unlisted English words literal with trailing space.
+    type("HELLO ");
+    for (const std::pair<const char*, std::wstring>& item : std::initializer_list<std::pair<const char*, std::wstring>>{
+             {"research", L"research"}, {"worker", L"worker"}, {"codebase", L"codebase"},
+             {"AIModel", L"AIModel"}, {"Database", L"Database"}}) {
+        typeCase(item.first);
+        assert(popup().find(L"1 " + item.second) != std::wstring::npos);
+        press(VK_SPACE);
+        assert(first.contents().ends_with(item.second + L" "));
+    }
+    // Consonant-only initials and pure pinyin still yield Chinese in English context.
+    type("WD");
+    {
+        auto label = popup();
+        auto firstPos = label.find(L"    1 ");
+        assert(firstPos != std::wstring::npos);
+        firstPos += 6;
+        auto endPos = label.find(L"    ", firstPos);
+        auto top = label.substr(firstPos, endPos == std::wstring::npos ? std::wstring::npos : endPos - firstPos);
+        assert(!top.empty());
+        for (wchar_t ch : top) assert(!((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z')));
+    }
+    press(VK_ESCAPE);
+    type("HELLO ");
+    type("NIHAO");
+    assert(popup().find(L"1 你好") != std::wstring::npos);
+    press(VK_ESCAPE);
+    // Chinese context guards against short affixes, TitleCase prefixes, doubled -ing, and AI prefixes.
+    type("RESEARCH");
+    assert(popup().find(L"search") == std::wstring::npos);
+    press(VK_ESCAPE);
+    type("WORKER");
+    assert(popup().find(L"work") == std::wstring::npos);
+    press(VK_ESCAPE);
+    for (const std::pair<const char*, std::wstring>& item : std::initializer_list<std::pair<const char*, std::wstring>>{
+             {"chatting", L"chatting"}, {"letting", L"letting"},
+             {"Chatting", L"Chatting"}, {"Letting", L"Letting"}, {"Database", L"Database"},
+             {"Timeline", L"Timeline"}, {"AICode", L"AICode"}, {"AIModel", L"AIModel"},
+             {"aicode", L"aicode"}, {"aimodel", L"aimodel"}}) {
+        typeCase(item.first);
+        assert(popup().find(L"1 " + item.second) != std::wstring::npos);
+        press(VK_ESCAPE);
+    }
+    // Unlisted lowercase compounds that still hit mixed() expose literal raw_ as candidate 2.
+    type("CODEBASE");
+    assert(popup().find(L"2 codebase") != std::wstring::npos);
+    press(VK_ESCAPE);
+    // Intentional mixed inputs still produce hybrid candidate 1 and keep raw_ as candidate 2.
+    struct MixedCase {
+        const char* input;
+        const wchar_t* hybrid;
+        const wchar_t* raw;
+    };
+    const MixedCase mixedCases[] = {
+        {"nihaohello", L"你好hello", L"nihaohello"},
+        {"hellozhongguo", L"hello中国", L"hellozhongguo"},
+        {"woaiAIzhushou", L"我爱AI助手", L"woaiAIzhushou"},
+        {"woCan", L"我Can", L"woCan"},
+        {"wodechat", L"我的chat", L"wodechat"},
+        {"yongreact", L"用react", L"yongreact"},
+        {"AIgongneng", L"AI功能", L"AIgongneng"}
+    };
+    for (const auto& item : mixedCases) {
+        typeCase(item.input);
+        auto label = popup();
+        assert(label.find(std::wstring(L"1 ") + item.hybrid) != std::wstring::npos);
+        assert(label.find(std::wstring(L"2 ") + item.raw) != std::wstring::npos);
+        press(VK_ESCAPE);
+    }
     // Real TSF protocol: when OnTestKeyDown returns eaten=FALSE, OnKeyDown is never called.
     // Shortcuts, Tab, and CapsLock during composition must dismiss the popup on OnTestKeyDown.
     type("NIHAO");

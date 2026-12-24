@@ -39,6 +39,16 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Persistence test build failed' }
     & $persistenceTest
     if ($LASTEXITCODE -ne 0) { throw "Persistence test failed: $LASTEXITCODE" }
+    $composerMoveTest = Join-Path $OutputDirectory 'composer_move_test.exe'
+    & g++ -std=c++20 -static "-I$core" "-I$api" (Join-Path $core 'test\composer_move_test.cpp') -o $composerMoveTest
+    if ($LASTEXITCODE -ne 0) { throw 'Composer move test build failed' }
+    & $composerMoveTest
+    if ($LASTEXITCODE -ne 0) { throw "Composer move test failed: $LASTEXITCODE" }
+    $coreComposerTest = Join-Path $OutputDirectory 'core_composer_test.exe'
+    & g++ -std=c++20 -static "-I$core" "-I$api" (Join-Path $core 'test\composer_test.cpp') -o $coreComposerTest
+    if ($LASTEXITCODE -ne 0) { throw 'Core composer test build failed' }
+    & $coreComposerTest
+    if ($LASTEXITCODE -ne 0) { throw "Core composer test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }
