@@ -428,6 +428,7 @@ try {
       worker.send('cancel 3');
       worker.send('start 4');
       await worker.waitFor(line => line === 'ready 4');
+      await worker.waitFor(line => line.startsWith('partial 4 '));
       worker.send('stop 4');
       await worker.waitFor(line => line.startsWith('final 4 '));
       worker.send('cancel 4');

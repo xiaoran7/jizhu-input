@@ -270,7 +270,7 @@ void Dictation::poll() {
         cancel();
         return;
     }
-    if (!replies_) return;
+    if (phase_ == Phase::error || !replies_) return;
     DWORD available = 0;
     if (!PeekNamedPipe(replies_, nullptr, 0, nullptr, &available, nullptr)) {
         if (phase_ == Phase::loading && reusedWorker_) {
