@@ -1,11 +1,12 @@
 #pragma once
 
-#include <string>
+#include "input_settings.h"
 
 namespace jizhu::voice {
 
 std::string utf8(const std::wstring& text);
-std::wstring environment(const wchar_t* name);
+using jizhu::environment;
+using jizhu::serverAddress;
 std::string timestamp();
 
 struct Destination {
@@ -25,5 +26,6 @@ std::string saveRecording(const Destination& destination, const std::string& app
                           const std::string& transcript, const std::string& corrected);
 
 bool syncPending(const Destination& destination, bool background);
+void inputWorker(const std::wstring& device);
 
 }  // namespace jizhu::voice

@@ -65,6 +65,27 @@ public:
     bool ready() const { return session_ != 0; }
     bool englishContext() const { return englishContext_; }
     bool noLearning() const { return noLearning_; }
+    bool englishMode() const { return englishMode_; }
+
+    bool setEnglishMode(bool enabled) {
+        if (enabled == englishMode_) return true;
+        if (!raw_.empty()) return false;
+        englishMode_ = enabled;
+        englishContext_ = false;
+        return true;
+    }
+
+    void setHabits(const std::vector<Suggestion>& habits) {
+        habits_.clear();
+        for (auto item : habits) {
+            if (item.text.empty() || item.spelling.empty() ||
+                (item.kind != "english" && item.kind != "pinyin")) continue;
+            item.spelling = lowerEnglish(std::move(item.spelling));
+            habits_.push_back(std::move(item));
+        }
+        if (!noLearning_ && !raw_.empty() && !segmentStart_) refresh();
+    }
+
     const char* version() const { return api_->get_version(); }
     History history;
     const Suggestion& selection() const { return selection_; }
@@ -72,7 +93,7 @@ public:
     bool setNoLearning(bool enabled) {
         if (!session_) return false;
         if (noLearning_ == enabled && (!enabled || !privateUnavailable_)) return true;
-        api_->clear_composition(session_);
+        clear();
         if (probe_) {
             api_->destroy_session(probe_);
             probe_ = 0;
@@ -117,8 +138,16 @@ public:
         const bool del = code == 0xffff;
         if ((back && !caret_) || (del && caret_ == raw_.size())) return true;
         if (code == '\'' && (!caret_ || raw_[caret_ - 1] == '\'' || raw_[caret_] == '\'')) return true;
-        if (caret_ != api_->get_caret_pos(session_)) api_->set_caret_pos(session_, caret_);
         const bool upper = code >= 'A' && code <= 'Z';
+        if (englishMode_) {
+            if (back) raw_.erase(--caret_, 1);
+            else if (del) raw_.erase(caret_, 1);
+            else if (upper || (code >= 'a' && code <= 'z') || code == '\'') raw_.insert(caret_++, 1, char(code));
+            else return false;
+            refresh();
+            return true;
+        }
+        if (caret_ != api_->get_caret_pos(session_)) api_->set_caret_pos(session_, caret_);
         if (!api_->process_key(session_, upper ? code + 'a' - 'A' : code, 0)) return false;
         auto position = api_->get_caret_pos(session_);
         // Backspace may undo a segment without removing any letters.
@@ -165,7 +194,7 @@ public:
 
     void clear(bool englishContext = false) {
         englishContext_ = englishContext;
-        if (session_) api_->clear_composition(session_);
+        if (session_ && !englishMode_) api_->clear_composition(session_);
         raw_.clear();
         caret_ = 0;
         pending_.clear();
@@ -191,8 +220,12 @@ public:
         for (size_t i = start_; i < choices_.size() && i < start_ + pageSize; ++i) {
             const auto& item = choices_[i].value;
             result.candidates.push_back(item.text);
-            if (item.kind == "completion" || item.kind == "correction" ||
-                (item.kind == "english" && item.spelling != raw_)) {
+            if (englishMode_) {
+                if (i != 1) continue;
+                const bool prefix = item.spelling.compare(0, raw_.size(), lowerEnglish(raw_)) == 0;
+                result.hint = prefix ? "2 补全 " + item.text : "2 纠错 " + item.text;
+            } else if (item.kind == "completion" || item.kind == "correction" ||
+                       (item.kind == "english" && item.spelling != raw_)) {
                 result.hint = std::to_string(i - start_ + 1) +
                     (item.kind == "completion" ? " 补全 " : " 纠错 ") + item.spelling;
             }
@@ -217,6 +250,8 @@ private:
     bool englishContext_ = false;
     bool noLearning_ = false;
     bool privateUnavailable_ = false;
+    bool englishMode_ = false;
+    std::vector<Suggestion> habits_;
     Suggestion selection_;
     std::vector<Choice> choices_;
     std::vector<std::string> promoted_;
@@ -225,6 +260,54 @@ private:
 
     const char* activeSchema() const { return noLearning_ ? "jizhu_private" : "jizhu"; }
     bool sessionBlocked() const { return !session_ || (noLearning_ && privateUnavailable_); }
+
+    void suggestEnglish() {
+        preedit_ = raw_;
+        if (raw_.empty()) return;
+        choices_.push_back({{raw_, "english", raw_}, -1});
+        if (raw_.size() > 64) return;
+        const auto lower = lowerEnglish(raw_);
+        auto offer = [&](std::string_view spelling, std::string_view word, bool correction) {
+            const bool prefix = spelling.substr(0, lower.size()) == lower;
+            if (correction ? prefix || !oneEdit(lower, spelling) : !prefix) return;
+            auto text = englishCase(raw_, std::string(word));
+            for (const auto& choice : choices_) {
+                if (choice.value.text == text) return;
+            }
+            choices_.push_back({{std::move(text), "english", std::string(spelling)}, -1});
+        };
+        for (bool correction : {false, true}) {
+            if (correction && lower.size() < 3) break;
+            if (!noLearning_) {
+                for (const auto& item : habits_) {
+                    if (item.kind == "english") offer(item.spelling, item.text, correction);
+                    if (choices_.size() == pageSize) return;
+                }
+            }
+            for (auto word : englishCompletions) {
+                offer(word, word, correction);
+                if (choices_.size() == pageSize) return;
+            }
+        }
+
+        if (lower.find('\'') != lower.npos) return;
+        // A single edit of a word of at least three letters preserves its first
+        // or last letter. Only scan the second bucket for changed initials.
+        auto scan = [&](std::string_view bucket, bool correction, bool changedInitial) {
+            while (!bucket.empty() && choices_.size() < pageSize) {
+                auto end = bucket.find(' ');
+                auto word = bucket.substr(0, end);
+                if (!changedInitial || word.front() != lower.front()) offer(word, word, correction);
+                if (end == bucket.npos) break;
+                bucket.remove_prefix(end + 1);
+            }
+        };
+        const auto first = englishByFirst[lower.front() - 'a'];
+        scan(first, false, false);
+        if (lower.size() < 3 || choices_.size() == pageSize) return;
+        scan(first, true, false);
+        scan(englishByLast[lower.back() - 'a'], true, true);
+    }
 
     // Keep the absolute Rime index even when a local suggestion shifts the page boundary.
     void fill() {
@@ -314,19 +397,22 @@ private:
     }
 
     void add(Suggestion item, bool first) {
+        int native = -1;
         auto duplicate = std::find_if(choices_.begin(), choices_.end(),
             [&](const Choice& c) { return c.value.text == item.text; });
         if (duplicate != choices_.end()) {
             // A secondary suggestion must not turn the first native segment into a final commit.
             if (duplicate == choices_.begin() && !first) return;
+            // Reordering a Rime candidate must still allow a partial selection.
+            if (item.kind == "pinyin") native = duplicate->native;
             choices_.erase(duplicate);
         }
         auto position = choices_.begin();
         if (!first && !choices_.empty()) ++position;
-        choices_.insert(position, Choice{item, -1});
         if (std::find(promoted_.begin(), promoted_.end(), item.text) == promoted_.end()) {
             promoted_.push_back(item.text);
         }
+        choices_.insert(position, Choice{std::move(item), native});
     }
 
     void readPreedit() {
@@ -353,6 +439,7 @@ private:
             segmentStart_ = 0;
             return;
         }
+        if (englishMode_) return suggestEnglish();
         const char* input = api_->get_input(session_);
         std::string lower = input ? input : "";
         if (raw_.size() != lower.size()) raw_ = lower;
@@ -366,6 +453,22 @@ private:
         fill();
         if (segmentStart_) return;
 
+        rankChinese(lower);
+        // A longer learned completion must not displace the literal fallback for mixed input.
+        if (!choices_.empty() && choices_.front().value.kind == "mixed") {
+            add({raw_, "english", raw_}, false);
+            return;
+        }
+        if (noLearning_ || habits_.empty()) return;
+        // Explicit mixed input and English continuations keep their first choice.
+        const bool prefer = raw_ == lower &&
+            !(englishContext_ && !choices_.empty() && choices_.front().value.kind == "english");
+        for (auto it = habits_.rbegin(); it != habits_.rend(); ++it) {
+            if (it->kind == "pinyin" && it->spelling == lower) add(*it, prefer);
+        }
+    }
+
+    void rankChinese(const std::string& lower) {
         const bool fullPinyin = fullSyllables(preedit_);
         bool shortWord = containsSorted(contextWords, lower);
         bool upper = lower != raw_;
@@ -391,7 +494,6 @@ private:
         if (!combination.empty()) {
             preedit_ = raw_;
             add({combination, "mixed", raw_}, true);
-            add({raw_, "english", raw_}, false);
         } else {
             const bool englishFallback =
                 englishContext_ && !fullPinyin && lower.find_first_of("aeiou") != std::string::npos;

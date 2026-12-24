@@ -14,6 +14,7 @@ using namespace Gdiplus;
 constexpr UINT_PTR focusTimer = 2;
 constexpr UINT_PTR flushTimer = 3;
 constexpr UINT flushDelayMs = 1000;
+constexpr UINT_PTR languageTimer = 4;
 constexpr int shadow = 10;
 constexpr int margin = 8;
 constexpr int digitWidth = 15;
@@ -270,6 +271,8 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
 
 Editor::~Editor() {
     flush();
+    if (worker_) CloseHandle(worker_);
+    if (habits_) CloseHandle(habits_);
     if (popup_) DestroyWindow(popup_);
     if (frame_) DeleteObject(frame_);
     if (graphics_) Gdiplus::GdiplusShutdown(graphics_);
@@ -289,12 +292,22 @@ void Editor::updateFlushTimer() {
     }
 }
 
+void Editor::toggleLanguage() {
+    reset();
+    if (!engine_->setEnglishMode(!englishMode())) return;
+    display(englishMode() ? L"英  English" : L"中  中文拼音");
+    if (popup_) SetTimer(popup_, languageTimer, 950, nullptr);
+}
+
 LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
     auto editor = reinterpret_cast<Editor*>(data);
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (message == WM_TIMER && w == flushTimer) {
-        KillTimer(window, flushTimer);
         editor->flush();
+        return 0;
+    }
+    if (message == WM_TIMER && w == languageTimer) {
+        if (editor->status_ == L"英  English" || editor->status_ == L"中  中文拼音") editor->display();
         return 0;
     }
     if (message == WM_TIMER && w == focusTimer && editor->status_.empty() &&
@@ -372,6 +385,7 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
 }
 
 void Editor::display(const std::wstring& status, const std::wstring& hint, std::size_t caret) {
+    if (popup_) KillTimer(popup_, languageTimer);
     status_ = status;
     hint_ = hint;
     status_caret_ = caret;

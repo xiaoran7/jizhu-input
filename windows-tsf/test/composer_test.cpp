@@ -114,6 +114,8 @@ int wmain(int argc, wchar_t** argv) {
         SetEnvironmentVariableW(L"JIZHU_API_TOKEN", nullptr);
     }
     SetEnvironmentVariableW(L"JIZHU_VOICE_MODEL", nullptr);
+    for (auto name : {L"JIZHU_INPUT_SYNC", L"JIZHU_ENGLISH_SYNC", L"JIZHU_DREAM", L"JIZHU_INPUT_SERVER"})
+        SetEnvironmentVariableW(name, nullptr);
     assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
     const auto sandbox = fs::current_path() / ("test-profile-" + std::to_string(GetCurrentProcessId()));
     assert(fs::create_directory(sandbox));
@@ -172,9 +174,16 @@ int wmain(int argc, wchar_t** argv) {
     assert(popup().find(L"1 纠错 nihao") != std::wstring::npos && popup().find(L"1 你好") != std::wstring::npos);
     press(VK_ESCAPE);
     first.clipped = true;
-    first.caret = {area.left - 40, area.top + 80, area.left - 39, area.top + 100};
+    // Without GetScreenExt the clipped caret is constrained to the host monitor.
+    // The isolated host can run while another display owns the foreground window.
+    MONITORINFO hostMonitor{sizeof(MONITORINFO)};
+    auto hostWindow = field ? field : GetForegroundWindow();
+    assert(GetMonitorInfoW(MonitorFromWindow(hostWindow, MONITOR_DEFAULTTOPRIMARY), &hostMonitor));
+    const RECT hostArea = hostMonitor.rcWork;
+    first.caret = {hostArea.left - 40, hostArea.top + 80, hostArea.left - 39, hostArea.top + 100};
     type("NIHAO");
-    assert(GetWindowRect(panel, &rect) && rect.left == area.left && rect.top >= area.top && rect.bottom <= area.bottom);
+    assert(GetWindowRect(panel, &rect) && rect.left == hostArea.left &&
+           rect.top >= hostArea.top && rect.bottom <= hostArea.bottom);
     press(VK_ESCAPE);
     first.screen = {area.left + 120, area.top + 140, area.left + 420, area.top + 180};
     first.caret = {area.left - 200, area.top + 150, area.left - 199, area.top + 170};
@@ -793,9 +802,17 @@ int wmain(int argc, wchar_t** argv) {
     });
     std::ifstream selections(sandbox / "Jizhu/Input/input-events.ndjson");
     int fixes = 0;
+    int corrections = 0;
     int sentences = 0;
     while (std::getline(selections, row)) {
-        assert(row.find(R"("kind":"english")") == std::string::npos);
+        if (row.find(R"("kind":"english")") != std::string::npos) {
+            assert(row.find(R"("language":"en-US")") != std::string::npos);
+            assert(row.find(R"("input":"helloo")") != std::string::npos);
+            assert(row.find(R"("candidate":"hello")") != std::string::npos);
+            assert(row.find(R"("spelling":"hello")") != std::string::npos);
+            assert(row.find("sync_server") == std::string::npos);
+            ++corrections;
+        }
         if (row.find(R"("candidate":"中国人")") != std::string::npos) ++sentences;
         if (row.find(R"("input":"tuuceng")") == std::string::npos) continue;
         assert(row.find(R"("candidate":"图层")") != std::string::npos);
@@ -804,7 +821,7 @@ int wmain(int argc, wchar_t** argv) {
         ++fixes;
     }
     selections.close();
-    assert(fixes == 1 && sentences == 1);
+    assert(fixes == 1 && sentences == 1 && corrections == 1);
 
     type("HELLOWORLD ");
     shift(true);
@@ -884,8 +901,10 @@ int wmain(int argc, wchar_t** argv) {
     const auto typing = sandbox / "Jizhu/Input/input-events.ndjson";
     auto bytes = fs::file_size(typing);
     auto beforeShift = first.contents();
+    first.scope = IS_PASSWORD;
     press(VK_SHIFT, false);
     releaseShift(VK_SHIFT, false);
+    first.scope = IS_TEXT;
     press(VK_OEM_COMMA);
     type("WDESHIJIE");
     shift(true);
@@ -1280,14 +1299,16 @@ int wmain(int argc, wchar_t** argv) {
         VK_NUMLOCK, VK_SCROLL, VK_SNAPSHOT, VK_PAUSE, VK_PRINT, VK_SLEEP,
         VK_BROWSER_BACK, VK_BROWSER_HOME, VK_LAUNCH_MAIL, VK_LAUNCH_APP2
     };
+    // The earlier selection promoted 涂层, so 图层 is now the second candidate.
     type("TUCENG");
+    assert(popup().find(L"2 图层") != std::wstring::npos);
     press(VK_DOWN);
     for (WPARAM key : passthrough_keys) {
         press(key, false);
         assert(popup().find(L"选中 2") != std::wstring::npos);
     }
     press(VK_SPACE);
-    assert(first.contents().ends_with(L"涂层"));
+    assert(first.contents().ends_with(L"图层"));
     shift(true);
     press(VK_OEM_7);
     shift(false);
@@ -1295,11 +1316,11 @@ int wmain(int argc, wchar_t** argv) {
     shift(true);
     press(VK_OEM_7);
     shift(false);
-    assert(first.contents().ends_with(L"涂层“”"));
+    assert(first.contents().ends_with(L"图层“”"));
     press(VK_OEM_7);
     for (WPARAM key : passthrough_keys) press(key, false);
     press(VK_OEM_7);
-    assert(first.contents().ends_with(L"涂层“”‘’"));
+    assert(first.contents().ends_with(L"图层“”‘’"));
     press('3', false);
     for (WPARAM key : passthrough_keys) press(key, false);
     press(VK_OEM_PERIOD, false);
@@ -1359,6 +1380,114 @@ int wmain(int argc, wchar_t** argv) {
     type("CESHI");
     assert(popup().find(L"测试词") != std::wstring::npos);
     press(VK_ESCAPE);
+    auto toggle = [&](bool english) {
+        const WPARAM key = english ? VK_LSHIFT : VK_RSHIFT;
+        shift(true);
+        press(key);
+        releaseShift(key, true);
+        assert(popup().find(english ? L"English" : L"中文拼音") != std::wstring::npos);
+    };
+    ctrl(true);
+    press(VK_SHIFT, false);
+    ctrl(false);
+    press(VK_SHIFT);
+    manager.current = &second;
+    releaseShift(VK_SHIFT, false);
+    manager.current = &first;
+    toggle(true);
+    waitFor([] { return popup().empty(); });
+    bytes = fs::file_size(typing);
+    type("NIHAO");
+    assert(popup().find(L"1 nihao") != std::wstring::npos && popup().find(L"你好") == std::wstring::npos);
+    press(VK_SPACE);
+    shift(true);
+    press(VK_SHIFT);
+    press('H');
+    releaseShift(VK_SHIFT, false);
+    type("ELLO");
+    press(VK_OEM_COMMA);
+    caps(true);
+    type("AI");
+    shift(true);
+    press('S');
+    shift(false);
+    caps(false);
+    press(VK_OEM_PERIOD);
+    type("DON");
+    press(VK_OEM_7);
+    type("T");
+    press(VK_OEM_MINUS);
+    press(VK_OEM_PLUS);
+    shift(true);
+    press('1');
+    press(VK_OEM_7);
+    shift(false);
+    press(VK_OEM_4);
+    press(VK_OEM_6);
+    type("PINYIN");
+    press(VK_SHIFT);
+    releaseShift(VK_SHIFT, true);
+    assert(keys->OnSetFocus(FALSE) == S_OK);
+    type("HE");
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"nihao Hello,AIs.don't-=!\"[]pinyinhe "));
+    assert(fs::file_size(typing) == bytes);
+    toggle(false);
+    press(VK_OEM_COMMA);
+    assert(first.contents().ends_with(L"he ，"));
+    if (argc == 3) {
+        auto reactivate = [&] {
+            ime->Deactivate();
+            assert(ime->Activate(&manager, 42) == S_OK);
+            keys = manager.sink;
+        };
+        auto received = [&](int expected) {
+            waitFor([&] {
+                std::ifstream receipts(ledger.parent_path() / "input-uploaded.ids");
+                int count = 0;
+                std::string id;
+                while (std::getline(receipts, id)) ++count;
+                return count == expected;
+            });
+        };
+        assert(SetEnvironmentVariableW(L"JIZHU_INPUT_SERVER", argv[2]));
+        assert(SetEnvironmentVariableW(L"JIZHU_INPUT_SYNC", L"1"));
+        assert(SetEnvironmentVariableW(L"JIZHU_DREAM", L"1"));
+        reactivate();
+        waitFor([&] {
+            type("JIZHU");
+            if (popup().find(L"1 机杼云") != std::wstring::npos) return true;
+            press(VK_ESCAPE);
+            return false;
+        });
+        press(VK_SPACE);
+        toggle(true);
+        type("JIZ");
+        assert(popup().find(L"2 jizhutest") != std::wstring::npos);
+        press('2');
+        assert(first.contents().ends_with(L"机杼云jizhutest"));
+        received(1);
+        assert(SetEnvironmentVariableW(L"JIZHU_INPUT_SYNC", L"0"));
+        assert(SetEnvironmentVariableW(L"JIZHU_DREAM", L"0"));
+        assert(SetEnvironmentVariableW(L"JIZHU_ENGLISH_SYNC", L"1"));
+        reactivate();
+        toggle(true);
+        type("JIZ");
+        assert(popup().find(L"jizhutest") == std::wstring::npos);
+        press(VK_ESCAPE);
+        type("HELL");
+        assert(popup().find(L"2 hello") != std::wstring::npos);
+        first.reject = true;
+        bytes = fs::file_size(typing);
+        press('2');
+        assert(fs::file_size(typing) == bytes);
+        first.reject = false;
+        press(VK_SPACE);
+        type("HELLO ");
+        assert(first.contents().ends_with(L"hellohello "));
+        received(2);
+        toggle(false);
+    }
     shortcut();
     ime->Deactivate();
     assert(!manager.preserved && popup().empty());

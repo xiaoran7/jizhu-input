@@ -9,9 +9,24 @@ import dependencies from './dependencies.json' with { type: 'json' };
 
 const SORTED_ENGLISH_TABLES = new Set(['englishWords', 'contextWords', 'adaptiveWords']);
 
+// Keep frequency order within each bucket. Split long C++ literals at build time.
+function renderBuckets(name, words, position) {
+  const buckets = Array.from({ length: 26 }, () => []);
+  for (const word of words) buckets[word.at(position).charCodeAt(0) - 97].push(word);
+  const entries = buckets.map(bucket => {
+    const packed = bucket.join(' ');
+    const chunks = packed.match(/.{1,2048}/g) ?? [''];
+    return chunks.map(chunk => JSON.stringify(chunk)).join('\n');
+  });
+  return 'inline constexpr std::string_view ' + name + '[] = {\n' + entries.join(',\n') + '\n};';
+}
+
 export function renderEnglishHeader(data = english) {
   const lines = ['#pragma once', '#include <string_view>', 'namespace jizhu {'];
-  for (const [name, words] of Object.entries(data)) {
+  // Preserve suggestion priority without adding ambiguous words to mixed pinyin.
+  const { standaloneWords = [], ...tables } = data;
+  tables.englishCompletions = [...new Set([...data.englishWords, ...data.contextWords, ...standaloneWords])];
+  for (const [name, words] of Object.entries(tables)) {
     const items = SORTED_ENGLISH_TABLES.has(name)
       ? [...words].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
       : words;
@@ -23,6 +38,11 @@ export function renderEnglishHeader(data = english) {
     .map(word => JSON.stringify(word))
     .join(', ');
   lines.push('inline constexpr std::string_view embeddedEnglishWords[] = {' + embedded + '};');
+  const priority = new Set(tables.englishCompletions);
+  const daily = readFileSync(new URL('./wordfreq-en.txt', import.meta.url), 'utf8')
+    .trim().split(/\r?\n/).filter(word => !priority.has(word));
+  lines.push(renderBuckets('englishByFirst', daily, 0));
+  lines.push(renderBuckets('englishByLast', daily, -1));
   lines.push('}', '');
   return lines.join('\n');
 }
