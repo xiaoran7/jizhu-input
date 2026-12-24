@@ -97,15 +97,20 @@ void testSortedTablesAndLookups() {
     assert(jizhu::looksEnglish("wouldn't", false));
     assert(jizhu::looksEnglish("shouldn't", false));
     assert(jizhu::looksEnglish("aren't", false));
+    assert(jizhu::looksEnglish("mustn't", false));
     assert(jizhu::looksEnglish("you're", false));
     assert(jizhu::looksEnglish("could've", false));
+    assert(jizhu::looksEnglish("might've", false));
     assert(jizhu::looksEnglish("he'll", false));
     assert(jizhu::looksEnglish("she'd", false));
-    assert(jizhu::looksEnglish("i'm", false));
     assert(jizhu::looksEnglish("today's", false));
-    assert(jizhu::looksEnglish("user's", false));
+    assert(jizhu::looksEnglish("friend's", false));
+    assert(jizhu::looksEnglish("student's", false));
+    assert(jizhu::looksEnglish("brother's", false));
     assert(jizhu::looksEnglish("dog's", false));
-    assert(jizhu::looksEnglish("a's", false));
+    // i'm is matched directly via englishWords rather than a wildcard 'm suffix.
+    assert(jizhu::english("i'm"));
+    assert(!jizhu::looksEnglish("i'm", false));
 
     // Full-syllable guard still rejects even valid contractions/possessives and Pinyin apostrophe words.
     assert(!jizhu::looksEnglish("don't", true));
@@ -113,12 +118,27 @@ void testSortedTablesAndLookups() {
     assert(!jizhu::looksEnglish("xi'an", true));
     assert(!jizhu::looksEnglish("fang'an", true));
 
-    // Pinyin apostrophe words, partial Pinyin, and vowel-less initial strings remain non-English.
+    // Pinyin apostrophe words, Pinyin abbreviations, partial Pinyin, and vowel-less initial strings remain non-English.
     assert(!jizhu::looksEnglish("xi'an", false));
     assert(!jizhu::looksEnglish("fang'an", false));
     assert(!jizhu::looksEnglish("fan'g", false));
     assert(!jizhu::looksEnglish("xi'a", false));
     assert(!jizhu::looksEnglish("chang'e", false));
+    assert(!jizhu::looksEnglish("wo'm", false));
+    assert(!jizhu::looksEnglish("ni'm", false));
+    assert(!jizhu::looksEnglish("ta'm", false));
+    assert(!jizhu::looksEnglish("wo'd", false));
+    assert(!jizhu::looksEnglish("shi'd", false));
+    assert(!jizhu::looksEnglish("bu'd", false));
+    assert(!jizhu::looksEnglish("xi's", false));
+    assert(!jizhu::looksEnglish("yi's", false));
+    assert(!jizhu::looksEnglish("jin't", false));
+    assert(!jizhu::looksEnglish("wen't", false));
+    assert(!jizhu::looksEnglish("ban't", false));
+    assert(!jizhu::looksEnglish("tian's", false));
+    assert(!jizhu::looksEnglish("an'd", false));
+    assert(!jizhu::looksEnglish("a's", false));
+    assert(!jizhu::looksEnglish("i's", false));
     assert(!jizhu::looksEnglish("zh's", false));
     assert(!jizhu::looksEnglish("n't", false));
     assert(!jizhu::looksEnglish("sh'd", false));

@@ -108,26 +108,6 @@ inline bool fullSyllables(std::string_view preedit) {
     return true;
 }
 
-inline bool looksEnglish(std::string_view word, bool full) {
-    if (full) return false;
-    const auto apo = word.find('\'');
-    if (apo != std::string_view::npos) {
-        if (apo == 0 || apo + 1 == word.size() ||
-            word.find('\'', apo + 1) != std::string_view::npos) return false;
-        const auto stem = word.substr(0, apo);
-        const auto suffix = word.substr(apo + 1);
-        if (stem.find_first_of("aeiou") == std::string_view::npos) return false;
-        return suffix == "s" || suffix == "re" || suffix == "ve" ||
-               suffix == "ll" || suffix == "d" || suffix == "m" ||
-               (suffix == "t" && stem.back() == 'n');
-    }
-    if (word.size() < 4 || word.find_first_of("aeiou") == std::string_view::npos) return false;
-    for (auto pattern : englishPatterns) {
-        if (word.find(pattern) != std::string_view::npos) return true;
-    }
-    return false;
-}
-
 // Requires `words` to be sorted in ascending lexicographical order.
 template <size_t N>
 inline bool containsSorted(const std::string_view (&words)[N], std::string_view word) {
@@ -136,6 +116,28 @@ inline bool containsSorted(const std::string_view (&words)[N], std::string_view 
 
 inline bool english(std::string_view word) {
     return containsSorted(englishWords, word);
+}
+
+inline bool looksEnglish(std::string_view word, bool full) {
+    if (full) return false;
+    const auto apo = word.find('\'');
+    if (apo != std::string_view::npos) {
+        if (apo == 0 || apo + 1 == word.size() ||
+            word.find('\'', apo + 1) != std::string_view::npos) return false;
+        const auto stem = word.substr(0, apo);
+        const auto suffix = word.substr(apo + 1);
+        const bool validSuffix = suffix == "s" || suffix == "re" || suffix == "ve" ||
+                                 suffix == "ll" || suffix == "d" ||
+                                 (suffix == "t" && stem.size() >= 2 && stem.back() == 'n');
+        if (!validSuffix) return false;
+        if (english(word)) return true;
+        return (stem.size() >= 2 && english(stem)) || looksEnglish(stem, false);
+    }
+    if (word.size() < 4 || word.find_first_of("aeiou") == std::string_view::npos) return false;
+    for (auto pattern : englishPatterns) {
+        if (word.find(pattern) != std::string_view::npos) return true;
+    }
+    return false;
 }
 
 inline bool englishCompound(std::string_view input) {
