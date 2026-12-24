@@ -115,6 +115,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private String suggestion;
     private EditText draft;
     private boolean listening;
+    private final DictationState dictation = new DictationState();
 
     @Override public void onCreate() {
         super.onCreate();
@@ -155,7 +156,15 @@ public final class JizhuInputMethodService extends InputMethodService {
         shift = locked = moreSymbols = false;
         symbols = numeric;
         cancelKeyInteractions();
-        cancelVoice();
+        if (DictationState.shouldCancelOnStartInput(restarting, policy.directOnly())) {
+            cancelVoice();
+        } else if (DictationState.shouldClearCompositionOnStartInput(
+                restarting, policy.directOnly(), recording != null, transcript != null)) {
+            reset();
+        } else if (policy.noLearning() && suggestion != null) {
+            suggestion = null;
+            refresh();
+        }
         if (keys != null) updateKeyboard();
     }
 
@@ -169,7 +178,12 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onFinishInputView(boolean finishingInput) {
         cancelKeyInteractions();
-        cancelVoice();
+        switch (DictationState.finishViewAction(finishingInput, recording != null, transcript != null)) {
+            case CANCEL_ALL -> cancelVoice();
+            case STOP_RECORDING -> stopRecording();
+            case PRESERVE -> snapshotDraft();
+            case NONE -> reset();
+        }
         super.onFinishInputView(finishingInput);
     }
 
@@ -233,6 +247,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public View onCreateInputView() {
+        snapshotDraft();
         cancelKeyInteractions();
         letterRowResetters.clear();
         symbolRowResetters.clear();
@@ -261,6 +276,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         draft.setMaxLines(3);
         draft.setBackground(ui.surface(PAPER, 10));
         draft.setVisibility(View.GONE);
+        applyDraftState();
         root.addView(draft, -1, -2);
         boolean landscape = isLandscape();
         toolbar = ui.row();
@@ -839,6 +855,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void replaceDraft(String text) {
+        if (draft == null) return;
         suggestion = null;
         int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
         int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
@@ -848,7 +865,42 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         draft.getText().replace(from, to, text);
         draft.setSelection(from + text.length());
+        snapshotDraft();
         refresh();
+    }
+
+    private void snapshotDraft() {
+        if (draft == null || !DictationState.isActive(recording != null, transcript != null)) return;
+        CharSequence text = draft.getText();
+        dictation.snapshot(text == null ? "" : text, draft.getSelectionStart(), draft.getSelectionEnd());
+    }
+
+    private void applyDraftState() {
+        if (draft == null || !DictationState.isActive(recording != null, transcript != null)) return;
+        draft.setText(dictation.text());
+        int start = dictation.selectionStart();
+        int end = dictation.selectionEnd();
+        if (start == end) draft.setSelection(start);
+        else draft.setSelection(start, end);
+    }
+
+    private static int toAndroidVisibility(DictationState.Visibility visibility) {
+        return switch (visibility) {
+            case VISIBLE -> View.VISIBLE;
+            case INVISIBLE -> View.INVISIBLE;
+            case GONE -> View.GONE;
+        };
+    }
+
+    private void syncDraftViews() {
+        DictationState.ViewState viewState = DictationState.viewState(recording != null, transcript != null);
+        if (draft != null) {
+            draft.setVisibility(toAndroidVisibility(viewState.draftVisibility()));
+            draft.setEnabled(viewState.draftEnabled());
+        }
+        if (keys != null) {
+            keys.setVisibility(toAndroidVisibility(viewState.keysVisibility()));
+        }
     }
 
     private void startVoice() {
@@ -861,14 +913,15 @@ public final class JizhuInputMethodService extends InputMethodService {
         recording = new Dictation();
         listening = false;
         cancelKeyInteractions();
-        draft.setText("正在加载离线模型…");
-        draft.setVisibility(View.VISIBLE);
-        draft.setEnabled(false);
-        keys.setVisibility(View.INVISIBLE);
+        dictation.setText("正在加载离线模型…");
+        if (draft != null) draft.setText(dictation.text());
         refresh();
         recording.start(getApplicationContext(), partial -> {
-            draft.setText(partial);
-            draft.setSelection(draft.length());
+            dictation.setText(partial);
+            if (draft != null) {
+                draft.setText(partial);
+                draft.setSelection(draft.length());
+            }
             if (!listening) {
                 listening = true;
                 refresh();
@@ -880,16 +933,18 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
             recording = null;
             transcript = result;
-            draft.setEnabled(true);
-            draft.setText(result.text());
-            draft.setSelection(draft.length());
-            keys.setVisibility(View.VISIBLE);
-            updateKeyboard();
+            dictation.setText(result.text());
+            if (draft != null) {
+                draft.setText(result.text());
+                draft.setSelection(draft.length());
+            }
+            if (keys != null) updateKeyboard();
             refresh();
             if (!policy.noLearning()) {
                 EditorInfo info = getCurrentInputEditorInfo();
                 JizhuEventReporter.get(this).suggest(info == null ? null : info.packageName, result.text(), match -> {
-                    if (policy.noLearning() || transcript != result || !draft.getText().toString().equals(result.text())) return;
+                    if (policy.noLearning() || transcript != result || draft == null
+                            || !draft.getText().toString().equals(result.text())) return;
                     suggestion = match;
                     refresh();
                 });
@@ -902,23 +957,36 @@ public final class JizhuInputMethodService extends InputMethodService {
         android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
     }
 
+    private void stopRecording() {
+        if (recording != null) recording.cancel();
+        recording = null;
+        listening = false;
+        if (transcript == null) {
+            dictation.clear();
+            if (draft != null) draft.setText("");
+            reset();
+        } else {
+            refresh();
+        }
+    }
+
     private void cancelVoice() {
         if (recording != null) recording.cancel();
         recording = null;
+        listening = false;
         boolean editing = transcript != null;
         transcript = null;
         suggestion = null;
+        dictation.clear();
         if (draft != null) {
             draft.setText("");
-            draft.setVisibility(View.GONE);
-            keys.setVisibility(View.VISIBLE);
-            if (editing) updateKeyboard();
+            if (editing && keys != null) updateKeyboard();
         }
         reset();
     }
 
     private void confirmVoice() {
-        String edited = draft.getText().toString().trim();
+        String edited = (draft != null ? draft.getText().toString() : dictation.text()).trim();
         if (edited.isEmpty()) {
             voiceError("已取消空白听写");
             return;
@@ -996,6 +1064,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void refresh() {
+        syncDraftViews();
         if (candidates == null) return;
         activeCandidates = 0;
         strip.scrollTo(0, 0);
@@ -1035,11 +1104,13 @@ public final class JizhuInputMethodService extends InputMethodService {
         } else if (transcript != null) {
             setPreeditText("点文字可修改", "");
             choice("确认上屏", GOLD, v -> confirmVoice());
-            if (suggestion != null) {
+            if (suggestion != null && draft != null) {
                 boolean original = draft.getText().toString().equals(transcript.text());
                 choice(original ? "常用改法" : "还原原文", ROSE, v -> {
+                    if (draft == null) return;
                     draft.setText(original ? suggestion : transcript.text());
                     draft.setSelection(draft.length());
+                    snapshotDraft();
                     refresh();
                 });
             }
