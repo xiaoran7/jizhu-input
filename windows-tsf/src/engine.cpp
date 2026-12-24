@@ -111,7 +111,7 @@ static void restoreTail(const fs::path& path, History& history) {
     }
 }
 
-static void restoreDelta(const fs::path& path, std::uintmax_t offset, History& history) {
+static void restoreDelta(const fs::path& path, std::uint64_t offset, History& history) {
     std::ifstream file(path, std::ios::binary);
     if (!file) return;
     file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
@@ -126,32 +126,19 @@ static void restoreDelta(const fs::path& path, std::uintmax_t offset, History& h
     }
 }
 
-static bool readFileStamp(const fs::path& path, bool& exists, std::uintmax_t& size, fs::file_time_type& mtime) {
-    std::error_code error;
-    const auto status = fs::status(path, error);
-    if (error || !fs::is_regular_file(status)) {
+static bool readFileStamp(const fs::path& path, bool& exists, std::uint64_t& size, std::uint64_t& mtime) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) ||
+        (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) != 0) {
         exists = false;
         size = 0;
-        mtime = {};
-        return false;
-    }
-    const auto file_size = fs::file_size(path, error);
-    if (error) {
-        exists = false;
-        size = 0;
-        mtime = {};
-        return false;
-    }
-    const auto file_mtime = fs::last_write_time(path, error);
-    if (error) {
-        exists = false;
-        size = 0;
-        mtime = {};
+        mtime = 0;
         return false;
     }
     exists = true;
-    size = file_size;
-    mtime = file_mtime;
+    size = (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | static_cast<std::uint64_t>(data.nFileSizeLow);
+    mtime = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+            static_cast<std::uint64_t>(data.ftLastWriteTime.dwLowDateTime);
     return true;
 }
 

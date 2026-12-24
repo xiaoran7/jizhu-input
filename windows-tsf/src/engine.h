@@ -39,8 +39,8 @@ public:
 private:
     struct FileStamp {
         bool exists = false;
-        std::uintmax_t size = 0;
-        std::filesystem::file_time_type mtime{};
+        std::uint64_t size = 0;
+        std::uint64_t mtime = 0;
         bool operator==(const FileStamp&) const = default;
     };
 
