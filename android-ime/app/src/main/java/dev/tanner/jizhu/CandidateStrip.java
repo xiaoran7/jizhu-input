@@ -35,12 +35,14 @@ final class CandidateStrip {
     CandidateStrip(Ui ui, LinearLayout root, boolean landscape, IntConsumer step, Runnable reset) {
         this.ui = ui;
         this.landscape = landscape;
+        int preeditHeightDp = ImeLayout.preeditBarHeightDp(landscape);
+        int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
         preeditBar = ui.row();
         preeditBar.setPadding(ui.dp(10), 0, ui.dp(10), 0);
         preeditScroll = new HorizontalScrollView(ui.context);
         preeditScroll.setHorizontalScrollBarEnabled(false);
         preeditScroll.setFillViewport(true);
-        preedit = ui.label("", 14);
+        preedit = ui.imeLabel("", 14, preeditHeightDp);
         preedit.setTextColor(MUTED);
         preedit.setSingleLine();
         preeditScroll.addView(preedit, new FrameLayout.LayoutParams(
@@ -51,7 +53,7 @@ final class CandidateStrip {
         preedit.addOnLayoutChangeListener(relayout);
         preeditScroll.addOnLayoutChangeListener(relayout);
         preeditBar.addView(preeditScroll, new LinearLayout.LayoutParams(0, -1, 1));
-        preeditHint = ui.label("", 12);
+        preeditHint = ui.imeLabel("", 12, preeditHeightDp);
         preeditHint.setTextColor(MUTED);
         preeditHint.setSingleLine();
         preeditHint.setEllipsize(TextUtils.TruncateAt.END);
@@ -59,9 +61,9 @@ final class CandidateStrip {
         preeditHint.setPadding(ui.dp(8), 0, 0, 0);
         preeditHint.setVisibility(View.GONE);
         preeditBar.addView(preeditHint, -2, -1);
-        apostropheKey = ui.button("分词 ’", 0, 13, v -> step.accept('\''));
+        apostropheKey = ui.imeAutoSizeButton("分词 ’", 0, 13, preeditHeightDp, v -> step.accept('\''));
         preeditBar.addView(apostropheKey, ui.dp(56), -1);
-        root.addView(preeditBar, -1, ui.dp(ImeLayout.preeditBarHeightDp(landscape)));
+        root.addView(preeditBar, -1, ui.dp(preeditHeightDp));
         candidateBar = ui.row();
         strip = new HorizontalScrollView(ui.context);
         strip.setHorizontalScrollBarEnabled(false);
@@ -69,16 +71,16 @@ final class CandidateStrip {
         strip.addView(candidates, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
         candidateBar.addView(strip, new LinearLayout.LayoutParams(0, -1, 1));
-        previous = ui.button("‹", 0, 24, v -> step.accept(Rime.PREVIOUS));
-        next = ui.button("›", 0, 24, v -> step.accept(Rime.NEXT));
-        cancel = ui.button("×", 0, 19, v -> reset.run());
+        previous = ui.imeAutoSizeButton("‹", 0, 24, candidateHeightDp, v -> step.accept(Rime.PREVIOUS));
+        next = ui.imeAutoSizeButton("›", 0, 24, candidateHeightDp, v -> step.accept(Rime.NEXT));
+        cancel = ui.imeAutoSizeButton("×", 0, 19, candidateHeightDp, v -> reset.run());
         previous.setContentDescription("上一页");
         next.setContentDescription("下一页");
         cancel.setContentDescription("取消组词");
         for (Button button : new Button[]{previous, next, cancel}) {
             candidateBar.addView(button, ui.dp(ImeLayout.CANDIDATE_ACTION_WIDTH_DP), -1);
         }
-        root.addView(candidateBar, -1, ui.dp(ImeLayout.candidateBarHeightDp(landscape)));
+        root.addView(candidateBar, -1, ui.dp(candidateHeightDp));
     }
 
     void begin(Rime.State state, boolean visible, boolean chinese, boolean retry) {
@@ -118,10 +120,11 @@ final class CandidateStrip {
             button.setPressed(false);
             button.jumpDrawablesToCurrentState();
         } else {
-            button = ui.button(text, color, 18, action);
+            int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
+            button = ui.imeButton(text, color, 18, candidateHeightDp, action);
             button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
             var params = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(ImeLayout.candidateBarHeightDp(landscape)));
+                    LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(candidateHeightDp));
             params.setMargins(ui.dp(2), 0, ui.dp(2), 0);
             candidates.addView(button, params);
             candidatePool.add(button);

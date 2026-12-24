@@ -1,0 +1,286 @@
+package dev.tanner.jizhu;
+
+import android.text.InputType;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+
+import org.junit.Test;
+
+import static dev.tanner.jizhu.DictationState.FinishViewAction;
+import static dev.tanner.jizhu.DictationState.ViewState;
+import static dev.tanner.jizhu.DictationState.Visibility;
+import static org.junit.Assert.*;
+
+public class DictationStateTest {
+    @Test public void snapshotStoresTextAndClampsSelectionBounds() {
+        DictationState state = new DictationState();
+        assertEquals("", state.text());
+        assertEquals(0, state.selectionStart());
+        assertEquals(0, state.selectionEnd());
+
+        // Normal in-range selection.
+        state.snapshot("你好世界", 1, 3);
+        assertEquals("你好世界", state.text());
+        assertEquals(1, state.selectionStart());
+        assertEquals(3, state.selectionEnd());
+
+        // Reverse selection preserves anchor and focus within bounds.
+        state.snapshot("你好世界", 4, 2);
+        assertEquals(4, state.selectionStart());
+        assertEquals(2, state.selectionEnd());
+
+        // Negative indices default to text.length().
+        state.snapshot("测试草稿", -1, -1);
+        assertEquals("测试草稿", state.text());
+        assertEquals(4, state.selectionStart());
+        assertEquals(4, state.selectionEnd());
+
+        // Out-of-bounds positive indices clamp to text.length().
+        state.snapshot("abc", 10, 99);
+        assertEquals("abc", state.text());
+        assertEquals(3, state.selectionStart());
+        assertEquals(3, state.selectionEnd());
+
+        // Mixed negative and out-of-bounds indices on empty/null text clamp to 0.
+        state.snapshot("", -1, 5);
+        assertEquals("", state.text());
+        assertEquals(0, state.selectionStart());
+        assertEquals(0, state.selectionEnd());
+
+        state.snapshot(null, -3, 2);
+        assertEquals("", state.text());
+        assertEquals(0, state.selectionStart());
+        assertEquals(0, state.selectionEnd());
+    }
+
+    @Test public void setTextMovesCaretToEndAndClearResetsState() {
+        DictationState state = new DictationState();
+        state.setText("离线听写结果");
+        assertEquals("离线听写结果", state.text());
+        assertEquals(6, state.selectionStart());
+        assertEquals(6, state.selectionEnd());
+
+        state.setText(null);
+        assertEquals("", state.text());
+        assertEquals(0, state.selectionStart());
+        assertEquals(0, state.selectionEnd());
+
+        state.snapshot("保留文本", 1, 2);
+        state.clear();
+        assertEquals("", state.text());
+        assertEquals(0, state.selectionStart());
+        assertEquals(0, state.selectionEnd());
+    }
+
+    @Test public void clampSelectionHandlesNegativeLengthAndBoundaryValues() {
+        assertEquals(0, DictationState.clampSelection(-1, 0));
+        assertEquals(0, DictationState.clampSelection(0, 0));
+        assertEquals(0, DictationState.clampSelection(5, 0));
+        assertEquals(0, DictationState.clampSelection(-1, -5));
+        assertEquals(5, DictationState.clampSelection(-1, 5));
+        assertEquals(0, DictationState.clampSelection(0, 5));
+        assertEquals(3, DictationState.clampSelection(3, 5));
+        assertEquals(5, DictationState.clampSelection(5, 5));
+        assertEquals(5, DictationState.clampSelection(8, 5));
+    }
+
+    @Test public void viewStateMatchesIdleRecordingAndReviewModes() {
+        ViewState idle = DictationState.viewState(false, false);
+        assertEquals(Visibility.GONE, idle.draftVisibility());
+        assertFalse(idle.draftEnabled());
+        assertEquals(Visibility.VISIBLE, idle.keysVisibility());
+        assertFalse(DictationState.isActive(false, false));
+
+        ViewState recording = DictationState.viewState(true, false);
+        assertEquals(Visibility.VISIBLE, recording.draftVisibility());
+        assertFalse(recording.draftEnabled());
+        assertEquals(Visibility.INVISIBLE, recording.keysVisibility());
+        assertTrue(DictationState.isActive(true, false));
+
+        ViewState review = DictationState.viewState(false, true);
+        assertEquals(Visibility.VISIBLE, review.draftVisibility());
+        assertTrue(review.draftEnabled());
+        assertEquals(Visibility.VISIBLE, review.keysVisibility());
+        assertTrue(DictationState.isActive(false, true));
+
+        // Recording takes precedence if both flags are defensively set.
+        ViewState both = DictationState.viewState(true, true);
+        assertEquals(Visibility.VISIBLE, both.draftVisibility());
+        assertFalse(both.draftEnabled());
+        assertEquals(Visibility.INVISIBLE, both.keysVisibility());
+        assertTrue(DictationState.isActive(true, true));
+    }
+
+    @Test public void startInputCancellationGuardsRestartingSameNonDirectFields() {
+        // New field always cancels dictation and clears composition.
+        assertTrue(DictationState.shouldCancelOnStartInput(false, false, true));
+        assertTrue(DictationState.shouldCancelOnStartInput(false, false, false));
+        assertTrue(DictationState.shouldCancelOnStartInput(false, true, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, true, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, true, false, true, false));
+
+        // Direct-only field always cancels dictation even when restarting on the same field.
+        assertTrue(DictationState.shouldCancelOnStartInput(true, true, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, true, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, true, false, true, false));
+
+        // Different or unknown field always cancels dictation even when restarting.
+        assertTrue(DictationState.shouldCancelOnStartInput(true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, false, true, false));
+
+        // Restarting the same known non-direct field skips cancelVoice().
+        assertFalse(DictationState.shouldCancelOnStartInput(true, false, true));
+        // With unchanged policy, clear Rime composition only when no voice session is active.
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, false, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, false, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, true, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, true, false));
+
+        // With changed policy on the same field, always clear Rime composition so Rime syncs the new policy.
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, false, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, true, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, true, true));
+    }
+
+    @Test public void restartingIntoDifferentOrUnknownFieldCancelsPendingDraft() {
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        InputPolicy.FieldKey fieldA = new InputPolicy.FieldKey("com.example.host", 101, "field_a");
+        InputPolicy.FieldKey sameAsA = new InputPolicy.FieldKey("com.example.host", 101, "field_a");
+        InputPolicy.FieldKey fieldBDiffId = new InputPolicy.FieldKey("com.example.host", 102, "field_a");
+        InputPolicy.FieldKey fieldBDiffName = new InputPolicy.FieldKey("com.example.host", 101, "field_b");
+        InputPolicy.FieldKey fieldBDiffPackage = new InputPolicy.FieldKey("com.example.other", 101, "field_a");
+
+        DictationState state = new DictationState();
+        state.snapshot("发给A字段的待确认草稿", 2, 6);
+
+        // Same known field on restartInput preserves the pending draft.
+        assertTrue(DictationState.isSameKnownField(fieldA, sameAsA));
+        assertFalse(DictationState.shouldCancelOnStartInput(
+                true, normal.directOnly(), DictationState.isSameKnownField(fieldA, sameAsA)));
+
+        // Reused host view reporting a different FieldKey during restartInput must cancel the draft
+        // so confirmVoice() cannot commit field A's draft into field B.
+        for (InputPolicy.FieldKey otherField : new InputPolicy.FieldKey[]{
+                fieldBDiffId, fieldBDiffName, fieldBDiffPackage, null}) {
+            boolean sameField = DictationState.isSameKnownField(fieldA, otherField);
+            assertFalse(sameField);
+            assertTrue(DictationState.shouldCancelOnStartInput(true, normal.directOnly(), sameField));
+            assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                    true, normal.directOnly(), sameField, false, true, false));
+        }
+
+        // Unknown previous field (e.g. after onFinishInput()) also cancels on restartInput.
+        assertFalse(DictationState.isSameKnownField(null, fieldA));
+        assertFalse(DictationState.isSameKnownField(null, null));
+        assertTrue(DictationState.shouldCancelOnStartInput(
+                true, normal.directOnly(), DictationState.isSameKnownField(null, fieldA)));
+        assertTrue(DictationState.shouldCancelOnStartInput(
+                true, normal.directOnly(), DictationState.isSameKnownField(null, null)));
+
+        // Cancelling clears draft text, selection, and returns view state to idle.
+        state.clear();
+        assertEquals("", state.text());
+        assertEquals(0, state.selectionStart());
+        assertEquals(0, state.selectionEnd());
+        ViewState idle = DictationState.viewState(false, false);
+        assertEquals(Visibility.GONE, idle.draftVisibility());
+        assertFalse(idle.draftEnabled());
+        assertEquals(Visibility.VISIBLE, idle.keysVisibility());
+    }
+
+    @Test public void restartingWithUnidentifiedFieldKeysConservativelyCancelsPendingDraft() {
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+
+        // Two non-null FieldKeys with only packageName (default fieldId=0 or View.NO_ID, null/blank fieldName)
+        // do not prove the same logical editor field and must conservatively cancel on restartInput.
+        InputPolicy.FieldKey[] unidentifiedFields = {
+                new InputPolicy.FieldKey("com.example.host", 0, null),
+                new InputPolicy.FieldKey("com.example.host", View.NO_ID, null),
+                new InputPolicy.FieldKey("com.example.host", 0, ""),
+                new InputPolicy.FieldKey("com.example.host", View.NO_ID, "   ")
+        };
+        for (InputPolicy.FieldKey unidentified : unidentifiedFields) {
+            InputPolicy.FieldKey copy = new InputPolicy.FieldKey(
+                    unidentified.packageName(), unidentified.fieldId(), unidentified.fieldName());
+            assertFalse(DictationState.hasKnownFieldIdentity(unidentified));
+            boolean sameField = DictationState.isSameKnownField(unidentified, copy);
+            assertFalse(sameField);
+            assertTrue(DictationState.shouldCancelOnStartInput(true, normal.directOnly(), sameField));
+            assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                    true, normal.directOnly(), sameField, false, true, false));
+        }
+
+        // Standard EditText with a valid fieldId and null fieldName, or custom editor with a non-blank
+        // fieldName and unset fieldId (0 or View.NO_ID), carries a known field identity.
+        InputPolicy.FieldKey idOnly = new InputPolicy.FieldKey("com.example.host", 42, null);
+        InputPolicy.FieldKey nameOnlyZeroId = new InputPolicy.FieldKey("com.example.host", 0, "compose_box");
+        InputPolicy.FieldKey nameOnlyNoId = new InputPolicy.FieldKey("com.example.host", View.NO_ID, "compose_box");
+        for (InputPolicy.FieldKey identified : new InputPolicy.FieldKey[]{idOnly, nameOnlyZeroId, nameOnlyNoId}) {
+            InputPolicy.FieldKey copy = new InputPolicy.FieldKey(
+                    identified.packageName(), identified.fieldId(), identified.fieldName());
+            assertTrue(DictationState.hasKnownFieldIdentity(identified));
+            boolean sameField = DictationState.isSameKnownField(identified, copy);
+            assertTrue(sameField);
+            assertFalse(DictationState.shouldCancelOnStartInput(true, normal.directOnly(), sameField));
+        }
+    }
+
+    @Test public void restartingFromNormalToIncognitoSyncsRimeWhilePreservingDraftAndSelection() {
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        InputPolicy incognito = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT, EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        InputPolicy latin = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 0);
+        InputPolicy.FieldKey field = new InputPolicy.FieldKey("com.example.browser", 7, "search_box");
+
+        assertFalse(normal.noLearning());
+        assertTrue(incognito.noLearning());
+        assertFalse(incognito.directOnly());
+        assertNotEquals(normal, incognito);
+
+        DictationState state = new DictationState();
+        state.snapshot("今天下午开会讨论", 2, 6);
+
+        // Normal -> incognito restart on the same field while editing transcript draft:
+        // do not cancel dictation, but clear composition so reset()/clearRime() syncs noLearning to Rime.
+        boolean sameField = DictationState.isSameKnownField(field, field);
+        boolean normalToIncognito = !incognito.equals(normal);
+        assertFalse(DictationState.shouldCancelOnStartInput(true, incognito.directOnly(), sameField));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                true, incognito.directOnly(), sameField, false, true, normalToIncognito));
+
+        // Draft text, selection, and editable review view state remain intact for continued editing.
+        assertEquals("今天下午开会讨论", state.text());
+        assertEquals(2, state.selectionStart());
+        assertEquals(6, state.selectionEnd());
+        ViewState review = DictationState.viewState(false, true);
+        assertEquals(Visibility.VISIBLE, review.draftVisibility());
+        assertTrue(review.draftEnabled());
+        assertEquals(Visibility.VISIBLE, review.keysVisibility());
+
+        // Incognito -> normal and Chinese -> Latin policy transitions also force Rime sync.
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                true, normal.directOnly(), sameField, false, true, !normal.equals(incognito)));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                true, latin.directOnly(), sameField, false, true, !latin.equals(normal)));
+
+        // Unchanged policy during draft editing keeps active composition intact.
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(
+                true, incognito.directOnly(), sameField, false, true, !incognito.equals(incognito)));
+    }
+
+    @Test public void finishInputViewStopsRecordingWhenHiddenAndPreservesTranscriptDraft() {
+        // finishingInput == true always cancels everything.
+        assertEquals(FinishViewAction.CANCEL_ALL, DictationState.finishViewAction(true, false, false));
+        assertEquals(FinishViewAction.CANCEL_ALL, DictationState.finishViewAction(true, true, false));
+        assertEquals(FinishViewAction.CANCEL_ALL, DictationState.finishViewAction(true, false, true));
+        assertEquals(FinishViewAction.CANCEL_ALL, DictationState.finishViewAction(true, true, true));
+
+        // finishingInput == false stops active recording, preserves transcript, or does idle reset.
+        assertEquals(FinishViewAction.STOP_RECORDING, DictationState.finishViewAction(false, true, false));
+        assertEquals(FinishViewAction.STOP_RECORDING, DictationState.finishViewAction(false, true, true));
+        assertEquals(FinishViewAction.PRESERVE, DictationState.finishViewAction(false, false, true));
+        assertEquals(FinishViewAction.NONE, DictationState.finishViewAction(false, false, false));
+    }
+}

@@ -42,15 +42,19 @@ final class Symbols {
     private boolean locked;
     private int page;
 
-    Symbols(Ui ui, Consumer<String> insert, Runnable close) {
+    Symbols(Ui ui, int panelHeightDp, Consumer<String> insert, Runnable close) {
         this.ui = ui;
+        int tabHeightDp = Math.max(1, panelHeightDp / 6);
+        int bodyHeightDp = Math.max(1, panelHeightDp - tabHeightDp);
+        int cellHeightDp = Math.max(1, bodyHeightDp / 5 - 4);
+        int actionHeightDp = Math.max(1, bodyHeightDp / 4 - 4);
         root = ui.column();
         scroll = new HorizontalScrollView(ui.context);
         scroll.setHorizontalScrollBarEnabled(false);
         var headings = ui.row();
         scroll.addView(headings);
         for (Category item : Category.values()) {
-            Button tab = ui.button(item.title, 0, 16, v -> show(item));
+            Button tab = ui.imeAutoSizeButton(item.title, 0, 16, tabHeightDp, v -> show(item));
             tabs[item.ordinal()] = tab;
             headings.addView(tab, ui.dp(57), -1);
         }
@@ -64,11 +68,10 @@ final class Symbols {
             var line = ui.row();
             grid.addView(line, new LinearLayout.LayoutParams(-1, 0, 1));
             for (int col = 0; col < 4; col++) {
-                var key = ui.button("", 0xfaffffff, 21, v -> {
+                var key = ui.imeAutoSizeButton("", 0xfaffffff, 21, cellHeightDp, v -> {
                     insert.accept(((Button) v).getText().toString());
                     if (!locked) close.run();
                 });
-                key.setAutoSizeTextTypeUniformWithConfiguration(10, 21, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
                 key.setElevation(ui.dp(1));
                 keys[row * 4 + col] = key;
                 line.addView(key, cell(0, -1));
@@ -76,15 +79,15 @@ final class Symbols {
         }
         var actions = ui.column();
         body.addView(actions, new LinearLayout.LayoutParams(0, -1, 1));
-        lock = ui.button("", ACTION, 18, v -> {
+        lock = ui.imeButton("", ACTION, 18, actionHeightDp, v -> {
             locked = !locked;
             render();
         });
-        previous = ui.button("︿", ACTION, 19, v -> { page--; render(); });
-        next = ui.button("﹀", ACTION, 19, v -> { page++; render(); });
+        previous = ui.imeAutoSizeButton("︿", ACTION, 19, actionHeightDp, v -> { page--; render(); });
+        next = ui.imeAutoSizeButton("﹀", ACTION, 19, actionHeightDp, v -> { page++; render(); });
         previous.setContentDescription("上一页符号");
         next.setContentDescription("下一页符号");
-        var back = ui.button("返回", BLUE, 16, v -> close.run());
+        var back = ui.imeAutoSizeButton("返回", BLUE, 16, actionHeightDp, v -> close.run());
         back.setTextColor(0xffffffff);
         for (Button key : new Button[]{lock, previous, next, back}) actions.addView(key, cell(-1, 0));
     }

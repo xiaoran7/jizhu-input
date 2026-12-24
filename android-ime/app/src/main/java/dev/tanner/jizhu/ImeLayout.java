@@ -25,9 +25,32 @@ final class ImeLayout {
     static final float SPACE_KEY_WEIGHT = 2.38f;
     static final float DREAM_KEY_WEIGHT = 1.0f;
     static final float ENTER_KEY_WEIGHT = 1.45f;
+    static final float MIN_IME_FONT_SCALE = 0.85f;
+    static final float MAX_IME_FONT_SCALE = 1.20f;
+    static final float MAX_TEXT_TO_CONTAINER_RATIO = 0.65f;
+    static final int MIN_AUTOSIZE_TEXT_SIZE_DP = 10;
 
     private ImeLayout() {}
 
+    static float boundedTextSizeDp(float nominalSp, float fontScale, int containerHeightDp) {
+        if (!Float.isFinite(nominalSp) || nominalSp <= 0f) return 0f;
+        float safeScale = (!Float.isFinite(fontScale) || fontScale <= 0f) ? 1.0f : fontScale;
+        float clampedScale = Math.max(MIN_IME_FONT_SCALE, Math.min(MAX_IME_FONT_SCALE, safeScale));
+        float scaled = nominalSp * clampedScale;
+        if (containerHeightDp > 0) {
+            scaled = Math.min(scaled, containerHeightDp * MAX_TEXT_TO_CONTAINER_RATIO);
+        }
+        return scaled;
+    }
+
+    static int autoSizeMaxTextSizeDp(float nominalSp, float fontScale, int containerHeightDp) {
+        return Math.max(1, (int) Math.floor(boundedTextSizeDp(nominalSp, fontScale, containerHeightDp)));
+    }
+
+    static int autoSizeMinTextSizeDp(int maxTextSizeDp) {
+        if (maxTextSizeDp <= 1) return 1;
+        return Math.max(1, Math.min(MIN_AUTOSIZE_TEXT_SIZE_DP, maxTextSizeDp - 1));
+    }
     static float row2TotalWeight() {
         return SHIFT_KEY_WEIGHT + ROW2_LETTER_COUNT * LETTER_KEY_WEIGHT + BACKSPACE_KEY_WEIGHT;
     }
