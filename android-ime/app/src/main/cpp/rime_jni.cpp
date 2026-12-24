@@ -16,6 +16,14 @@ jstring toJava(JNIEnv* env, const std::string& value) {
     auto init = env->GetMethodID(stringClass, "<init>", "([BLjava/lang/String;)V");
     return static_cast<jstring>(env->NewObject(stringClass, init, bytes, env->NewStringUTF("UTF-8")));
 }
+
+std::string fromBytes(JNIEnv* env, jbyteArray bytes) {
+    std::string result(env->GetArrayLength(bytes), 0);
+    env->GetByteArrayRegion(bytes, 0, result.size(), reinterpret_cast<jbyte*>(result.data()));
+    return result;
+}
+
+jobject currentState(JNIEnv* env);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -42,11 +50,33 @@ Java_dev_tanner_jizhu_Rime_clear(JNIEnv*, jclass, jboolean english, jboolean noL
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_dev_tanner_jizhu_Rime_setEnglishMode(JNIEnv* env, jclass, jboolean english) {
+    if (!engine->setEnglishMode(english)) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Composer is busy");
+    }
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_dev_tanner_jizhu_Rime_setHabits(JNIEnv* env, jclass, jobjectArray triples) {
+    auto read = [&](jsize index) {
+        auto bytes = static_cast<jbyteArray>(env->GetObjectArrayElement(triples, index));
+        auto value = fromBytes(env, bytes);
+        env->DeleteLocalRef(bytes);
+        return value;
+    };
+    std::vector<jizhu::Suggestion> habits;
+    const auto count = env->GetArrayLength(triples);
+    for (jsize i = 0; i < count; i += 3) {
+        habits.push_back({read(i), read(i + 1), read(i + 2)});
+    }
+    engine->setHabits(habits);
+    return currentState(env);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_dev_tanner_jizhu_Rime_remember(JNIEnv* env, jclass, jstring code, jbyteArray text) {
     auto spelling = env->GetStringUTFChars(code, nullptr);
-    std::string word(env->GetArrayLength(text), 0);
-    env->GetByteArrayRegion(text, 0, word.size(), reinterpret_cast<jbyte*>(word.data()));
-    engine->history.remember(spelling, word);
+    engine->history.remember(spelling, fromBytes(env, text));
     env->ReleaseStringUTFChars(code, spelling);
 }
 
@@ -65,6 +95,11 @@ Java_dev_tanner_jizhu_Rime_step(JNIEnv* env, jclass, jint key, jint selection) {
     } else {
         engine->key(key);
     }
+    return currentState(env);
+}
+
+namespace {
+jobject currentState(JNIEnv* env) {
     auto view = engine->view();
     if (view.caret < view.preedit.size()) view.preedit.insert(view.caret, "│");
     auto words = env->NewObjectArray(view.candidates.size(), env->FindClass("java/lang/String"), nullptr);
@@ -78,4 +113,5 @@ Java_dev_tanner_jizhu_Rime_step(JNIEnv* env, jclass, jint key, jint selection) {
                           toJava(env, engine->takeCommit()), words, view.previous, view.next,
                           toJava(env, view.hint), toJava(env, engine->selection().kind),
                           toJava(env, engine->selection().spelling));
+}
 }

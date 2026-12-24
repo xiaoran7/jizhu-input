@@ -6,6 +6,42 @@ OpenCC, Vosk, vosk-model-small-cn-0.22, JNA (Apache 2.0 option),
 and the rime-pinyin-simp dictionary (derived from Android Pinyin IME)
 are provided under Apache License 2.0, reproduced at the end of this file.
 
+===== English frequency data (standalone English mode) =====
+
+input-core/wordfreq-en.txt and its packed copies in Jizhu Input are adapted
+from Allison Parrish's English word frequency list exported from wordfreq:
+https://github.com/aparrish/wordfreq-en-25000
+https://github.com/aparrish/wordfreq-en-25000/blob/9650fa612e121beb6126b9b4d7344da287013c6e/wordfreq-en-25000-log.json
+Source JSON SHA-256: 51cc5521d1ff8cf4353f72199fd4d3ce3cbff9ca9e61858414b94314c9df35a6
+
+wordfreq, Copyright 2022 Robyn Speer
+https://github.com/rspeer/wordfreq
+Full upstream attribution and data sources:
+https://github.com/rspeer/wordfreq/blob/912caf64b657478d1dff1138efdc078947d54bb1/NOTICE.md
+Credits include Google Books Ngram Viewer (https://books.google.com/ngrams),
+the University of Leeds Centre for Translation Studies (Leeds Internet Corpus),
+Wikipedia contributors, ParaCrawl, OPUS OpenSubtitles and OpenSubtitles
+(https://www.opensubtitles.org/), and Marc Brysbaert et al. for the freely
+available SUBTLEX word lists (http://crr.ugent.be/programs-data/subtitle-frequencies).
+
+Changes by Jizhu Input: of 25,000 entries, keep the 23,832 tokens matching
+^[a-z]{3,}$, in original frequency order. Drop numeric log frequencies and
+store one word per line. The build omits words in Jizhu's priority list and
+packs the remaining words by first and last letter for offline searches.
+
+The source data and these adaptations are distributed under Creative Commons
+Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
+License summary: https://creativecommons.org/licenses/by-sa/4.0/
+Full legal terms: https://creativecommons.org/licenses/by-sa/4.0/legalcode.en
+You may copy, redistribute, remix and adapt the data for any purpose, including
+commercial use. When sharing, retain attribution and license information,
+indicate modifications and preserve prior modification notices. License
+adapted data under the same license or a compatible license as permitted by
+its terms. Do not imply endorsement or impose additional legal restrictions
+or effective technological measures that limit exercise of the licensed rights.
+The data is provided as-is, without warranties, subject to the applicable
+limitations of liability in Section 5 of the license.
+
 ===== librime =====
 
 Copyright (c) 2014, RIME Developers
