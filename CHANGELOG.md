@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Windows 语音同步在 `deliverPending` 中为每个服务地址维护原子落盘的连续字节偏移检查点 `voice-sync-offsets.json`（以二进制模式按字节校验并定位，遇到截断、非换行边界或偏移文件损坏时自动回退至文件头，遇到格式错误、被拒、鉴权失败、重试或未写完尾行时停在问题行之前），并在完整 JSON 解析前通过轻量 `session_id` GUID 提取与透明哈希查询跳过已上传记录；在 `windows-voice/verify.mjs` 补充检查点推进、多服务隔离、截断/损坏回退、坏行钉住回归测试与 5000 行种子账本同步基准。
 - SQLite 为输入事件与语音事件增加覆盖表达式索引及时间列前置的按模型部分覆盖索引，清理前缀冗余的 `idx_input_events_occurred_at` 与 `idx_voice_events_occurred_at` 单列索引，改写统计与 Osmat 概览查询以消除回表、重复 JSON 解析、逐行 `strftime` 与 `daily_input` 分组临时 B-tree（负时间戳保留原有 `strftime` 回退），并补充索引、查询计划与边界等价回归测试。
 - Windows 听写仅对无修饰键的功能键、锁定键（CapsLock/NumLock/ScrollLock）、媒体与浏览器键、截屏/暂停/打印/休眠键及左右 Ctrl/Alt 放行而不取消当前会话（带修饰键的组合如 `Ctrl+F5`、`Alt+F4` 立即取消听写）；改稿阶段支持 `` ` ``、`~`、`{`、`|`、`}` 以及大写锁定下直接输入 ASCII 字母（保留未按 Shift 的 `【`、`、`、`】` 与导航删除键）；语音模型加载期间按 Enter 作为安全空操作不再提前发送 `stop` 导致误报麦克风或模型错误。
 - Windows TSF `Runtime` 加载时缓存 `app_id`、`device_id` 和 `model_version`，将个人历史恢复延迟至首次组词按键并仅逆向解析尾部最近 200 条记录，按账本 `mtime`/`size`（单次 `GetFileAttributesExW`）增量同步跨进程更新并按版本号在同进程多 `Editor` 间同步；选词账本写入改为有界内存缓冲，按 16 条/8 KiB 阈值、候选窗空闲定时器、`Deactivate()` 或 `Runtime` 析构单次刷盘，写入失败时保留待刷批次重试（超出 64 KiB 硬上限时淘汰最旧整行），`Deactivate()` 刷盘后释放 `Runtime` 避免 `rime.dll` 常驻锁文件。

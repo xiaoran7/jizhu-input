@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import dependencies from '../input-core/dependencies.json' with { type: 'json' };
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,6 +15,8 @@ const modelName = config.model + '-' + config.version;
 const [program, wav, tsfHost] = process.argv.slice(2);
 const sandbox = mkdtempSync(path.join(tmpdir(), 'jizhu-voice-'));
 const ledger = path.join(sandbox, 'Jizhu', 'Input', 'voice-events.ndjson');
+const offsetsFile = path.join(path.dirname(ledger), 'voice-sync-offsets.json');
+const readOffsets = (file = offsetsFile) => JSON.parse(readFileSync(file, 'utf8'));
 const bundles = () => readFileSync(ledger, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
 const database = openDatabase(path.join(sandbox, 'server'));
 const token = 'voice-test-' + crypto.randomUUID();
@@ -46,13 +48,42 @@ endpoint.listen(0, '127.0.0.1');
 await once(endpoint, 'listening');
 const server = 'http://127.0.0.1:' + endpoint.address().port;
 
-function voice(args, url = server, credential = token, modelEnv = {}) {
+function voiceIn(localAppData, args, url = server, credential = token, modelEnv = {}) {
   return run(program, args, {
     windowsHide: true, timeout: 45000, encoding: 'utf8',
-    env: { ...process.env, LOCALAPPDATA: sandbox, JIZHU_VOICE_SERVER: url,
+    env: { ...process.env, LOCALAPPDATA: localAppData, JIZHU_VOICE_SERVER: url,
       JIZHU_API_TOKEN: credential, JIZHU_VOICE_MODEL: '', JIZHU_VOICE_WAV: '',
       JIZHU_VOICE_MODEL_ID: '', JIZHU_VOICE_MODEL_VERSION: '', ...modelEnv }
   });
+}
+
+function voice(args, url = server, credential = token, modelEnv = {}) {
+  return voiceIn(sandbox, args, url, credential, modelEnv);
+}
+
+function makeGuid() {
+  return '{' + crypto.randomUUID().toUpperCase() + '}';
+}
+
+function makeBundle(syncServer, text, deviceId) {
+  const sessionId = makeGuid();
+  const now = new Date().toISOString();
+  return {
+    session: {
+      session_id: sessionId,
+      device_id: deviceId,
+      app_id: 'jizhu-windows-voice',
+      language: 'zh-CN',
+      started_at: now,
+      model_id: config.model,
+      model_version: 'vosk-' + config.windowsSdk + '+' + modelName
+    },
+    events: [
+      { event_id: makeGuid(), event_type: 'final_transcript', occurred_at: now, final_text: text },
+      { event_id: makeGuid(), event_type: 'session_completed', occurred_at: now }
+    ],
+    sync_server: syncServer
+  };
 }
 
 function assertDelivered(bundle) {
@@ -89,13 +120,18 @@ try {
   assert.equal(calls, 7);
   assertDelivered(interrupted);
   assert.equal(getVoiceSession(database, onlyHere.session.session_id), null);
+  const afterInterruptedSize = statSync(ledger).size;
+  assert.equal(readOffsets()[server], afterInterruptedSize);
 
   await assert.rejects(voice(edit, server, 'invalid'), /denied access/);
   const failed = bundles()[2];
   assert.equal(getVoiceSession(database, failed.session.session_id), null);
   assert.equal(calls, 8);
+  assert.equal(readOffsets()[server], afterInterruptedSize);
   await voice(['--sync'], server + '/different-installation');
   assert.equal(calls, 8);
+  assert.equal(readOffsets()[server + '/different-installation'], statSync(ledger).size);
+  assert.equal(readOffsets()[server], afterInterruptedSize);
   await assert.rejects(voice(['--sync', '--server', server], server + '/different-installation'), /denied access/);
   await assert.rejects(voice(['--sync', '--server', server], ''), /denied access/);
   badReceipt = true;
@@ -111,6 +147,7 @@ try {
   const requests = calls;
   await voice(['--sync']);
   assert.equal(calls, requests);
+  assert.equal(readOffsets()[server], statSync(ledger).size);
   assert.ok(!readFileSync(ledger, 'utf8').includes(token));
 
   // Start a second process while the first session POST is awaiting its receipt.
@@ -127,6 +164,7 @@ try {
   assertDelivered(pending);
   const receipts = readFileSync(path.join(path.dirname(ledger), 'voice-uploaded.ids'), 'utf8');
   assert.equal(receipts.split(/\r?\n/).filter(id => id === pending.session.session_id).length, 1);
+  assert.equal(readOffsets()[server], statSync(ledger).size);
   const modelPath = path.join(path.dirname(program), 'model', modelName);
   await voice([...audio, '--model', modelPath], '');
   const custom = bundles().at(-1).session;
@@ -140,6 +178,123 @@ try {
   assert.equal(labeled.model_id, 'test-model');
   assert.equal(labeled.model_version, 'test-version');
   console.log('Vosk, recovery, isolation, 401, receipt validation and concurrent sync passed');
+
+  // Verify checkpoint truncation/corruption fallback without duplicate uploads.
+  const deviceId = onlyHere.session.device_id;
+  const truncDir = path.join(sandbox, 'trunc');
+  const truncInput = path.join(truncDir, 'Jizhu', 'Input');
+  const truncLedger = path.join(truncInput, 'voice-events.ndjson');
+  const truncReceipts = path.join(truncInput, 'voice-uploaded.ids');
+  const truncOffsets = path.join(truncInput, 'voice-sync-offsets.json');
+  mkdirSync(truncInput, { recursive: true });
+  const b1 = makeBundle(server, '已上传记录一', deviceId);
+  const b2 = makeBundle(server, '待补传记录二', deviceId);
+  writeFileSync(truncLedger, JSON.stringify(b1) + '\n' + JSON.stringify(b2) + '\n', 'utf8');
+  writeFileSync(truncReceipts, b1.session.session_id + '\n', 'utf8');
+  writeFileSync(truncOffsets, JSON.stringify({ [server]: 999999 }) + '\n', 'utf8');
+  let beforeCalls = calls;
+  await voiceIn(truncDir, ['--sync']);
+  assert.equal(calls - beforeCalls, 1 + b2.events.length);
+  assertDelivered(b2);
+  assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
+
+  // Mid-line offset (preceding byte != '\n') resets to byte 0 and deduplicates via receipts.
+  const b3 = makeBundle(server, '中段偏移恢复', deviceId);
+  appendFileSync(truncLedger, JSON.stringify(b3) + '\n', 'utf8');
+  writeFileSync(truncOffsets, JSON.stringify({ [server]: 5 }) + '\n', 'utf8');
+  beforeCalls = calls;
+  await voiceIn(truncDir, ['--sync']);
+  assert.equal(calls - beforeCalls, 1 + b3.events.length);
+  assertDelivered(b3);
+  assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
+
+  // Corrupt voice-sync-offsets.json falls back to byte 0 without failing.
+  const b4 = makeBundle(server, '损坏偏移文件恢复', deviceId);
+  appendFileSync(truncLedger, JSON.stringify(b4) + '\n', 'utf8');
+  writeFileSync(truncOffsets, '{corrupt', 'utf8');
+  beforeCalls = calls;
+  await voiceIn(truncDir, ['--sync']);
+  assert.equal(calls - beforeCalls, 1 + b4.events.length);
+  assertDelivered(b4);
+  assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
+
+  // Actual ledger truncation resets offset to the new shorter file size.
+  const b5 = makeBundle(server, '账本截断恢复', deviceId);
+  writeFileSync(truncLedger, JSON.stringify(b5) + '\n', 'utf8');
+  beforeCalls = calls;
+  await voiceIn(truncDir, ['--sync']);
+  assert.equal(calls - beforeCalls, 1 + b5.events.length);
+  assertDelivered(b5);
+  assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
+
+  // Rejected-line pinning: malformed line pins checkpoint before the bad line while later
+  // valid records still deliver and are skipped on subsequent syncs without re-uploading.
+  const pinDir = path.join(sandbox, 'pin');
+  const pinInput = path.join(pinDir, 'Jizhu', 'Input');
+  const pinLedger = path.join(pinInput, 'voice-events.ndjson');
+  const pinOffsets = path.join(pinInput, 'voice-sync-offsets.json');
+  mkdirSync(pinInput, { recursive: true });
+  const p1 = makeBundle(server, '坏行之前记录', deviceId);
+  const p2 = makeBundle(server, '坏行之后记录', deviceId);
+  const p1Line = JSON.stringify(p1) + '\n';
+  const pinOffset = Buffer.byteLength(p1Line, 'utf8');
+  writeFileSync(pinLedger, p1Line + '{broken-json-line\n' + JSON.stringify(p2) + '\n', 'utf8');
+  beforeCalls = calls;
+  await assert.rejects(voiceIn(pinDir, ['--sync']), /upload pending/);
+  assert.equal(calls - beforeCalls, (1 + p1.events.length) + (1 + p2.events.length));
+  assertDelivered(p1);
+  assertDelivered(p2);
+  assert.equal(readOffsets(pinOffsets)[server], pinOffset);
+
+  const p3 = makeBundle(server, '坏行之后新增记录', deviceId);
+  appendFileSync(pinLedger, JSON.stringify(p3) + '\n', 'utf8');
+  beforeCalls = calls;
+  await assert.rejects(voiceIn(pinDir, ['--sync']), /upload pending/);
+  assert.equal(calls - beforeCalls, 1 + p3.events.length);
+  assertDelivered(p3);
+  assert.equal(readOffsets(pinOffsets)[server], pinOffset);
+
+  // Seeded multi-thousand-line ledger benchmark: cold scan vs steady-state checkpointed --sync.
+  const benchDir = path.join(sandbox, 'bench');
+  const benchInput = path.join(benchDir, 'Jizhu', 'Input');
+  const benchLedger = path.join(benchInput, 'voice-events.ndjson');
+  const benchReceipts = path.join(benchInput, 'voice-uploaded.ids');
+  const benchOffsets = path.join(benchInput, 'voice-sync-offsets.json');
+  mkdirSync(benchInput, { recursive: true });
+  const seedCount = 5000;
+  const seedLines = [];
+  const seedIds = [];
+  for (let i = 0; i < seedCount; ++i) {
+    const item = makeBundle(server, '历史听写记录编号' + i, deviceId);
+    seedLines.push(JSON.stringify(item));
+    seedIds.push(item.session.session_id);
+  }
+  const coldPending = makeBundle(server, '冷扫描新增记录', deviceId);
+  seedLines.push(JSON.stringify(coldPending));
+  writeFileSync(benchLedger, seedLines.join('\n') + '\n', 'utf8');
+  writeFileSync(benchReceipts, seedIds.join('\n') + '\n', 'utf8');
+
+  beforeCalls = calls;
+  const coldStart = performance.now();
+  await voiceIn(benchDir, ['--sync']);
+  const coldMs = performance.now() - coldStart;
+  assert.equal(calls - beforeCalls, 1 + coldPending.events.length);
+  assertDelivered(coldPending);
+  assert.equal(readOffsets(benchOffsets)[server], statSync(benchLedger).size);
+
+  const warmPending = makeBundle(server, '检查点增量新增记录', deviceId);
+  appendFileSync(benchLedger, JSON.stringify(warmPending) + '\n', 'utf8');
+  beforeCalls = calls;
+  const warmStart = performance.now();
+  await voiceIn(benchDir, ['--sync']);
+  const warmMs = performance.now() - warmStart;
+  assert.equal(calls - beforeCalls, 1 + warmPending.events.length);
+  assertDelivered(warmPending);
+  assert.equal(readOffsets(benchOffsets)[server], statSync(benchLedger).size);
+  console.log(
+    `Checkpoint, truncation fallback, rejected-line pinning and ${seedCount}-line sync benchmark passed ` +
+    `(cold=${coldMs.toFixed(1)}ms, checkpointed=${warmMs.toFixed(1)}ms)`
+  );
 
   if (tsfHost) {
     // The editor must be usable and the DLL unloadable during a retry.
