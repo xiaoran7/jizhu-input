@@ -455,6 +455,56 @@ void test_single_stop_drains_pending_batch_without_prior_flush() {
     assert(batches[0] == "{\"id\":10}\n{\"id\":11}\n");
 }
 
+void test_reactivation_reloads_cross_process_history() {
+    // Shared ledger backing simulating input-events.ndjson across two processes.
+    jizhu::PersistenceWorker::HistoryEntries disk_ledger{
+        {"nihao", "你好"},
+    };
+    auto loader = [&](const jizhu::PersistenceWorker::StopFlag&) {
+        return disk_ledger;
+    };
+
+    // Process B first activation: loads initial ledger, commits a word, then
+    // Deactivate() releases Runtime -> single bounded stop() flushes to disk.
+    {
+        jizhu::PersistenceWorker worker(
+            loader,
+            [&](const std::string& batch) {
+                if (batch.find("记住") != std::string::npos) {
+                    disk_ledger.emplace_back("jizhu", "记住");
+                }
+                return true;
+            });
+        assert(worker.wait_for_history(1000ms));
+        assert(worker.enqueue("{\"candidate\":\"记住\"}\n"));
+        assert(worker.stop(500ms));
+        assert(jizhu::PersistenceWorker::active_workers() == 0);
+    }
+
+    // While Process B is deactivated, Process A confirms a new word twice.
+    disk_ledger.emplace_back("jizhu", "机杼");
+    disk_ledger.emplace_back("jizhu", "机杼");
+
+    // Process B re-activates: fresh Runtime / PersistenceWorker reloads disk_ledger
+    // and immediately sees Process A's new commits.
+    {
+        jizhu::PersistenceWorker worker(loader, [](const std::string&) { return true; });
+        assert(worker.wait_for_history(1000ms));
+        jizhu::PersistenceWorker::HistoryEntries restored;
+        uint64_t version = 0;
+        assert(worker.copy_loaded_history(restored, version));
+        assert(version == 1);
+
+        jizhu::History editor;
+        editor.replace(restored);
+        auto pred = editor.predict("jizhu");
+        assert(pred.exact.text == "机杼");
+        assert(pred.exact.preferred);
+        assert(worker.stop(500ms));
+        assert(jizhu::PersistenceWorker::active_workers() == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -466,6 +516,7 @@ int main() {
     test_prepend_and_replace_respect_capacity_and_validation();
     test_bounded_teardown_and_immediate_retired_state_release();
     test_single_stop_drains_pending_batch_without_prior_flush();
+    test_reactivation_reloads_cross_process_history();
     std::cout << "All PersistenceWorker and History merge tests passed!\n";
     return 0;
 }
