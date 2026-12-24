@@ -1254,3 +1254,169 @@ test('openDatabase backfills rollups once for pre-populated legacy databases wit
   assert.deepEqual(normalizeOverview(getOsmatOverview(reopened, fullRange)), expectedFull);
   assert.deepEqual(normalizeOverview(getOsmatOverview(reopened, partialRange)), expectedPartial);
 });
+
+test('rollups stay consistent across upgrade, rollback raw writes, and re-upgrade', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-rollback-'));
+  const openHandles = [];
+  t.after(() => {
+    while (openHandles.length > 0) {
+      const handle = openHandles.pop();
+      try {
+        handle.close();
+      } catch {
+        // Ignore already-closed handles during cleanup.
+      }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const DAY = 86_400_000;
+  const HOUR = 3_600_000;
+  const d0 = Date.parse('2026-12-20T00:00:00.000Z');
+  const d1 = d0 + DAY;
+
+  // Step 1: Upgrade (new service opens DB, installs triggers, writes events)
+  const upgraded = openDatabase(directory);
+  openHandles.push(upgraded);
+
+  insertInputEvent(upgraded, {
+    event_id: 'rb-ie-new',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    app_id: 'app-1',
+    occurred_at_ms: d0 + 2 * HOUR,
+    model_id: 'librime',
+    model_version: '1.16.1',
+    payload: { kind: 'completion' }
+  });
+  createVoiceSession(upgraded, {
+    session_id: 'rb-vs-new',
+    device_id: 'dev-1',
+    started_at_ms: d0 + 3 * HOUR,
+    model_id: 'vosk-zh',
+    model_version: '0.22'
+  });
+  insertVoiceEvent(upgraded, 'rb-vs-new', {
+    event_id: 'rb-ve-new',
+    event_type: 'user_correction',
+    occurred_at_ms: d0 + 3 * HOUR + 1000,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  closeDatabase(upgraded);
+  openHandles.pop();
+
+  // Step 2: Rollback to old writer (writes directly to raw tables without touching rollups)
+  const rolledBack = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  openHandles.push(rolledBack);
+  rolledBack.exec('PRAGMA foreign_keys = ON;');
+  rolledBack.prepare(`
+    INSERT INTO input_events VALUES
+      ('rb-ie-old-same-day', 'candidate_accepted', 'dev-2', NULL, 'app-2', 'zh-CN', ?, ?, 'UTC', 'librime', '1.16.1', '{"kind":"correction"}'),
+      ('rb-ie-old-next-day', 'candidate_accepted', 'dev-1', NULL, NULL, 'zh-CN', ?, ?, 'UTC', 'jizhu-core', NULL, '{"kind":"mixed"}')
+  `).run(d0 + 5 * HOUR, d0 + 5 * HOUR + 50, d1 + 1 * HOUR, d1 + 1 * HOUR + 50);
+  rolledBack.prepare(`
+    INSERT INTO voice_sessions VALUES
+      ('rb-vs-old', 'dev-2', NULL, 'zh-CN', ?, NULL, 'vosk-zh', NULL, 'active')
+  `).run(d0 + 6 * HOUR);
+  rolledBack.prepare(`
+    INSERT INTO voice_events VALUES
+      ('rb-ve-old', 'rb-vs-old', 'final_transcript', ?, ?, NULL, '机杼', '机杼', '{}')
+  `).run(d0 + 6 * HOUR + 500, d0 + 6 * HOUR + 600);
+  rolledBack.close();
+  openHandles.pop();
+
+  // Step 3: Re-upgrade (new service reopens DB)
+  const reupgraded = openDatabase(directory);
+  openHandles.push(reupgraded);
+
+  const sameDayFull = { fromMs: d0, toMs: d1 };
+  const sameDayPartial = { fromMs: d0 + HOUR, toMs: d0 + 12 * HOUR };
+  const twoDaysFull = { fromMs: d0, toMs: d1 + DAY };
+
+  for (const range of [sameDayFull, sameDayPartial, twoDaysFull]) {
+    const actual = normalizeOverview(getOsmatOverview(reupgraded, range));
+    const expected = computeRawGroundTruth(reupgraded, range);
+    assert.deepEqual(actual, expected);
+  }
+  assert.equal(getStatistics(reupgraded, sameDayFull).input.event_count, 2);
+  assert.equal(getStatistics(reupgraded, sameDayFull).voice.event_count, 2);
+  assert.equal(getStatistics(reupgraded, sameDayFull).voice.session_count, 2);
+});
+
+test('openDatabase detects rollup drift when rollup_meta is already set and rebuilds rollups and triggers', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-drift-'));
+  const openHandles = [];
+  t.after(() => {
+    while (openHandles.length > 0) {
+      const handle = openHandles.pop();
+      try {
+        handle.close();
+      } catch {
+        // Ignore already-closed handles during cleanup.
+      }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const DAY = 86_400_000;
+  const HOUR = 3_600_000;
+  const d0 = Date.parse('2026-12-21T00:00:00.000Z');
+  const d1 = d0 + DAY;
+
+  const initial = openDatabase(directory);
+  openHandles.push(initial);
+  insertInputEvent(initial, {
+    event_id: 'dr-ie-1',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    app_id: 'app-1',
+    occurred_at_ms: d0 + HOUR,
+    model_id: 'librime',
+    model_version: '1.16.1',
+    payload: { kind: 'completion' }
+  });
+  closeDatabase(initial);
+  openHandles.pop();
+
+  // Simulate an external/legacy writer that bypassed or dropped triggers while rollup_meta remained '1'
+  const external = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  openHandles.push(external);
+  external.exec(`
+    PRAGMA foreign_keys = ON;
+    DROP TRIGGER trg_input_events_daily_rollup_insert;
+    DROP TRIGGER trg_voice_sessions_daily_rollup_insert;
+    DROP TRIGGER trg_voice_events_daily_rollup_insert;
+  `);
+  external.prepare(`
+    INSERT INTO input_events VALUES
+      ('dr-ie-2', 'candidate_accepted', 'dev-2', NULL, 'app-2', 'zh-CN', ?, ?, 'UTC', 'librime', NULL, '{"kind":"personal"}')
+  `).run(d0 + 4 * HOUR, d0 + 4 * HOUR + 50);
+  external.prepare(`
+    INSERT INTO voice_sessions VALUES
+      ('dr-vs-1', 'dev-2', NULL, 'zh-CN', ?, NULL, 'vosk-zh', '0.22', 'active')
+  `).run(d0 + 5 * HOUR);
+  external.prepare(`
+    INSERT INTO voice_events VALUES
+      ('dr-ve-1', 'dr-vs-1', 'final_transcript', ?, ?, NULL, '测试', '测试', '{}')
+  `).run(d0 + 5 * HOUR + 100, d0 + 5 * HOUR + 200);
+  external.close();
+  openHandles.pop();
+
+  // Reopen must detect drift, rebuild all rollups, and restore triggers
+  const recovered = openDatabase(directory);
+  openHandles.push(recovered);
+
+  const fullDay = { fromMs: d0, toMs: d1 };
+  assert.deepEqual(normalizeOverview(getOsmatOverview(recovered, fullDay)), computeRawGroundTruth(recovered, fullDay));
+  assert.equal(getStatistics(recovered, fullDay).input.event_count, 2);
+  assert.equal(getStatistics(recovered, fullDay).voice.event_count, 1);
+
+  // Triggers were restored, so a subsequent direct raw insert stays in sync
+  recovered.prepare(`
+    INSERT INTO input_events VALUES
+      ('dr-ie-3', 'candidate_accepted', 'dev-3', NULL, 'app-3', 'zh-CN', ?, ?, 'UTC', 'jizhu-core', '0.9.1', '{"kind":"mixed"}')
+  `).run(d0 + 6 * HOUR, d0 + 6 * HOUR + 50);
+  assert.deepEqual(normalizeOverview(getOsmatOverview(recovered, fullDay)), computeRawGroundTruth(recovered, fullDay));
+  assert.equal(getStatistics(recovered, fullDay).input.event_count, 3);
+});

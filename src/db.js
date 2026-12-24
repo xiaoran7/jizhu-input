@@ -194,19 +194,142 @@ export function openDatabase(dataDirectory) {
       last_started_at_ms INTEGER NOT NULL,
       PRIMARY KEY (day_key, model_id, model_version)
     ) STRICT, WITHOUT ROWID;
+
+    CREATE TRIGGER IF NOT EXISTS trg_input_events_daily_rollup_insert
+    AFTER INSERT ON input_events
+    WHEN NEW.occurred_at_ms >= 0
+    BEGIN
+      INSERT INTO input_daily_rollups (
+        day_key, event_count, candidate_accepted_count,
+        completion_count, correction_count, personal_count, mixed_count
+      ) VALUES (
+        NEW.occurred_at_ms / 86400000,
+        1,
+        CASE WHEN NEW.event_type = 'candidate_accepted' THEN 1 ELSE 0 END,
+        CASE WHEN NEW.event_type = 'candidate_accepted' AND (NEW.payload_json ->> '$.kind') = 'completion' THEN 1 ELSE 0 END,
+        CASE WHEN NEW.event_type = 'candidate_accepted' AND (NEW.payload_json ->> '$.kind') = 'correction' THEN 1 ELSE 0 END,
+        CASE WHEN NEW.event_type = 'candidate_accepted' AND (NEW.payload_json ->> '$.kind') = 'personal' THEN 1 ELSE 0 END,
+        CASE WHEN NEW.event_type = 'candidate_accepted' AND (NEW.payload_json ->> '$.kind') = 'mixed' THEN 1 ELSE 0 END
+      )
+      ON CONFLICT (day_key) DO UPDATE SET
+        event_count = event_count + 1,
+        candidate_accepted_count = candidate_accepted_count + excluded.candidate_accepted_count,
+        completion_count = completion_count + excluded.completion_count,
+        correction_count = correction_count + excluded.correction_count,
+        personal_count = personal_count + excluded.personal_count,
+        mixed_count = mixed_count + excluded.mixed_count;
+
+      INSERT OR IGNORE INTO input_daily_devices (day_key, device_id)
+      VALUES (NEW.occurred_at_ms / 86400000, NEW.device_id);
+
+      INSERT OR IGNORE INTO input_daily_apps (day_key, app_id)
+      SELECT NEW.occurred_at_ms / 86400000, NEW.app_id
+      WHERE NEW.app_id IS NOT NULL;
+
+      INSERT INTO input_model_daily_rollups (
+        day_key, model_id, model_version, event_count, last_occurred_at_ms
+      )
+      SELECT
+        NEW.occurred_at_ms / 86400000,
+        NEW.model_id,
+        COALESCE(NEW.model_version, ''),
+        1,
+        NEW.occurred_at_ms
+      WHERE NEW.model_id IS NOT NULL
+      ON CONFLICT (day_key, model_id, model_version) DO UPDATE SET
+        event_count = event_count + 1,
+        last_occurred_at_ms = MAX(last_occurred_at_ms, excluded.last_occurred_at_ms);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_voice_sessions_daily_rollup_insert
+    AFTER INSERT ON voice_sessions
+    WHEN NEW.started_at_ms >= 0 AND NEW.model_id IS NOT NULL
+    BEGIN
+      INSERT INTO voice_model_daily_rollups (
+        day_key, model_id, model_version, session_count, last_started_at_ms
+      ) VALUES (
+        NEW.started_at_ms / 86400000,
+        NEW.model_id,
+        COALESCE(NEW.model_version, ''),
+        1,
+        NEW.started_at_ms
+      )
+      ON CONFLICT (day_key, model_id, model_version) DO UPDATE SET
+        session_count = session_count + 1,
+        last_started_at_ms = MAX(last_started_at_ms, excluded.last_started_at_ms);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_voice_events_daily_rollup_insert
+    AFTER INSERT ON voice_events
+    WHEN NEW.occurred_at_ms >= 0
+    BEGIN
+      INSERT INTO voice_daily_rollups (
+        day_key, event_count, session_count, transcript_count,
+        correction_count, exact_match_sum, exact_match_count
+      ) VALUES (
+        NEW.occurred_at_ms / 86400000,
+        1,
+        CASE WHEN EXISTS (
+          SELECT 1 FROM voice_daily_sessions
+          WHERE day_key = NEW.occurred_at_ms / 86400000 AND session_id = NEW.session_id
+        ) THEN 0 ELSE 1 END,
+        CASE WHEN NEW.event_type = 'final_transcript' THEN 1 ELSE 0 END,
+        CASE WHEN NEW.corrected_text IS NOT NULL AND length(NEW.corrected_text) > 0 THEN 1 ELSE 0 END,
+        CASE WHEN NEW.final_text IS NOT NULL AND NEW.corrected_text IS NOT NULL AND NEW.final_text = NEW.corrected_text THEN 1 ELSE 0 END,
+        CASE WHEN NEW.final_text IS NOT NULL AND NEW.corrected_text IS NOT NULL THEN 1 ELSE 0 END
+      )
+      ON CONFLICT (day_key) DO UPDATE SET
+        event_count = event_count + 1,
+        session_count = session_count + excluded.session_count,
+        transcript_count = transcript_count + excluded.transcript_count,
+        correction_count = correction_count + excluded.correction_count,
+        exact_match_sum = exact_match_sum + excluded.exact_match_sum,
+        exact_match_count = exact_match_count + excluded.exact_match_count;
+
+      INSERT OR IGNORE INTO voice_daily_sessions (day_key, session_id)
+      VALUES (NEW.occurred_at_ms / 86400000, NEW.session_id);
+    END;
   `);
   ensureDailyRollupsBackfilled(database);
   return database;
 }
 
+function hasRollupDrift(database) {
+  const inputDrift = database.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM input_events WHERE occurred_at_ms >= 0) AS raw_count,
+      (SELECT COALESCE(SUM(event_count), 0) FROM input_daily_rollups) AS rollup_count,
+      (SELECT COUNT(*) FROM input_events WHERE occurred_at_ms >= 0 AND model_id IS NOT NULL) AS raw_model_count,
+      (SELECT COALESCE(SUM(event_count), 0) FROM input_model_daily_rollups) AS rollup_model_count
+  `).get();
+  if (
+    inputDrift.raw_count !== inputDrift.rollup_count
+    || inputDrift.raw_model_count !== inputDrift.rollup_model_count
+  ) {
+    return true;
+  }
+
+  const voiceDrift = database.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM voice_events WHERE occurred_at_ms >= 0) AS raw_event_count,
+      (SELECT COALESCE(SUM(event_count), 0) FROM voice_daily_rollups) AS rollup_event_count,
+      (SELECT COUNT(*) FROM voice_sessions WHERE started_at_ms >= 0 AND model_id IS NOT NULL) AS raw_model_count,
+      (SELECT COALESCE(SUM(session_count), 0) FROM voice_model_daily_rollups) AS rollup_model_count
+  `).get();
+  return (
+    voiceDrift.raw_event_count !== voiceDrift.rollup_event_count
+    || voiceDrift.raw_model_count !== voiceDrift.rollup_model_count
+  );
+}
+
 function ensureDailyRollupsBackfilled(database) {
   const ready = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(ROLLUP_META_KEY);
-  if (ready?.value === '1') return;
+  if (ready?.value === '1' && !hasRollupDrift(database)) return;
 
   database.exec('BEGIN IMMEDIATE');
   try {
     const inside = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(ROLLUP_META_KEY);
-    if (inside?.value === '1') {
+    if (inside?.value === '1' && !hasRollupDrift(database)) {
       database.exec('COMMIT');
       return;
     }
@@ -454,81 +577,27 @@ export function insertInputEvent(database, input, nowMs = Date.now()) {
     return withCreatedFlag(false, mapInputEvent(existing), 'event');
   }
 
-  const candidateAccepted = eventType === 'candidate_accepted' ? 1 : 0;
-  const candidateKind = candidateAccepted && input.payload && typeof input.payload === 'object' && !Array.isArray(input.payload) && typeof input.payload.kind === 'string'
-    ? input.payload.kind
-    : null;
+  database.prepare(`
+    INSERT INTO input_events (
+      event_id, event_type, device_id, session_id, app_id, language,
+      occurred_at_ms, received_at_ms, timezone, model_id, model_version, payload_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    eventId,
+    eventType,
+    deviceId,
+    sessionId,
+    appId,
+    language,
+    occurredAtMs,
+    nowMs,
+    timezone,
+    modelId,
+    modelVersion,
+    payloadJson
+  );
 
-  database.exec('BEGIN IMMEDIATE');
-  try {
-    database.prepare(`
-      INSERT INTO input_events (
-        event_id, event_type, device_id, session_id, app_id, language,
-        occurred_at_ms, received_at_ms, timezone, model_id, model_version, payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      eventId,
-      eventType,
-      deviceId,
-      sessionId,
-      appId,
-      language,
-      occurredAtMs,
-      nowMs,
-      timezone,
-      modelId,
-      modelVersion,
-      payloadJson
-    );
-
-    if (occurredAtMs >= 0) {
-      const dayKey = Math.floor(occurredAtMs / DAY_MS);
-      database.prepare(`
-        INSERT INTO input_daily_rollups (
-          day_key, event_count, candidate_accepted_count,
-          completion_count, correction_count, personal_count, mixed_count
-        ) VALUES (?, 1, ?, ?, ?, ?, ?)
-        ON CONFLICT (day_key) DO UPDATE SET
-          event_count = event_count + 1,
-          candidate_accepted_count = candidate_accepted_count + excluded.candidate_accepted_count,
-          completion_count = completion_count + excluded.completion_count,
-          correction_count = correction_count + excluded.correction_count,
-          personal_count = personal_count + excluded.personal_count,
-          mixed_count = mixed_count + excluded.mixed_count
-      `).run(
-        dayKey,
-        candidateAccepted,
-        candidateKind === 'completion' ? 1 : 0,
-        candidateKind === 'correction' ? 1 : 0,
-        candidateKind === 'personal' ? 1 : 0,
-        candidateKind === 'mixed' ? 1 : 0
-      );
-
-      database.prepare('INSERT OR IGNORE INTO input_daily_devices (day_key, device_id) VALUES (?, ?)').run(dayKey, deviceId);
-
-      if (appId !== null) {
-        database.prepare('INSERT OR IGNORE INTO input_daily_apps (day_key, app_id) VALUES (?, ?)').run(dayKey, appId);
-      }
-
-      if (modelId !== null) {
-        database.prepare(`
-          INSERT INTO input_model_daily_rollups (
-            day_key, model_id, model_version, event_count, last_occurred_at_ms
-          ) VALUES (?, ?, ?, 1, ?)
-          ON CONFLICT (day_key, model_id, model_version) DO UPDATE SET
-            event_count = event_count + 1,
-            last_occurred_at_ms = MAX(last_occurred_at_ms, excluded.last_occurred_at_ms)
-        `).run(dayKey, modelId, modelVersion ?? '', occurredAtMs);
-      }
-    }
-
-    const inserted = database.prepare('SELECT * FROM input_events WHERE event_id = ?').get(eventId);
-    database.exec('COMMIT');
-    return withCreatedFlag(true, mapInputEvent(inserted), 'event');
-  } catch (error) {
-    database.exec('ROLLBACK');
-    throw error;
-  }
+  return withCreatedFlag(true, mapInputEvent(database.prepare('SELECT * FROM input_events WHERE event_id = ?').get(eventId)), 'event');
 }
 
 export function createVoiceSession(database, input) {
@@ -552,42 +621,22 @@ export function createVoiceSession(database, input) {
     return withCreatedFlag(false, mapVoiceSession(existing), 'session');
   }
 
-  database.exec('BEGIN IMMEDIATE');
-  try {
-    database.prepare(`
-      INSERT INTO voice_sessions (
-        session_id, device_id, app_id, language, started_at_ms,
-        model_id, model_version, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
-    `).run(
-      sessionId,
-      deviceId,
-      appId,
-      language,
-      startedAtMs,
-      modelId,
-      modelVersion
-    );
+  database.prepare(`
+    INSERT INTO voice_sessions (
+      session_id, device_id, app_id, language, started_at_ms,
+      model_id, model_version, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')
+  `).run(
+    sessionId,
+    deviceId,
+    appId,
+    language,
+    startedAtMs,
+    modelId,
+    modelVersion
+  );
 
-    if (startedAtMs >= 0 && modelId !== null) {
-      const dayKey = Math.floor(startedAtMs / DAY_MS);
-      database.prepare(`
-        INSERT INTO voice_model_daily_rollups (
-          day_key, model_id, model_version, session_count, last_started_at_ms
-        ) VALUES (?, ?, ?, 1, ?)
-        ON CONFLICT (day_key, model_id, model_version) DO UPDATE SET
-          session_count = session_count + 1,
-          last_started_at_ms = MAX(last_started_at_ms, excluded.last_started_at_ms)
-      `).run(dayKey, modelId, modelVersion ?? '', startedAtMs);
-    }
-
-    const inserted = database.prepare('SELECT * FROM voice_sessions WHERE session_id = ?').get(sessionId);
-    database.exec('COMMIT');
-    return withCreatedFlag(true, mapVoiceSession(inserted), 'session');
-  } catch (error) {
-    database.exec('ROLLBACK');
-    throw error;
-  }
+  return withCreatedFlag(true, mapVoiceSession(database.prepare('SELECT * FROM voice_sessions WHERE session_id = ?').get(sessionId)), 'session');
 }
 
 export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now()) {
@@ -641,32 +690,6 @@ export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now())
         SET ended_at_ms = MAX(COALESCE(ended_at_ms, ?), ?), status = 'completed'
         WHERE session_id = ?
       `).run(occurredAtMs, occurredAtMs, sessionId);
-    }
-
-    if (occurredAtMs >= 0) {
-      const dayKey = Math.floor(occurredAtMs / DAY_MS);
-      const sessionAdded = Number(
-        database.prepare('INSERT OR IGNORE INTO voice_daily_sessions (day_key, session_id) VALUES (?, ?)').run(dayKey, sessionId).changes
-      );
-      const transcriptInc = eventType === 'final_transcript' ? 1 : 0;
-      const correctionInc = correctedText !== null && correctedText.length > 0 ? 1 : 0;
-      const hasExactPair = finalText !== null && correctedText !== null;
-      const exactMatchCountInc = hasExactPair ? 1 : 0;
-      const exactMatchSumInc = hasExactPair && finalText === correctedText ? 1 : 0;
-
-      database.prepare(`
-        INSERT INTO voice_daily_rollups (
-          day_key, event_count, session_count, transcript_count,
-          correction_count, exact_match_sum, exact_match_count
-        ) VALUES (?, 1, ?, ?, ?, ?, ?)
-        ON CONFLICT (day_key) DO UPDATE SET
-          event_count = event_count + 1,
-          session_count = session_count + excluded.session_count,
-          transcript_count = transcript_count + excluded.transcript_count,
-          correction_count = correction_count + excluded.correction_count,
-          exact_match_sum = exact_match_sum + excluded.exact_match_sum,
-          exact_match_count = exact_match_count + excluded.exact_match_count
-      `).run(dayKey, sessionAdded, transcriptInc, correctionInc, exactMatchSumInc, exactMatchCountInc);
     }
 
     const inserted = database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId);
