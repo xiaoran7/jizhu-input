@@ -2,11 +2,11 @@
 
 ## [Unreleased]
 
+- Android 离线听写缓存已加载的 Vosk 语音模型以复用跨次听写与重说会话，并在听写空闲 3 分钟自动释放、输入法销毁（`onDestroy`）及系统内存紧张（`onTrimMemory`）时在单线程工作队列上顺序释放原生模型，补充无原生依赖的单元测试。
 - 修复 HTTP 只读时间范围查询（`from`/`to`）未显式解析整数毫秒时间戳字符串的问题：在保持 ISO 8601 兼容的同时正确解析整数毫秒值（含 `0`、负值与大毫秒时间戳），将空字符串或纯空白视为未提供，并拒绝非安全整数、越界毫秒值及非法日期字符串（返回 HTTP 400）。
 
 ## [0.8.2] - 2026-12-23
 
-- Android 离线听写缓存已加载的 Vosk 语音模型以复用跨次听写与重说会话，并在听写空闲 3 分钟自动释放、输入法销毁（`onDestroy`）及系统内存紧张（`onTrimMemory`）时在单线程工作队列上顺序释放原生模型，补充无原生依赖的单元测试。
 - 英文上下文跳过中英混输拆分并将含元音的非完整拼音串保留为英文首候选，混输命中时始终在第二位保留原文；收紧 `Composer::mixed` 对首字母大写前缀、1-2 字母词缀（如 `re-`、`de-`、`-er`）及双写辅音 `-ing` 后缀（如 `chatting`、`letting`）的拦截，并扩展 `englishCompound` 支持 `compoundSuffixes` 前缀匹配（如 `AICode`、`AIModel`）。
 - 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
 - 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。
