@@ -1,5 +1,6 @@
 package dev.tanner.jizhu;
 
+import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.LongSupplier;
@@ -8,7 +9,6 @@ import java.util.function.LongSupplier;
 final class SelectionTracker {
     static final int MAX_PENDING = 16;
     static final long PENDING_TTL_MS = 1500L;
-    private static final int CODE_POINT_BACKSPACE_MAX = 2;
     private static final int KEY_BACKSPACE_MAX = 16;
 
     private record Op(int minDelta, int maxDelta, long timeMs) {}
@@ -55,19 +55,20 @@ final class SelectionTracker {
         enqueue(0, 1);
     }
 
-    void onBackspace() {
-        recordBackspace(CODE_POINT_BACKSPACE_MAX);
-    }
-
     void onKeyBackspace() {
-        recordBackspace(KEY_BACKSPACE_MAX);
-    }
-
-    private void recordBackspace(int maxUnits) {
         long now = clockMs.getAsLong();
         prune(now);
         if (cursor >= 0 && maxPossibleCursor() == 0) return;
-        enqueueAt(-maxUnits, 0, now);
+        enqueueAt(-KEY_BACKSPACE_MAX, 0, now);
+    }
+
+    static int previousGraphemeStart(CharSequence text, int offset) {
+        if (text == null || text.length() == 0 || offset <= 0) return 0;
+        int clamped = Math.min(offset, text.length());
+        BreakIterator iterator = BreakIterator.getCharacterInstance();
+        iterator.setText(text.toString());
+        int prev = iterator.preceding(clamped);
+        return prev == BreakIterator.DONE ? 0 : prev;
     }
 
     boolean onUpdateSelection(int oldStart, int oldEnd, int start, int end) {

@@ -326,6 +326,20 @@ private:
         return true;
     }
 
+    static bool is_passthrough_key(WPARAM key) {
+        if ((key >= VK_F1 && key <= VK_F24) ||
+            (key >= VK_BROWSER_BACK && key <= VK_BROWSER_HOME) ||
+            (key >= VK_VOLUME_MUTE && key <= VK_VOLUME_UP) ||
+            (key >= VK_MEDIA_NEXT_TRACK && key <= VK_MEDIA_PLAY_PAUSE) ||
+            (key >= VK_LAUNCH_MAIL && key <= VK_LAUNCH_APP2)) return true;
+        switch (key) {
+            case VK_NUMLOCK: case VK_SCROLL: case VK_SNAPSHOT:
+            case VK_PAUSE: case VK_PRINT: case VK_SLEEP:
+                return true;
+            default: return false;
+        }
+    }
+
     HRESULT key_session(ITfContext* context, WPARAM key, LPARAM flags, bool test, WINBOOL* eaten,
                         bool release = false) {
         if (!eaten) return E_POINTER;
@@ -361,7 +375,7 @@ private:
             }
             dictation_->cancel();
         }
-        if (key >= VK_F1 && key <= VK_F24) return S_OK;
+        if (is_passthrough_key(key)) return S_OK;
         const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
         const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
         if (ctrl || other_modifier) {
