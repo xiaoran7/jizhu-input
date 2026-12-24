@@ -147,6 +147,7 @@ inline bool englishCompound(std::string_view input) {
         if (input.size() <= suffix.size()) continue;
         const auto prefix = input.size() - suffix.size();
         if (input.substr(prefix) == suffix && known(input.substr(0, prefix))) return true;
+        if (input.substr(0, suffix.size()) == suffix && known(input.substr(suffix.size()))) return true;
     }
     for (size_t i = 3; i + 3 <= input.size(); ++i) {
         if (known(input.substr(0, i)) && known(input.substr(i))) return true;
@@ -206,7 +207,7 @@ public:
             bool strong = repeated && (!full ||
                 preedit.find(pair, 0, 2) != std::string::npos ||
                 (i + 2 == input.size() && preedit.size() > 2 && preedit[preedit.size() - 2] == ' '));
-            if (!frequency && !(strong && code.size() >= 6)) continue;
+            if (!frequency && !(strong && code.size() >= 6 && !looksEnglish(input, full))) continue;
             if ((strong && !best.preferred) || (strong == best.preferred && frequency > weight)) {
                 best = {"", "correction", code, strong};
                 weight = frequency;

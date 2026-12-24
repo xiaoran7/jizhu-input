@@ -73,7 +73,11 @@ void testSortedTablesAndLookups() {
     // Verify englishCompound.
     assert(jizhu::englishCompound("openai"));
     assert(jizhu::englishCompound("worldai"));
+    assert(jizhu::englishCompound("aicode"));
+    assert(jizhu::englishCompound("aimodel"));
     assert(jizhu::englishCompound("helloworld"));
+    assert(!jizhu::englishCompound("aigongneng"));
+    assert(!jizhu::englishCompound("woaiaizhushou"));
     assert(!jizhu::englishCompound("short"));
     assert(!jizhu::englishCompound("notawordxyz"));
 
@@ -217,6 +221,20 @@ void testSpellingsCorrection() {
     assert(dup2.kind == "correction");
     assert(dup2.spelling == "jizhu");
     assert(dup2.preferred);
+    auto multi = spellings.correction("nihaoshiijie", "ni hao shii jie", true);
+    assert(multi.kind == "correction" && multi.spelling == "nihaoshijie" && multi.preferred);
+
+    // Unlisted 7+ letter doubled-letter English words must not emit unverified preferred corrections.
+    for (const auto& [word, preedit] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"install", "in s t a l l"},
+             {"process", "p r o c e s s"},
+             {"between", "be t w e e n"},
+             {"different", "di f f e r e n t"},
+             {"setting", "se t t i n g"},
+         }) {
+        auto skipped = spellings.correction(word, preedit, false);
+        assert(skipped.spelling.empty() && !skipped.preferred);
+    }
 
     // 64-character non-matching input returns empty suggestion.
     std::string longInput(64, 'a');
