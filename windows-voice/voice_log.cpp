@@ -7,12 +7,18 @@
 #include <winhttp.h>
 #include <json.hpp>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_set>
 
 namespace fs = std::filesystem;
@@ -163,10 +169,95 @@ private:
 
 // The immutable ledger is also the outbox. A crash before the receipt only
 // repeats the original IDs. Entries without a destination were local-only.
+struct StringHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view value) const noexcept {
+        return std::hash<std::string_view>{}(value);
+    }
+};
+
+bool isHex(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+
+bool isGuid(std::string_view value) {
+    if (value.size() != 38 || value.front() != '{' || value.back() != '}') return false;
+    for (std::size_t i = 1; i + 1 < value.size(); ++i) {
+        if (i == 9 || i == 14 || i == 19 || i == 24) {
+            if (value[i] != '-') return false;
+        } else if (!isHex(value[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::string_view> extractSessionId(std::string_view line) {
+    constexpr std::string_view key = "\"session_id\":\"";
+    std::size_t pos = 0;
+    while ((pos = line.find(key, pos)) != std::string_view::npos) {
+        if (pos > 0 && line[pos - 1] == '\\') {
+            pos += key.size();
+            continue;
+        }
+        const std::size_t start = pos + key.size();
+        if (start + 38 < line.size() && line[start + 38] == '"') {
+            const auto candidate = line.substr(start, 38);
+            if (isGuid(candidate)) return candidate;
+        }
+        pos += key.size();
+    }
+    return std::nullopt;
+}
+
+json loadOffsets(const fs::path& path, bool& corrupt) {
+    corrupt = false;
+    std::error_code ec;
+    if (!fs::exists(path, ec) || ec) return json::object();
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        corrupt = true;
+        return json::object();
+    }
+    const auto parsed = json::parse(input, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+        corrupt = true;
+        return json::object();
+    }
+    return parsed;
+}
+
+void saveOffsets(const fs::path& path, const json& offsets) {
+    const std::string data = offsets.dump() + '\n';
+    const auto temp = path.parent_path() / ("voice-sync-offsets." + guid() + ".tmp");
+    HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    std::size_t total = 0;
+    bool ok = true;
+    while (total < data.size()) {
+        const auto chunk = static_cast<DWORD>(
+            (std::min)(data.size() - total, static_cast<std::size_t>((std::numeric_limits<DWORD>::max)())));
+        DWORD written = 0;
+        if (!WriteFile(file, data.data() + total, chunk, &written, nullptr) || written == 0) {
+            ok = false;
+            break;
+        }
+        total += written;
+    }
+    CloseHandle(file);
+    if (!ok || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        std::error_code ec;
+        fs::remove(temp, ec);
+    }
+}
+
 Result deliverPending(const Destination& destination, const InputSettings* typing = nullptr) {
     const auto folder = localFolder();
     const auto ledger = folder / (typing ? "input-events.ndjson" : "voice-events.ndjson");
     const auto receipts = folder / (typing ? "input-uploaded.ids" : "voice-uploaded.ids");
+    const bool useCheckpoint = !typing;
+    const auto offsetsPath = folder / "voice-sync-offsets.json";
     if (!fs::exists(ledger)) return Result::delivered;
 
     // One sender per ledger. Wait before reading receipts and release the
@@ -179,7 +270,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &offset))
         throw std::runtime_error("cannot lock pending uploads");
 
-    std::unordered_set<std::string> delivered;
+    std::unordered_set<std::string, StringHash, std::equal_to<>> delivered;
     std::string line;
     if (fs::exists(receipts)) {
         std::ifstream input(receipts);
@@ -187,22 +278,86 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
         while (std::getline(input, line)) delivered.insert(line);
         if (input.bad()) throw std::runtime_error("cannot read upload receipts");
     }
-    std::ifstream input(ledger);
-    if (!input) throw std::runtime_error("cannot read voice ledger");
+
     const auto server = utf8(destination.server);
+    bool offsetsCorrupt = false;
+    json offsets = useCheckpoint ? loadOffsets(offsetsPath, offsetsCorrupt) : json::object();
+    std::uint64_t storedOffset = 0;
+    bool hadStoredOffset = false;
+    if (useCheckpoint) {
+        if (const auto it = offsets.find(server); it != offsets.end()) {
+            if (it->is_number_unsigned()) {
+                storedOffset = it->get<std::uint64_t>();
+                hadStoredOffset = true;
+            } else if (it->is_number_integer() && it->get<std::int64_t>() >= 0) {
+                storedOffset = static_cast<std::uint64_t>(it->get<std::int64_t>());
+                hadStoredOffset = true;
+            } else {
+                offsetsCorrupt = true;
+            }
+        }
+    }
+
+    std::ifstream input(ledger, std::ios::binary);
+    if (!input) throw std::runtime_error("cannot read voice ledger");
+    std::uint64_t startOffset = 0;
+    if (useCheckpoint && storedOffset > 0 &&
+        storedOffset <= static_cast<std::uint64_t>((std::numeric_limits<std::streamoff>::max)())) {
+        std::error_code sizeError;
+        const auto fileSize = fs::file_size(ledger, sizeError);
+        if (!sizeError && storedOffset <= fileSize) {
+            input.seekg(static_cast<std::streamoff>(storedOffset - 1), std::ios::beg);
+            char prev = '\0';
+            if (input.read(&prev, 1) && prev == '\n') {
+                startOffset = storedOffset;
+            } else {
+                input.clear();
+                input.seekg(0, std::ios::beg);
+            }
+        }
+    }
+
+    std::uint64_t lineStart = startOffset;
+    std::uint64_t contiguousOffset = startOffset;
+    bool contiguous = true;
+    auto persistOffset = [&]() {
+        if (useCheckpoint &&
+            (offsetsCorrupt || (hadStoredOffset ? contiguousOffset != storedOffset : contiguousOffset > 0))) {
+            offsets[server] = contiguousOffset;
+            saveOffsets(offsetsPath, offsets);
+        }
+    };
+
     std::unique_ptr<Upload> upload;
     auto outcome = Result::delivered;
     while (std::getline(input, line)) {
         if (input.eof()) break;  // A concurrent append has not finished its line.
+        const std::uint64_t nextOffset = lineStart + line.size() + 1;
+        lineStart = nextOffset;
+
+        if (useCheckpoint) {
+            if (const auto fastId = extractSessionId(line); fastId && delivered.contains(*fastId)) {
+                if (contiguous) contiguousOffset = nextOffset;
+                continue;
+            }
+        }
+
         const auto bundle = json::parse(line, nullptr, false);
         if (bundle.is_discarded()) {
             outcome = Result::rejected;
+            contiguous = false;
             continue;
         }
-        if (!bundle.contains("sync_server") || bundle["sync_server"] != server) continue;
+        if (!bundle.contains("sync_server") || bundle["sync_server"] != server) {
+            if (contiguous) contiguousOffset = nextOffset;
+            continue;
+        }
         try {
             const auto id = (typing ? bundle.at("event_id") : bundle.at("session").at("session_id")).get<std::string>();
-            if (delivered.contains(id)) continue;
+            if (delivered.contains(id)) {
+                if (contiguous) contiguousOffset = nextOffset;
+                continue;
+            }
             if (typing) {
                 if (bundle.at("event_type") != "candidate_accepted") continue;
                 const auto& payload = bundle.at("payload");
@@ -213,16 +368,25 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
             }
             if (!upload) upload = std::make_unique<Upload>(destination);
             auto result = typing ? upload->sendInput(bundle) : upload->send(bundle);
-            if (result == Result::denied || result == Result::retry) return result;
+            if (result == Result::denied || result == Result::retry) {
+                persistOffset();
+                return result;
+            }
             if (result == Result::delivered) {
                 appendLine(receipts, id);
                 delivered.insert(id);
-            } else outcome = result;
+                if (contiguous) contiguousOffset = nextOffset;
+            } else {
+                outcome = result;
+                contiguous = false;
+            }
         } catch (const json::exception&) {
             outcome = Result::rejected;
+            contiguous = false;
         }
     }
     if (input.bad()) throw std::runtime_error("cannot read voice record");
+    persistOffset();
     return outcome;
 }
 }  // namespace
