@@ -583,7 +583,6 @@ public final class JizhuInputMethodService extends InputMethodService {
             var connection = getCurrentInputConnection();
             if (connection == null) return;
             if (selection.hasSelection()) commit("");
-            else if (connection.deleteSurroundingTextInCodePoints(1, 0)) selection.onBackspace();
             else {
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
                 selection.onKeyBackspace();
@@ -622,7 +621,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
         if (from < 0) from = to = draft.length();
         if (from == to && from > 0 && text.isEmpty()) {
-            from = Character.offsetByCodePoints(draft.getText(), from, -1);
+            from = SelectionTracker.previousGraphemeStart(draft.getText(), from);
         }
         draft.getText().replace(from, to, text);
         draft.setSelection(from + text.length());
