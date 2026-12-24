@@ -330,32 +330,40 @@ export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now())
     return withCreatedFlag(false, mapVoiceEvent(existing), 'event');
   }
 
-  database.prepare(`
-    INSERT INTO voice_events (
-      event_id, session_id, event_type, occurred_at_ms, received_at_ms,
-      streaming_text, final_text, corrected_text, payload_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    eventId,
-    sessionId,
-    eventType,
-    occurredAtMs,
-    nowMs,
-    streamingText,
-    finalText,
-    correctedText,
-    payloadJson
-  );
-
-  if (eventType === 'session_completed') {
+  database.exec('BEGIN IMMEDIATE');
+  try {
     database.prepare(`
-      UPDATE voice_sessions
-      SET ended_at_ms = ?, status = 'completed'
-      WHERE session_id = ?
-    `).run(occurredAtMs, sessionId);
-  }
+      INSERT INTO voice_events (
+        event_id, session_id, event_type, occurred_at_ms, received_at_ms,
+        streaming_text, final_text, corrected_text, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      eventId,
+      sessionId,
+      eventType,
+      occurredAtMs,
+      nowMs,
+      streamingText,
+      finalText,
+      correctedText,
+      payloadJson
+    );
 
-  return withCreatedFlag(true, mapVoiceEvent(database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId)), 'event');
+    if (eventType === 'session_completed') {
+      database.prepare(`
+        UPDATE voice_sessions
+        SET ended_at_ms = MAX(COALESCE(ended_at_ms, ?), ?), status = 'completed'
+        WHERE session_id = ?
+      `).run(occurredAtMs, occurredAtMs, sessionId);
+    }
+
+    const inserted = database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId);
+    database.exec('COMMIT');
+    return withCreatedFlag(true, mapVoiceEvent(inserted), 'event');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function generateTrainingSamples(database, input, nowMs = Date.now()) {

@@ -440,6 +440,98 @@ test('authenticated server allows non-loopback Host and proxy headers while enfo
   assert.equal(created.body.event_id, 'remote-event-01');
 });
 
+test('HTTP API keeps voice session ended_at_ms monotonic across out-of-order and idempotent session_completed replays', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+
+  // Out-of-order replay: T0+9000 followed by late T0+3000
+  const oooSession = await requestJson(server.baseUrl, '/v1/input/voice-sessions', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: 'http-voice-ooo',
+      device_id: 'windows-01',
+      started_at_ms: baseMs
+    })
+  });
+  assert.equal(oooSession.status, 201);
+
+  const lateRes = await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-ooo/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'http-ve-ooo-late',
+      event_type: 'session_completed',
+      occurred_at_ms: baseMs + 9000
+    })
+  });
+  assert.equal(lateRes.status, 201);
+
+  const earlyRes = await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-ooo/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'http-ve-ooo-early',
+      event_type: 'session_completed',
+      occurred_at_ms: baseMs + 3000
+    })
+  });
+  assert.equal(earlyRes.status, 201);
+
+  const oooState = await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-ooo');
+  assert.equal(oooState.status, 200);
+  assert.equal(oooState.body.status, 'completed');
+  assert.equal(oooState.body.ended_at_ms, baseMs + 9000);
+
+  // Idempotent retry returns HTTP 200 and preserves ended_at_ms
+  const retryRes = await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-ooo/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'http-ve-ooo-early',
+      event_type: 'session_completed',
+      occurred_at_ms: baseMs + 3000
+    })
+  });
+  assert.equal(retryRes.status, 200);
+  assert.equal(retryRes.body.event_id, 'http-ve-ooo-early');
+
+  const oooStateAfterRetry = await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-ooo');
+  assert.equal(oooStateAfterRetry.status, 200);
+  assert.equal(oooStateAfterRetry.body.ended_at_ms, baseMs + 9000);
+
+  // In-order replay: T0+3000 followed by T0+9000 advances ended_at_ms
+  const inOrderSession = await requestJson(server.baseUrl, '/v1/input/voice-sessions', {
+    method: 'POST',
+    body: JSON.stringify({
+      session_id: 'http-voice-in-order',
+      device_id: 'windows-01',
+      started_at_ms: baseMs
+    })
+  });
+  assert.equal(inOrderSession.status, 201);
+
+  assert.equal((await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-in-order/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'http-ve-io-early',
+      event_type: 'session_completed',
+      occurred_at_ms: baseMs + 3000
+    })
+  })).status, 201);
+
+  assert.equal((await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-in-order/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'http-ve-io-late',
+      event_type: 'session_completed',
+      occurred_at_ms: baseMs + 9000
+    })
+  })).status, 201);
+
+  const inOrderState = await requestJson(server.baseUrl, '/v1/input/voice-sessions/http-voice-in-order');
+  assert.equal(inOrderState.status, 200);
+  assert.equal(inOrderState.body.status, 'completed');
+  assert.equal(inOrderState.body.ended_at_ms, baseMs + 9000);
+});
+
 test('HTTP API rejects conflicting paired timestamps and non-numeric half_life_days with 400 without persisting', async t => {
   const server = await createTestServer();
   t.after(server.close);
