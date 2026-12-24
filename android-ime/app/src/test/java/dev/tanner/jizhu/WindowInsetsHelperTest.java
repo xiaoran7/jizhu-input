@@ -1,0 +1,197 @@
+package dev.tanner.jizhu;
+
+import org.junit.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.Assert.*;
+
+public class WindowInsetsHelperTest {
+    @Test public void activityInsetsUseModernApiOnApi30AndNewer() {
+        AtomicInteger modernCalls = new AtomicInteger();
+        AtomicInteger legacyCalls = new AtomicInteger();
+        WindowInsetsHelper.ActivityInsetReader reader = new WindowInsetsHelper.ActivityInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern() {
+                modernCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(12, 48, 16, 320);
+            }
+
+            @Override public WindowInsetsHelper.Edges legacy() {
+                legacyCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(1, 2, 3, 4);
+            }
+        };
+
+        assertEquals(new WindowInsetsHelper.Edges(12, 48, 16, 320),
+                WindowInsetsHelper.resolveActivityInsets(30, reader));
+        assertEquals(new WindowInsetsHelper.Edges(12, 48, 16, 320),
+                WindowInsetsHelper.resolveActivityInsets(35, reader));
+        assertEquals(new WindowInsetsHelper.Edges(12, 48, 16, 320),
+                WindowInsetsHelper.resolveActivityInsets(37, reader));
+        assertEquals(3, modernCalls.get());
+        assertEquals(0, legacyCalls.get());
+    }
+
+    @Test public void activityInsetsUseLegacyApiBelowApi30() {
+        AtomicInteger modernCalls = new AtomicInteger();
+        AtomicInteger legacyCalls = new AtomicInteger();
+        WindowInsetsHelper.ActivityInsetReader reader = new WindowInsetsHelper.ActivityInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern() {
+                modernCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(99, 99, 99, 99);
+            }
+
+            @Override public WindowInsetsHelper.Edges legacy() {
+                legacyCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(8, 24, 10, 128);
+            }
+        };
+
+        assertEquals(new WindowInsetsHelper.Edges(8, 24, 10, 128),
+                WindowInsetsHelper.resolveActivityInsets(26, reader));
+        assertEquals(new WindowInsetsHelper.Edges(8, 24, 10, 128),
+                WindowInsetsHelper.resolveActivityInsets(29, reader));
+        assertEquals(0, modernCalls.get());
+        assertEquals(2, legacyCalls.get());
+    }
+
+    @Test public void activityInsetsHandleNullInputs() {
+        assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.activityInsets(null));
+        assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveActivityInsets(35, null));
+        WindowInsetsHelper.ActivityInsetReader nullEdges = new WindowInsetsHelper.ActivityInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern() { return null; }
+            @Override public WindowInsetsHelper.Edges legacy() { return null; }
+        };
+        assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveActivityInsets(30, nullEdges));
+        assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveActivityInsets(29, nullEdges));
+    }
+
+    @Test public void keyboardInsetsUseModernApiAndZeroTopOnApi30AndNewer() {
+        AtomicInteger modernCalls = new AtomicInteger();
+        AtomicInteger legacyCalls = new AtomicInteger();
+        AtomicInteger cutoutCalls = new AtomicInteger();
+        WindowInsetsHelper.KeyboardInsetReader reader = new WindowInsetsHelper.KeyboardInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern() {
+                modernCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(44, 96, 20, 72);
+            }
+
+            @Override public WindowInsetsHelper.Edges legacySystemWindow() {
+                legacyCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(1, 2, 3, 4);
+            }
+
+            @Override public WindowInsetsHelper.Edges displayCutout() {
+                cutoutCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(100, 0, 100, 0);
+            }
+        };
+
+        assertEquals(new WindowInsetsHelper.Edges(44, 0, 20, 72),
+                WindowInsetsHelper.resolveKeyboardInsets(30, reader));
+        assertEquals(new WindowInsetsHelper.Edges(44, 0, 20, 72),
+                WindowInsetsHelper.resolveKeyboardInsets(37, reader));
+        assertEquals(2, modernCalls.get());
+        assertEquals(0, legacyCalls.get());
+        assertEquals(0, cutoutCalls.get());
+    }
+
+    @Test public void keyboardInsetsMergeDisplayCutoutOnApi28And29Only() {
+        AtomicInteger cutoutCalls = new AtomicInteger();
+        WindowInsetsHelper.KeyboardInsetReader reader = new WindowInsetsHelper.KeyboardInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern() {
+                fail("Modern insets must not be queried below API 30");
+                return null;
+            }
+
+            @Override public WindowInsetsHelper.Edges legacySystemWindow() {
+                return new WindowInsetsHelper.Edges(16, 48, 32, 64);
+            }
+
+            @Override public WindowInsetsHelper.Edges displayCutout() {
+                cutoutCalls.incrementAndGet();
+                return new WindowInsetsHelper.Edges(42, 0, 18, 0);
+            }
+        };
+
+        // API 26-27: legacy only, display cutout API not queried.
+        assertEquals(new WindowInsetsHelper.Edges(16, 0, 32, 64),
+                WindowInsetsHelper.resolveKeyboardInsets(26, reader));
+        assertEquals(new WindowInsetsHelper.Edges(16, 0, 32, 64),
+                WindowInsetsHelper.resolveKeyboardInsets(27, reader));
+        assertEquals(0, cutoutCalls.get());
+
+        // API 28-29: max(legacy, cutout) on left/right, top forced to 0.
+        assertEquals(new WindowInsetsHelper.Edges(42, 0, 32, 64),
+                WindowInsetsHelper.resolveKeyboardInsets(28, reader));
+        assertEquals(new WindowInsetsHelper.Edges(42, 0, 32, 64),
+                WindowInsetsHelper.resolveKeyboardInsets(29, reader));
+        assertEquals(2, cutoutCalls.get());
+    }
+
+    @Test public void keyboardInsetsHandleNullCutoutAndNullInputs() {
+        assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.keyboardInsets(null));
+        assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveKeyboardInsets(30, null));
+        WindowInsetsHelper.KeyboardInsetReader noCutout = new WindowInsetsHelper.KeyboardInsetReader() {
+            @Override public WindowInsetsHelper.Edges modern() { return null; }
+            @Override public WindowInsetsHelper.Edges legacySystemWindow() {
+                return new WindowInsetsHelper.Edges(10, 20, 30, 40);
+            }
+            @Override public WindowInsetsHelper.Edges displayCutout() { return null; }
+        };
+        assertEquals(WindowInsetsHelper.Edges.ZERO, WindowInsetsHelper.resolveKeyboardInsets(30, noCutout));
+        assertEquals(new WindowInsetsHelper.Edges(10, 0, 30, 40),
+                WindowInsetsHelper.resolveKeyboardInsets(29, noCutout));
+    }
+
+    @Test public void lightNavigationBarDispatchesBySdkAndReportsDeferredAttachment() {
+        AtomicInteger modernCalls = new AtomicInteger();
+        AtomicInteger legacyCalls = new AtomicInteger();
+
+        WindowInsetsHelper.LightNavigationBarTarget attachedTarget = new WindowInsetsHelper.LightNavigationBarTarget() {
+            @Override public boolean applyModern() {
+                modernCalls.incrementAndGet();
+                return true;
+            }
+
+            @Override public void applyLegacy() {
+                legacyCalls.incrementAndGet();
+            }
+        };
+
+        assertTrue(WindowInsetsHelper.applyLightNavigationBar(30, attachedTarget));
+        assertTrue(WindowInsetsHelper.applyLightNavigationBar(35, attachedTarget));
+        assertEquals(2, modernCalls.get());
+        assertEquals(0, legacyCalls.get());
+
+        assertTrue(WindowInsetsHelper.applyLightNavigationBar(26, attachedTarget));
+        assertTrue(WindowInsetsHelper.applyLightNavigationBar(29, attachedTarget));
+        assertEquals(2, modernCalls.get());
+        assertEquals(2, legacyCalls.get());
+
+        WindowInsetsHelper.LightNavigationBarTarget detachedTarget = new WindowInsetsHelper.LightNavigationBarTarget() {
+            @Override public boolean applyModern() {
+                modernCalls.incrementAndGet();
+                return false;
+            }
+
+            @Override public void applyLegacy() {
+                fail("Legacy flag must not be called on API 30+");
+            }
+        };
+
+        assertFalse(WindowInsetsHelper.applyLightNavigationBar(30, detachedTarget));
+        assertEquals(3, modernCalls.get());
+        assertFalse(WindowInsetsHelper.applyLightNavigationBar(30, null));
+    }
+
+    @Test public void legacySystemBarColorsOnlyApplyBelowApi35() {
+        assertTrue(WindowInsetsHelper.shouldApplyLegacySystemBarColors(26));
+        assertTrue(WindowInsetsHelper.shouldApplyLegacySystemBarColors(29));
+        assertTrue(WindowInsetsHelper.shouldApplyLegacySystemBarColors(30));
+        assertTrue(WindowInsetsHelper.shouldApplyLegacySystemBarColors(34));
+        assertFalse(WindowInsetsHelper.shouldApplyLegacySystemBarColors(35));
+        assertFalse(WindowInsetsHelper.shouldApplyLegacySystemBarColors(36));
+        assertFalse(WindowInsetsHelper.shouldApplyLegacySystemBarColors(37));
+    }
+}

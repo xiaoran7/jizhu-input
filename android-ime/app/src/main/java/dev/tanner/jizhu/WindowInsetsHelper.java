@@ -1,0 +1,187 @@
+package dev.tanner.jizhu;
+
+import android.graphics.Insets;
+import android.os.Build;
+import android.view.DisplayCutout;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+
+final class WindowInsetsHelper {
+    static final int API_DISPLAY_CUTOUT = 28;
+    static final int API_WINDOW_INSETS_TYPE = 30;
+    static final int API_EDGE_TO_EDGE_BARS = 35;
+
+    record Edges(int left, int top, int right, int bottom) {
+        static final Edges ZERO = new Edges(0, 0, 0, 0);
+    }
+
+    interface ActivityInsetReader {
+        Edges modern();
+        Edges legacy();
+    }
+
+    interface KeyboardInsetReader {
+        Edges modern();
+        Edges legacySystemWindow();
+        Edges displayCutout();
+    }
+
+    interface LightNavigationBarTarget {
+        boolean applyModern();
+        void applyLegacy();
+    }
+
+    private WindowInsetsHelper() {}
+
+    static Edges activityInsets(WindowInsets insets) {
+        if (insets == null) return Edges.ZERO;
+        return resolveActivityInsets(Build.VERSION.SDK_INT, new ActivityInsetReader() {
+            @Override public Edges modern() {
+                return Api30.activityInsets(insets);
+            }
+
+            @Override public Edges legacy() {
+                return legacySystemWindowInsets(insets);
+            }
+        });
+    }
+
+    static Edges resolveActivityInsets(int sdkInt, ActivityInsetReader reader) {
+        if (reader == null) return Edges.ZERO;
+        Edges edges = sdkInt >= API_WINDOW_INSETS_TYPE ? reader.modern() : reader.legacy();
+        return edges == null ? Edges.ZERO : edges;
+    }
+
+    static Edges keyboardInsets(WindowInsets insets) {
+        if (insets == null) return Edges.ZERO;
+        return resolveKeyboardInsets(Build.VERSION.SDK_INT, new KeyboardInsetReader() {
+            @Override public Edges modern() {
+                return Api30.keyboardInsets(insets);
+            }
+
+            @Override public Edges legacySystemWindow() {
+                return legacySystemWindowInsets(insets);
+            }
+
+            @Override public Edges displayCutout() {
+                return Api28.displayCutoutSideInsets(insets);
+            }
+        });
+    }
+
+    static Edges resolveKeyboardInsets(int sdkInt, KeyboardInsetReader reader) {
+        if (reader == null) return Edges.ZERO;
+        if (sdkInt >= API_WINDOW_INSETS_TYPE) {
+            Edges edges = reader.modern();
+            return edges == null ? Edges.ZERO : new Edges(edges.left(), 0, edges.right(), edges.bottom());
+        }
+        Edges legacy = reader.legacySystemWindow();
+        int left = legacy == null ? 0 : legacy.left();
+        int right = legacy == null ? 0 : legacy.right();
+        int bottom = legacy == null ? 0 : legacy.bottom();
+        if (sdkInt >= API_DISPLAY_CUTOUT) {
+            Edges cutout = reader.displayCutout();
+            if (cutout != null) {
+                left = Math.max(left, cutout.left());
+                right = Math.max(right, cutout.right());
+            }
+        }
+        return new Edges(left, 0, right, bottom);
+    }
+
+    static void applyLightNavigationBar(View root, Window window) {
+        if (root == null) return;
+        boolean applied = applyLightNavigationBar(Build.VERSION.SDK_INT, new LightNavigationBarTarget() {
+            @Override public boolean applyModern() {
+                return Api30.applyLightNavigationBar(root, window);
+            }
+
+            @Override public void applyLegacy() {
+                applyLegacyLightNavigationBar(root);
+            }
+        });
+        if (!applied && Build.VERSION.SDK_INT >= API_WINDOW_INSETS_TYPE) {
+            root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(View v) {
+                    v.removeOnAttachStateChangeListener(this);
+                    Api30.applyLightNavigationBar(v, window);
+                }
+
+                @Override public void onViewDetachedFromWindow(View v) {}
+            });
+        }
+    }
+
+    static boolean applyLightNavigationBar(int sdkInt, LightNavigationBarTarget target) {
+        if (target == null) return false;
+        if (sdkInt >= API_WINDOW_INSETS_TYPE) {
+            return target.applyModern();
+        }
+        target.applyLegacy();
+        return true;
+    }
+
+    static boolean shouldApplyLegacySystemBarColors(int sdkInt) {
+        return sdkInt < API_EDGE_TO_EDGE_BARS;
+    }
+
+    static void applyLegacySystemBarColors(Window window, int color) {
+        if (window == null || !shouldApplyLegacySystemBarColors(Build.VERSION.SDK_INT)) return;
+        setLegacySystemBarColors(window, color);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Edges legacySystemWindowInsets(WindowInsets insets) {
+        return new Edges(
+                insets.getSystemWindowInsetLeft(),
+                insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(),
+                insets.getSystemWindowInsetBottom());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applyLegacyLightNavigationBar(View root) {
+        root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void setLegacySystemBarColors(Window window, int color) {
+        window.setStatusBarColor(color);
+        window.setNavigationBarColor(color);
+    }
+
+    private static final class Api28 {
+        private static Edges displayCutoutSideInsets(WindowInsets insets) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout == null) return null;
+            return new Edges(cutout.getSafeInsetLeft(), 0, cutout.getSafeInsetRight(), 0);
+        }
+    }
+
+    private static final class Api30 {
+        private static Edges activityInsets(WindowInsets insets) {
+            Insets edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+            return new Edges(edges.left, edges.top, edges.right, edges.bottom);
+        }
+
+        private static Edges keyboardInsets(WindowInsets insets) {
+            // Android can draw the IME switcher in a caption bar above the gesture area.
+            Insets edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            return new Edges(edges.left, 0, edges.right, edges.bottom);
+        }
+
+        private static boolean applyLightNavigationBar(View root, Window window) {
+            WindowInsetsController controller = root.getWindowInsetsController();
+            if (controller == null && window != null) {
+                controller = window.getInsetsController();
+            }
+            if (controller == null) return false;
+            controller.setSystemBarsAppearance(
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            return true;
+        }
+    }
+}
