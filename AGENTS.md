@@ -16,4 +16,4 @@
 
 ## 当前阶段
 
-Android IME 与 Windows TSF 复用 input-core 的 librime 组合器和本地 Vosk 中文模型。TSF 在独立进程中识别和补传，按用户确认上屏的结果记账。服务提供带时间权重的训练样本和 HTTP API，并通过 jizhu-input.osmat.v1 提供 Osmat 只读概览。windows-tsf/build.ps1 -Test 覆盖隔离宿主、原生编辑会话、语音程序和补传。windows-voice/build.ps1 -Test 可单测语音程序。系统注册、日常应用和真人听写单列验收。
+Android IME 与 Windows TSF 复用 input-core 的 librime 组合器和本地 Vosk 中文模型。TSF 在独立进程中识别和补传，按用户确认上屏的结果记账。服务提供带时间权重的训练样本和 HTTP API，并通过 jizhu-input.osmat.v1 提供 Osmat 只读概览。Node 24 本地验证使用 npm run check 和 npm test。windows-tsf/build.ps1 -Test 覆盖隔离宿主、原生编辑会话、语音程序和补传。windows-voice/build.ps1 -Test 可单测语音程序。系统注册、日常应用和真人听写单列验收。
