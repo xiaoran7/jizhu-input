@@ -102,6 +102,33 @@ function optionalString(value, fieldName) {
   return requiredString(value, fieldName);
 }
 
+function parsePairedTimestamp(input, isoField, msField, fallback) {
+  const hasIso = input[isoField] !== undefined && input[isoField] !== null;
+  const hasMs = input[msField] !== undefined && input[msField] !== null;
+  if (hasIso && hasMs) {
+    const isoMs = parseTimestamp(input[isoField], isoField);
+    const msValue = parseTimestamp(input[msField], msField);
+    if (isoMs !== msValue) {
+      throw new TypeError(`${isoField} and ${msField} must match when both are provided`);
+    }
+    return isoMs;
+  }
+  if (hasIso) return parseTimestamp(input[isoField], isoField);
+  if (hasMs) return parseTimestamp(input[msField], msField);
+  return parseTimestamp(fallback, isoField);
+}
+
+function parseHalfLifeDays(value, fallback) {
+  const resolved = value === undefined || value === null ? fallback : value;
+  if (typeof resolved !== 'number') {
+    throw new TypeError('half_life_days must be a positive finite number');
+  }
+  if (!Number.isFinite(resolved) || resolved <= 0) {
+    throw new RangeError('half_life_days must be greater than zero');
+  }
+  return resolved;
+}
+
 function jsonValue(value) {
   return JSON.stringify(value ?? {});
 }
@@ -190,7 +217,7 @@ export function insertInputEvent(database, input, nowMs = Date.now()) {
   const eventId = requiredString(input.event_id ?? crypto.randomUUID(), 'event_id');
   const eventType = requiredString(input.event_type, 'event_type');
   const deviceId = requiredString(input.device_id, 'device_id');
-  const occurredAtMs = parseTimestamp(input.occurred_at ?? input.occurred_at_ms, 'occurred_at');
+  const occurredAtMs = parsePairedTimestamp(input, 'occurred_at', 'occurred_at_ms');
   const sessionId = optionalString(input.session_id, 'session_id');
   const appId = optionalString(input.app_id, 'app_id');
   const language = optionalString(input.language, 'language');
@@ -240,7 +267,7 @@ export function insertInputEvent(database, input, nowMs = Date.now()) {
 
 export function createVoiceSession(database, input) {
   const sessionId = requiredString(input.session_id ?? crypto.randomUUID(), 'session_id');
-  const startedAtMs = parseTimestamp(input.started_at ?? input.started_at_ms, 'started_at');
+  const startedAtMs = parsePairedTimestamp(input, 'started_at', 'started_at_ms');
   const deviceId = requiredString(input.device_id, 'device_id');
   const appId = optionalString(input.app_id, 'app_id');
   const language = optionalString(input.language, 'language');
@@ -281,7 +308,7 @@ export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now())
   requiredString(sessionId, 'session_id');
   const eventId = requiredString(input.event_id ?? crypto.randomUUID(), 'event_id');
   const eventType = requiredString(input.event_type, 'event_type');
-  const occurredAtMs = parseTimestamp(input.occurred_at ?? input.occurred_at_ms, 'occurred_at');
+  const occurredAtMs = parsePairedTimestamp(input, 'occurred_at', 'occurred_at_ms');
   const streamingText = optionalString(input.streaming_text, 'streaming_text');
   const finalText = optionalString(input.final_text, 'final_text');
   const correctedText = optionalString(input.corrected_text, 'corrected_text');
@@ -303,42 +330,47 @@ export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now())
     return withCreatedFlag(false, mapVoiceEvent(existing), 'event');
   }
 
-  database.prepare(`
-    INSERT INTO voice_events (
-      event_id, session_id, event_type, occurred_at_ms, received_at_ms,
-      streaming_text, final_text, corrected_text, payload_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    eventId,
-    sessionId,
-    eventType,
-    occurredAtMs,
-    nowMs,
-    streamingText,
-    finalText,
-    correctedText,
-    payloadJson
-  );
-
-  if (eventType === 'session_completed') {
+  database.exec('BEGIN IMMEDIATE');
+  try {
     database.prepare(`
-      UPDATE voice_sessions
-      SET ended_at_ms = ?, status = 'completed'
-      WHERE session_id = ?
-    `).run(occurredAtMs, sessionId);
-  }
+      INSERT INTO voice_events (
+        event_id, session_id, event_type, occurred_at_ms, received_at_ms,
+        streaming_text, final_text, corrected_text, payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      eventId,
+      sessionId,
+      eventType,
+      occurredAtMs,
+      nowMs,
+      streamingText,
+      finalText,
+      correctedText,
+      payloadJson
+    );
 
-  return withCreatedFlag(true, mapVoiceEvent(database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId)), 'event');
+    if (eventType === 'session_completed') {
+      database.prepare(`
+        UPDATE voice_sessions
+        SET ended_at_ms = MAX(COALESCE(ended_at_ms, ?), ?), status = 'completed'
+        WHERE session_id = ?
+      `).run(occurredAtMs, occurredAtMs, sessionId);
+    }
+
+    const inserted = database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId);
+    database.exec('COMMIT');
+    return withCreatedFlag(true, mapVoiceEvent(inserted), 'event');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function generateTrainingSamples(database, input, nowMs = Date.now()) {
   const datasetVersion = requiredString(input.dataset_version, 'dataset_version');
   const previous = database.prepare('SELECT * FROM training_datasets WHERE dataset_version = ?').get(datasetVersion);
-  const asOfMs = parseTimestamp(input.as_of ?? input.as_of_ms ?? previous?.as_of_ms ?? nowMs, 'as_of');
-  const halfLifeDays = Number(input.half_life_days ?? previous?.half_life_days ?? 45);
-  if (!Number.isFinite(halfLifeDays) || halfLifeDays <= 0) {
-    throw new RangeError('half_life_days must be greater than zero');
-  }
+  const asOfMs = parsePairedTimestamp(input, 'as_of', 'as_of_ms', previous?.as_of_ms ?? nowMs);
+  const halfLifeDays = parseHalfLifeDays(input.half_life_days, previous?.half_life_days ?? 45);
 
   if (previous && (previous.as_of_ms !== asOfMs || previous.half_life_days !== halfLifeDays)) {
     throw conflict('dataset_version already uses a different as_of or half_life_days');
@@ -427,12 +459,12 @@ export function listVoiceEvents(database, sessionId, { fromMs = 0, toMs = Date.n
   const rows = database.prepare(`
     SELECT * FROM voice_events
     WHERE session_id = ? AND occurred_at_ms >= ? AND occurred_at_ms < ?
-    ORDER BY occurred_at_ms, CASE event_type
+    ORDER BY occurred_at_ms ASC, CASE event_type
       WHEN 'partial_transcript' THEN 0
       WHEN 'final_transcript' THEN 1
       WHEN 'user_correction' THEN 2
       WHEN 'session_completed' THEN 3
-      ELSE 4 END, rowid
+      ELSE 4 END ASC, event_id ASC
     LIMIT ?
   `).all(sessionId, Number(fromMs), Number(toMs), limit);
   return rows.map(mapVoiceEvent);

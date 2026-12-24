@@ -8,7 +8,7 @@ public class SelectionTrackerTest {
     @Test public void fastBackspaceThenRetypePreservesPreedit() {
         var tracker = new SelectionTracker();
         tracker.reset(5, 5);
-        tracker.onBackspace();
+        tracker.onKeyBackspace();
         // Delayed callback arrives after the user has already started typing new pinyin.
         assertTrue(tracker.onUpdateSelection(5, 5, 4, 4));
         // Subsequent commit from the synced cursor also matches.
@@ -19,7 +19,7 @@ public class SelectionTrackerTest {
     @Test public void longPressRepeatedBackspaceHandlesDelayedAndCoalescedCallbacks() {
         var delayed = new SelectionTracker();
         delayed.reset(10, 10);
-        for (int i = 0; i < 4; i++) delayed.onBackspace();
+        for (int i = 0; i < 4; i++) delayed.onKeyBackspace();
         assertTrue(delayed.onUpdateSelection(10, 10, 9, 9));
         assertTrue(delayed.onUpdateSelection(9, 9, 8, 8));
         assertTrue(delayed.onUpdateSelection(8, 8, 7, 7));
@@ -28,7 +28,7 @@ public class SelectionTrackerTest {
 
         var coalesced = new SelectionTracker();
         coalesced.reset(10, 10);
-        for (int i = 0; i < 4; i++) coalesced.onBackspace();
+        for (int i = 0; i < 4; i++) coalesced.onKeyBackspace();
         assertTrue(coalesced.onUpdateSelection(10, 10, 6, 6));
         // A follow-up commit after coalesced backspaces still matches cleanly.
         coalesced.onCommit(1);
@@ -38,13 +38,13 @@ public class SelectionTrackerTest {
     @Test public void surrogatePairDeletionMatchesTwoUtf16Units() {
         var tracker = new SelectionTracker();
         tracker.reset(5, 5);
-        tracker.onBackspace();
+        tracker.onKeyBackspace();
         assertTrue(tracker.onUpdateSelection(5, 5, 3, 3));
 
         // Two consecutive emoji backspaces with separate callbacks.
         tracker.reset(10, 10);
-        tracker.onBackspace();
-        tracker.onBackspace();
+        tracker.onKeyBackspace();
+        tracker.onKeyBackspace();
         assertTrue(tracker.onUpdateSelection(10, 10, 8, 8));
         assertTrue(tracker.onUpdateSelection(8, 8, 6, 6));
         assertFalse(tracker.onUpdateSelection(6, 6, 4, 4));
@@ -71,12 +71,12 @@ public class SelectionTrackerTest {
         var tracker = new SelectionTracker();
         tracker.reset(5, 5);
         // Backspace blocked by InputFilter or read-only editor (no cursor change).
-        tracker.onBackspace();
+        tracker.onKeyBackspace();
         // Next normal commit advances cursor from 5 to 7.
         tracker.onCommit(2);
         assertTrue(tracker.onUpdateSelection(5, 5, 7, 7));
 
-        // Same for blocked KEYCODE_DEL fallback.
+        // Another blocked KEYCODE_DEL before a follow-up commit.
         tracker.onKeyBackspace();
         tracker.onCommit(1);
         assertTrue(tracker.onUpdateSelection(7, 7, 8, 8));
@@ -125,7 +125,7 @@ public class SelectionTrackerTest {
         withOldStart.reset(-1, -1);
         withOldStart.onCommit(3);
         assertTrue(withOldStart.onUpdateSelection(5, 5, 8, 8));
-        withOldStart.onBackspace();
+        withOldStart.onKeyBackspace();
         assertTrue(withOldStart.onUpdateSelection(8, 8, 7, 7));
 
         // When both cursor and oldStart are unknown, fail closed and sync cursor = start.
@@ -143,31 +143,31 @@ public class SelectionTrackerTest {
         long[] now = {0L};
         var tracker = new SelectionTracker(() -> now[0]);
         tracker.reset(10, 10);
-        tracker.onBackspace();
+        tracker.onKeyBackspace();
         now[0] += SelectionTracker.PENDING_TTL_MS + 1;
         // Expired backspace must not mask an external cursor move.
         assertFalse(tracker.onUpdateSelection(10, 10, 9, 9));
 
         // Overflowing pending edits in a silent editor drops oldest entries instead of growing unboundedly.
-        tracker.reset(100, 100);
+        tracker.reset(300, 300);
         for (int i = 0; i < SelectionTracker.MAX_PENDING + 10; i++) {
-            tracker.onBackspace();
+            tracker.onKeyBackspace();
         }
-        // Only MAX_PENDING (16) code-point backspaces remain (max -32 units), so -40 is rejected.
-        assertFalse(tracker.onUpdateSelection(100, 100, 60, 60));
+        // Only MAX_PENDING (16) KEYCODE_DEL backspaces remain (max -256 units), so -260 is rejected.
+        assertFalse(tracker.onUpdateSelection(300, 300, 40, 40));
     }
 
     @Test public void backspaceAtIndexZeroDoesNotRecordPendingDeletion() {
         var tracker = new SelectionTracker();
         tracker.reset(0, 0);
-        tracker.onBackspace();
+        tracker.onKeyBackspace();
         // An external tap later must not be misclassified as a self-edit.
         assertFalse(tracker.onUpdateSelection(0, 0, 0, 0));
 
         // Backspace beyond index 0 after deleting the last character.
         tracker.reset(1, 1);
-        tracker.onBackspace();
-        tracker.onBackspace();
+        tracker.onKeyBackspace();
+        tracker.onKeyBackspace();
         assertTrue(tracker.onUpdateSelection(1, 1, 0, 0));
         tracker.onCommit(2);
         assertTrue(tracker.onUpdateSelection(0, 0, 2, 2));
@@ -192,5 +192,38 @@ public class SelectionTrackerTest {
         tracker.onCommit(3);
         tracker.reset(10, 10);
         assertFalse(tracker.onUpdateSelection(10, 10, 13, 13));
+    }
+
+    @Test public void previousGraphemeStartHandlesAsciiSurrogatesCombiningFlagsAndZwj() {
+        assertEquals(2, SelectionTracker.previousGraphemeStart("abc", 3));
+        assertEquals(0, SelectionTracker.previousGraphemeStart("abc", 1));
+        assertEquals(1, SelectionTracker.previousGraphemeStart("你好", 2));
+
+        // Surrogate pair emoji (😀 = 2 UTF-16 code units).
+        String surrogate = "a\uD83D\uDE00";
+        assertEquals(1, SelectionTracker.previousGraphemeStart(surrogate, surrogate.length()));
+
+        // Base letter + combining acute accent (e + U+0301 = 2 UTF-16 code units).
+        String combining = "ae\u0301";
+        assertEquals(1, SelectionTracker.previousGraphemeStart(combining, combining.length()));
+
+        // Regional indicator flag emoji (🇨🇳 = 4 UTF-16 code units).
+        String flag = "a\uD83C\uDDE8\uD83C\uDDF3";
+        assertEquals(1, SelectionTracker.previousGraphemeStart(flag, flag.length()));
+
+        // ZWJ family emoji (👨‍👩‍👧‍👦 = 11 UTF-16 code units).
+        String zwj = "a\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66";
+        assertEquals(1, SelectionTracker.previousGraphemeStart(zwj, zwj.length()));
+
+        // Mid-string deletion right after a ZWJ emoji.
+        String mid = zwj + "b";
+        assertEquals(1, SelectionTracker.previousGraphemeStart(mid, zwj.length()));
+
+        // Boundary and out-of-range offsets fall back safely without throwing.
+        assertEquals(0, SelectionTracker.previousGraphemeStart(null, 1));
+        assertEquals(0, SelectionTracker.previousGraphemeStart("", 0));
+        assertEquals(0, SelectionTracker.previousGraphemeStart("abc", 0));
+        assertEquals(0, SelectionTracker.previousGraphemeStart("abc", -2));
+        assertEquals(1, SelectionTracker.previousGraphemeStart(surrogate, 99));
     }
 }
