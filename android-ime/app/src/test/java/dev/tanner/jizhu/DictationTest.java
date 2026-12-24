@@ -8,9 +8,9 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -37,9 +37,35 @@ public class DictationTest {
         }
     }
 
+    private static final class ScheduledTask {
+        final Runnable task;
+        final long delayMs;
+        boolean cancelled;
+
+        ScheduledTask(Runnable task, long delayMs) {
+            this.task = task;
+            this.delayMs = delayMs;
+        }
+    }
+
+    private static final class FakeScheduler implements Dictation.IdleScheduler {
+        final List<ScheduledTask> scheduled = new ArrayList<>();
+
+        @Override public void execute(Runnable task) {
+            task.run();
+        }
+
+        @Override public Runnable schedule(Runnable task, long delayMs) {
+            var entry = new ScheduledTask(task, delayMs);
+            scheduled.add(entry);
+            return () -> entry.cancelled = true;
+        }
+    }
+
     @Test public void cachesLoadedModelAcrossRepeatedSessions() throws Exception {
         var loads = new AtomicInteger();
-        var cache = new Dictation.ModelCache<FakeModel>(Runnable::run, error -> fail("Unexpected close error: " + error));
+        var cache = new Dictation.ModelCache<FakeModel>(new FakeScheduler(), Dictation.IDLE_RELEASE_MS,
+                error -> fail("Unexpected close error: " + error));
 
         FakeModel first = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet()));
         FakeModel second = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet()));
@@ -53,7 +79,8 @@ public class DictationTest {
 
     @Test public void releaseClosesCachedModelAndSubsequentSessionReloads() throws Exception {
         var loads = new AtomicInteger();
-        var cache = new Dictation.ModelCache<FakeModel>(Runnable::run, error -> fail("Unexpected close error: " + error));
+        var cache = new Dictation.ModelCache<FakeModel>(new FakeScheduler(), Dictation.IDLE_RELEASE_MS,
+                error -> fail("Unexpected close error: " + error));
 
         // Releasing before any load is a safe no-op.
         cache.release();
@@ -77,7 +104,8 @@ public class DictationTest {
 
     @Test public void loadFailuresLeaveCacheEmptyForRetry() throws Exception {
         var attempts = new AtomicInteger();
-        var cache = new Dictation.ModelCache<FakeModel>(Runnable::run, error -> fail("Unexpected close error: " + error));
+        var cache = new Dictation.ModelCache<FakeModel>(new FakeScheduler(), Dictation.IDLE_RELEASE_MS,
+                error -> fail("Unexpected close error: " + error));
 
         try {
             cache.getOrLoad(() -> {
@@ -117,13 +145,14 @@ public class DictationTest {
     }
 
     @Test public void releaseRunsAfterActiveSessionClosesRecognizer() throws Exception {
-        ExecutorService worker = Executors.newSingleThreadExecutor();
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
         try {
             var events = new ArrayList<String>();
             var sessionRunning = new CountDownLatch(1);
             var allowFinish = new CountDownLatch(1);
             var released = new CountDownLatch(1);
-            var cache = new Dictation.ModelCache<FakeModel>(worker, error -> fail("Unexpected close error: " + error));
+            var cache = new Dictation.ModelCache<FakeModel>(worker, Dictation.IDLE_RELEASE_MS,
+                    error -> fail("Unexpected close error: " + error));
 
             Future<?> session = worker.submit(() -> {
                 try {
@@ -141,6 +170,8 @@ public class DictationTest {
                     events.add("recognizer-close");
                 } catch (Exception e) {
                     throw new AssertionError(e);
+                } finally {
+                    cache.scheduleIdleRelease();
                 }
             });
 
@@ -163,7 +194,7 @@ public class DictationTest {
     @Test public void closeFailureStillClearsCacheForReload() throws Exception {
         var errors = new ArrayList<Throwable>();
         var loads = new AtomicInteger();
-        var cache = new Dictation.ModelCache<FakeModel>(Runnable::run, errors::add);
+        var cache = new Dictation.ModelCache<FakeModel>(new FakeScheduler(), Dictation.IDLE_RELEASE_MS, errors::add);
 
         FakeModel broken = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet(), () -> {
             throw new RuntimeException("close boom");
@@ -179,6 +210,105 @@ public class DictationTest {
         assertNotSame(broken, fresh);
     }
 
+    @Test public void idleTimeoutReleasesCachedModelAndNextSessionReloads() throws Exception {
+        var scheduler = new FakeScheduler();
+        var loads = new AtomicInteger();
+        var cache = new Dictation.ModelCache<FakeModel>(scheduler, Dictation.IDLE_RELEASE_MS,
+                error -> fail("Unexpected close error: " + error));
+
+        FakeModel first = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet()));
+        cache.scheduleIdleRelease();
+
+        assertEquals(1, scheduler.scheduled.size());
+        assertEquals(Dictation.IDLE_RELEASE_MS, scheduler.scheduled.get(0).delayMs);
+        assertFalse(scheduler.scheduled.get(0).cancelled);
+        assertEquals(0, first.closeCount);
+
+        scheduler.scheduled.get(0).task.run();
+        assertEquals(1, first.closeCount);
+
+        FakeModel second = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet()));
+        assertEquals(2, loads.get());
+        assertNotSame(first, second);
+        assertEquals(0, second.closeCount);
+    }
+
+    @Test public void startingNewSessionCancelsPendingIdleRelease() throws Exception {
+        var scheduler = new FakeScheduler();
+        var loads = new AtomicInteger();
+        var cache = new Dictation.ModelCache<FakeModel>(scheduler, Dictation.IDLE_RELEASE_MS,
+                error -> fail("Unexpected close error: " + error));
+
+        FakeModel first = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet()));
+        cache.scheduleIdleRelease();
+        assertEquals(1, scheduler.scheduled.size());
+
+        // Next dictation starts before idle timeout elapses.
+        FakeModel reused = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet()));
+        assertSame(first, reused);
+        assertEquals(1, loads.get());
+        assertTrue(scheduler.scheduled.get(0).cancelled);
+
+        // Even if the stale timer callback had already been queued before cancel, generation guard ignores it.
+        scheduler.scheduled.get(0).task.run();
+        assertEquals(0, first.closeCount);
+
+        // When the second session finishes, a fresh idle timer is scheduled and releases the model when fired.
+        cache.scheduleIdleRelease();
+        assertEquals(2, scheduler.scheduled.size());
+        scheduler.scheduled.get(1).task.run();
+        assertEquals(1, first.closeCount);
+    }
+
+    @Test public void explicitReleaseCancelsPendingIdleReleaseAndEmptyScheduleIsNoOp() throws Exception {
+        var scheduler = new FakeScheduler();
+        var loads = new AtomicInteger();
+        var cache = new Dictation.ModelCache<FakeModel>(scheduler, Dictation.IDLE_RELEASE_MS,
+                error -> fail("Unexpected close error: " + error));
+
+        // Scheduling when nothing is cached does not enqueue a timer.
+        cache.scheduleIdleRelease();
+        assertTrue(scheduler.scheduled.isEmpty());
+
+        FakeModel first = cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet()));
+        cache.scheduleIdleRelease();
+        assertEquals(1, scheduler.scheduled.size());
+
+        cache.release();
+        assertEquals(1, first.closeCount);
+        assertTrue(scheduler.scheduled.get(0).cancelled);
+
+        // Stale callback after explicit release is a no-op and does not double-close.
+        scheduler.scheduled.get(0).task.run();
+        assertEquals(1, first.closeCount);
+    }
+
+    @Test public void scheduledExecutorReleasesModelAfterIdleTimeout() throws Exception {
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+        try {
+            var released = new CountDownLatch(1);
+            var loads = new AtomicInteger();
+            var cache = new Dictation.ModelCache<FakeModel>(worker, 60L,
+                    error -> fail("Unexpected close error: " + error));
+
+            worker.submit(() -> {
+                try {
+                    cache.getOrLoad(() -> new FakeModel(loads.incrementAndGet(), released::countDown));
+                } catch (IOException e) {
+                    throw new AssertionError(e);
+                } finally {
+                    cache.scheduleIdleRelease();
+                }
+            }).get(5, TimeUnit.SECONDS);
+
+            assertTrue("Cached model should auto-release after idle TTL", released.await(2, TimeUnit.SECONDS));
+            assertEquals(1, loads.get());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     @Test public void trimMemoryThresholdMatchesExpectedLevels() {
         assertFalse(JizhuInputMethodService.shouldReleaseVoiceModel(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE));
         assertTrue(JizhuInputMethodService.shouldReleaseVoiceModel(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW));

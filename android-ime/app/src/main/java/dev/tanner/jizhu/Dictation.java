@@ -19,19 +19,21 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.zip.ZipInputStream;
 
 final class Dictation {
     static final String MODEL = BuildConfig.VOICE_MODEL;
     static final String VERSION = BuildConfig.VOICE_VERSION;
+    static final long IDLE_RELEASE_MS = TimeUnit.MINUTES.toMillis(3);
     private static final int RATE = 16_000;
     private static final int MAX_BYTES = RATE * 2 * 90;
-    private static final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private static final ModelCache<Model> modelCache = new ModelCache<>(worker,
+    private static final ScheduledExecutorService worker = newWorker();
+    private static final ModelCache<Model> modelCache = new ModelCache<>(worker, IDLE_RELEASE_MS,
             error -> Log.e("Jizhu", "Failed to close cached dictation model", error));
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean stopping;
@@ -44,26 +46,67 @@ final class Dictation {
         T load() throws IOException;
     }
 
+    interface IdleScheduler {
+        void execute(Runnable task);
+        Runnable schedule(Runnable task, long delayMs);
+    }
+
     static final class ModelCache<T extends AutoCloseable> {
-        private final Executor executor;
+        private final IdleScheduler scheduler;
+        private final long idleTimeoutMs;
         private final Consumer<Throwable> onCloseError;
         private T cached;
+        private Runnable cancelIdle;
+        private long idleGeneration;
 
-        ModelCache(Executor executor, Consumer<Throwable> onCloseError) {
-            this.executor = executor;
+        ModelCache(ScheduledExecutorService executor, long idleTimeoutMs, Consumer<Throwable> onCloseError) {
+            this(new IdleScheduler() {
+                @Override public void execute(Runnable task) {
+                    executor.execute(task);
+                }
+
+                @Override public Runnable schedule(Runnable task, long delayMs) {
+                    ScheduledFuture<?> future = executor.schedule(task, delayMs, TimeUnit.MILLISECONDS);
+                    return () -> future.cancel(false);
+                }
+            }, idleTimeoutMs, onCloseError);
+        }
+
+        ModelCache(IdleScheduler scheduler, long idleTimeoutMs, Consumer<Throwable> onCloseError) {
+            this.scheduler = scheduler;
+            this.idleTimeoutMs = idleTimeoutMs;
             this.onCloseError = onCloseError;
         }
 
         T getOrLoad(ModelLoader<T> loader) throws IOException {
+            cancelIdleRelease();
             if (cached == null) cached = loader.load();
             return cached;
         }
 
+        void cancelIdleRelease() {
+            idleGeneration++;
+            if (cancelIdle != null) {
+                cancelIdle.run();
+                cancelIdle = null;
+            }
+        }
+
+        void scheduleIdleRelease() {
+            cancelIdleRelease();
+            if (cached == null || idleTimeoutMs <= 0) return;
+            long expected = idleGeneration;
+            cancelIdle = scheduler.schedule(() -> {
+                if (idleGeneration == expected) closeCached();
+            }, idleTimeoutMs);
+        }
+
         void release() {
-            executor.execute(this::closeCached);
+            scheduler.execute(this::closeCached);
         }
 
         private void closeCached() {
+            cancelIdleRelease();
             T model = cached;
             cached = null;
             if (model == null) return;
@@ -73,6 +116,12 @@ final class Dictation {
                 onCloseError.accept(error);
             }
         }
+    }
+
+    private static ScheduledExecutorService newWorker() {
+        ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1);
+        executor.setRemoveOnCancelPolicy(true);
+        return executor;
     }
 
     static void releaseModel() {
@@ -114,6 +163,8 @@ final class Dictation {
             } catch (IOException | RuntimeException | JSONException | LinkageError error) {
                 Log.e("Jizhu", "Dictation failed", error);
                 post(failed);
+            } finally {
+                modelCache.scheduleIdleRelease();
             }
         });
     }

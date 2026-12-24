@@ -861,10 +861,11 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (shouldReleaseVoiceModel(level)) Dictation.releaseModel();
     }
 
+    @SuppressWarnings("deprecation") // Keep RUNNING_LOW/CRITICAL for API 26-33 alongside BACKGROUND on API 34+.
     static boolean shouldReleaseVoiceModel(int level) {
-        return level == TRIM_MEMORY_RUNNING_LOW
-                || level == TRIM_MEMORY_RUNNING_CRITICAL
-                || level >= TRIM_MEMORY_BACKGROUND;
+        return level >= TRIM_MEMORY_BACKGROUND
+                || level == TRIM_MEMORY_RUNNING_LOW
+                || level == TRIM_MEMORY_RUNNING_CRITICAL;
     }
 
     @Override public void onDestroy() {
