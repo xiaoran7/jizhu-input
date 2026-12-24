@@ -45,7 +45,9 @@ std::wstring wide(const std::string& value) {
 
 using Json = nlohmann::json;
 
-static PersistenceWorker::HistoryEntries load_history(const fs::path& path) {
+static PersistenceWorker::HistoryEntries load_history(const fs::path& path,
+                                                      const PersistenceWorker::StopFlag& stop_requested) {
+    if (stop_requested.load(std::memory_order_acquire)) return {};
     std::ifstream file(path, std::ios::binary);
     if (!file) return {};
     file.seekg(0, std::ios::end);
@@ -56,6 +58,7 @@ static PersistenceWorker::HistoryEntries load_history(const fs::path& path) {
     } else file.seekg(0);
     std::deque<std::pair<std::string, std::string>> entries;
     while (std::getline(file, line)) {
+        if (stop_requested.load(std::memory_order_acquire)) return {};
         auto event = Json::parse(line, nullptr, false);
         if (!event.is_object() || event["event_type"] != "candidate_accepted") continue;
         auto& data = event["payload"];
@@ -119,8 +122,16 @@ bool Runtime::enqueue_event(std::string line) {
     return persistence_ && persistence_->enqueue(std::move(line));
 }
 
-bool Runtime::copy_loaded_history(PersistenceWorker::HistoryEntries& out) const {
-    return persistence_ && persistence_->copy_loaded_history(out);
+uint64_t Runtime::remember_history(std::string spelling, std::string text) {
+    return persistence_ ? persistence_->remember_history(std::move(spelling), std::move(text)) : 0;
+}
+
+bool Runtime::copy_loaded_history(PersistenceWorker::HistoryEntries& out, uint64_t& version) const {
+    return persistence_ && persistence_->copy_loaded_history(out, version);
+}
+
+bool Runtime::wait_for_history(std::chrono::milliseconds timeout) const {
+    return !persistence_ || persistence_->wait_for_history(timeout);
 }
 
 bool Runtime::flush(std::chrono::milliseconds timeout) {
@@ -174,10 +185,13 @@ bool Runtime::load() {
     model_version = version ? version : "";
     const auto ledger = home / "input-events.ndjson";
     persistence_ = std::make_unique<PersistenceWorker>(
-        [ledger] { return load_history(ledger); },
+        [ledger](const PersistenceWorker::StopFlag& stop_requested) {
+            return load_history(ledger, stop_requested);
+        },
         [ledger](const std::string& batch) { return append_events(ledger, batch); },
         PersistenceWorker::default_max_queue,
-        [] { OutputDebugStringW(L"Jizhu: could not save selection\n"); });
+        [] { OutputDebugStringW(L"Jizhu: could not save selection\n"); },
+        History::capacity);
     return true;
 }
 
@@ -190,20 +204,26 @@ Runtime::~Runtime() {
     if (library_) FreeLibrary(library_);
 }
 
-void Editor::syncHistory() {
-    if (history_synced_ || !runtime_ || !engine_) return;
+void Editor::syncHistory(bool wait_once) {
+    if (!runtime_ || !engine_) return;
+    if (wait_once && history_version_ == 0 && !waited_for_history_) {
+        waited_for_history_ = true;
+        runtime_->wait_for_history(std::chrono::milliseconds(15));
+    }
     PersistenceWorker::HistoryEntries restored;
-    if (!runtime_->copy_loaded_history(restored)) return;
-    engine_->history.prepend(restored);
-    history_synced_ = true;
+    uint64_t version = history_version_;
+    if (!runtime_->copy_loaded_history(restored, version)) return;
+    engine_->history.replace(restored);
+    history_version_ = version;
 }
 
 bool Editor::start() {
     runtime_ = Runtime::acquire();
     if (!runtime_) return false;
     engine_ = std::make_unique<Composer>(runtime_->api, runtime_->spellings);
-    history_synced_ = false;
-    syncHistory();
+    history_version_ = 0;
+    waited_for_history_ = false;
+    syncHistory(false);
     return engine_->ready();
 }
 
@@ -318,7 +338,7 @@ bool Editor::accepts(WPARAM key) const {
 
 bool Editor::press(WPARAM key) {
     if (!accepts(key)) return false;
-    syncHistory();
+    syncHistory(true);
     if (key == VK_ESCAPE || (key == VK_BACK && !text_.empty())) {
         reset();
         return true;
@@ -390,8 +410,14 @@ bool Editor::press(WPARAM key) {
 void Editor::inserted() {
     const auto& choice = engine_->selection();
     if (!source_.empty()) {
-        syncHistory();
+        syncHistory(false);
         engine_->history.remember(choice.spelling, choice.text);
+        if (History::valid(choice.spelling, choice.text)) {
+            const uint64_t next_version = runtime_->remember_history(choice.spelling, choice.text);
+            if (history_version_ != 0 && next_version == history_version_ + 1) {
+                history_version_ = next_version;
+            }
+        }
         std::string line;
         if (!serialize_event(*runtime_, source_, choice, line) || !runtime_->enqueue_event(std::move(line))) {
             OutputDebugStringW(L"Jizhu: could not save selection\n");

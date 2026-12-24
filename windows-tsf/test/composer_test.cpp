@@ -562,13 +562,7 @@ int wmain(int argc, wchar_t** argv) {
     ime->Deactivate();
     assert(ime->Activate(&manager, 42) == S_OK);
     keys = manager.sink;
-    waitFor([&] {
-        type("JIZU");
-        bool ready = popup().find(L"纠错 jizhu") != std::wstring::npos &&
-                     popup().find(L"2 记住") != std::wstring::npos;
-        if (!ready) press(VK_ESCAPE);
-        return ready;
-    });
+    type("JIZU");
     assert(popup().find(L"纠错 jizhu") != std::wstring::npos);
     assert(popup().find(L"2 记住") != std::wstring::npos);
     press('2');
@@ -785,12 +779,7 @@ int wmain(int argc, wchar_t** argv) {
     ime->Deactivate();
     assert(ime->Activate(&manager, 42) == S_OK);
     keys = manager.sink;
-    waitFor([&] {
-        type("YOU");
-        bool ready = popup().find(L"1 有    2 you") != std::wstring::npos;
-        if (!ready) press(VK_ESCAPE);
-        return ready;
-    });
+    type("YOU");
     assert(popup().find(L"1 有    2 you") != std::wstring::npos);
     press(VK_SPACE);
     type("THANK YOU ");

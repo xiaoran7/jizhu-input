@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Windows TSF 将 `input-events.ndjson` 的尾部 256 KiB 历史恢复与选词追加卸载至进程级有界后台工作线程（队列上限 256 条、按唤醒周期合并批量追加、启动时缓存 `app_id`/`device_id`/`model_version` 元数据），消除 UI 线程激活与上屏提交的同步磁盘 I/O；历史加载完成后通过 `History::prepend` 合入当前会话之前以保留最新选词顺序，写入失败通过 `OutputDebugStringW` 报告而非静默丢弃，停用与析构按有界超时刷盘且不分离线程，`DllCanUnloadNow()` 在工作线程活跃期间返回 `S_FALSE`。
+- Windows TSF 使用原生 Win32 线程与 `SRWLOCK`/`CONDITION_VARIABLE`（不引入静态 `-pthread`）将 `input-events.ndjson` 的尾部 256 KiB 历史恢复与选词追加卸载至进程级有界后台工作线程（队列上限 256 条、按唤醒周期合并批量追加、启动时缓存 `app_id`/`device_id`/`model_version` 元数据），并跨 `Activate`/`Deactivate` 复用 `Runtime` 避免频繁启停线程。历史加载循环支持停机中断，冷启动首键提供单次 15 ms 有界等待，上屏选词同步更新带版本号的共享历史快照供同进程多编辑器复用，写入失败通过 `OutputDebugStringW` 报告而非静默丢弃；停用与析构消除 `flush()`/`stop()` 叠加等待（单次有界超时上限 500 ms），超时转入 `retired` 的线程退出时立即释放 `State` 与队列内存且不分离线程，`DllCanUnloadNow()` 在工作线程活跃期间返回 `S_FALSE`。
 - 修复 HTTP 只读时间范围查询（`from`/`to`）未显式解析整数毫秒时间戳字符串的问题：在保持 ISO 8601 兼容的同时正确解析整数毫秒值（含 `0`、负值与大毫秒时间戳），将空字符串或纯空白视为未提供，并拒绝非安全整数、越界毫秒值及非法日期字符串（返回 HTTP 400）。
 
 ## [0.8.2] - 2026-12-23

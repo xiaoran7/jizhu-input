@@ -4,35 +4,111 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
-#include <condition_variable>
 #include <iostream>
-#include <mutex>
+#include <memory>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
 
 namespace {
 using namespace std::chrono_literals;
 
-void test_non_blocking_enqueue_and_batching() {
+void sleep_ms(int ms) {
+#ifdef _WIN32
+    Sleep(static_cast<DWORD>(ms));
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
+}
+
+struct TestGate {
+#ifdef _WIN32
+    SRWLOCK lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE cv = CONDITION_VARIABLE_INIT;
+
+    void acquire() { AcquireSRWLockExclusive(&lock); }
+    void release() { ReleaseSRWLockExclusive(&lock); }
+    void notify_all() { WakeAllConditionVariable(&cv); }
+
+    template <typename Pred>
+    void wait(Pred pred) {
+        acquire();
+        while (!pred()) {
+            SleepConditionVariableSRW(&cv, &lock, INFINITE, 0);
+        }
+        release();
+    }
+
+    template <typename Pred>
+    bool wait_for(std::chrono::milliseconds timeout, Pred pred) {
+        acquire();
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (!pred()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                release();
+                return false;
+            }
+            const auto rem =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            const DWORD ms = rem <= 0 ? 1 : static_cast<DWORD>(rem);
+            SleepConditionVariableSRW(&cv, &lock, ms, 0);
+        }
+        release();
+        return true;
+    }
+#else
     std::mutex mu;
     std::condition_variable cv;
+
+    void acquire() { mu.lock(); }
+    void release() { mu.unlock(); }
+    void notify_all() { cv.notify_all(); }
+
+    template <typename Pred>
+    void wait(Pred pred) {
+        std::unique_lock lock(mu);
+        cv.wait(lock, pred);
+    }
+
+    template <typename Pred>
+    bool wait_for(std::chrono::milliseconds timeout, Pred pred) {
+        std::unique_lock lock(mu);
+        return cv.wait_for(lock, timeout, pred);
+    }
+#endif
+};
+
+void test_non_blocking_enqueue_and_batching() {
+    TestGate gate;
     bool block_writes = true;
     bool first_write_started = false;
     std::vector<std::string> batches;
 
     jizhu::PersistenceWorker worker(
-        [] { return jizhu::PersistenceWorker::HistoryEntries{}; },
+        [](const jizhu::PersistenceWorker::StopFlag&) {
+            return jizhu::PersistenceWorker::HistoryEntries{};
+        },
         [&](const std::string& batch) {
-            std::unique_lock lock(mu);
+            gate.acquire();
             if (!first_write_started) {
                 first_write_started = true;
-                cv.notify_all();
-                cv.wait(lock, [&] { return !block_writes; });
+                gate.release();
+                gate.notify_all();
+                gate.wait([&] { return !block_writes; });
+                gate.acquire();
             }
             batches.push_back(batch);
+            gate.release();
             return true;
         });
 
@@ -40,10 +116,8 @@ void test_non_blocking_enqueue_and_batching() {
 
     auto t0 = std::chrono::steady_clock::now();
     assert(worker.enqueue("{\"id\":1}\n"));
-    {
-        std::unique_lock lock(mu);
-        assert(cv.wait_for(lock, 1000ms, [&] { return first_write_started; }));
-    }
+    assert(gate.wait_for(1000ms, [&] { return first_write_started; }));
+
     // Regression check: enqueue must return immediately even while the appender is stalled.
     assert(worker.enqueue("{\"id\":2}\n"));
     assert(worker.enqueue("{\"id\":3}\n"));
@@ -55,11 +129,10 @@ void test_non_blocking_enqueue_and_batching() {
     assert(!worker.flush(20ms));
 
     // Unblock disk I/O and flush.
-    {
-        std::lock_guard lock(mu);
-        block_writes = false;
-    }
-    cv.notify_all();
+    gate.acquire();
+    block_writes = false;
+    gate.release();
+    gate.notify_all();
     assert(worker.flush(1000ms));
     assert(worker.stop(1000ms));
     assert(jizhu::PersistenceWorker::active_workers() == 0);
@@ -71,14 +144,12 @@ void test_non_blocking_enqueue_and_batching() {
 }
 
 void test_bounded_queue_saturation() {
-    std::mutex mu;
-    std::condition_variable cv;
+    TestGate gate;
     bool release_loader = false;
 
     jizhu::PersistenceWorker worker(
-        [&] {
-            std::unique_lock lock(mu);
-            cv.wait(lock, [&] { return release_loader; });
+        [&](const jizhu::PersistenceWorker::StopFlag&) {
+            gate.wait([&] { return release_loader; });
             return jizhu::PersistenceWorker::HistoryEntries{};
         },
         [](const std::string&) { return true; });
@@ -90,11 +161,10 @@ void test_bounded_queue_saturation() {
     // Queue saturation must reject overflow immediately without blocking.
     assert(!worker.enqueue("{\"overflow\":true}\n"));
 
-    {
-        std::lock_guard lock(mu);
-        release_loader = true;
-    }
-    cv.notify_all();
+    gate.acquire();
+    release_loader = true;
+    gate.release();
+    gate.notify_all();
     assert(worker.flush(1000ms));
     // Once drained, queue accepts new items again.
     assert(worker.enqueue("{\"after_drain\":true}\n"));
@@ -106,7 +176,9 @@ void test_write_failure_reported_and_preserves_in_memory_history() {
     std::atomic<int> write_attempts{0};
     std::atomic<int> error_callbacks{0};
     jizhu::PersistenceWorker worker(
-        [] { return jizhu::PersistenceWorker::HistoryEntries{}; },
+        [](const jizhu::PersistenceWorker::StopFlag&) {
+            return jizhu::PersistenceWorker::HistoryEntries{};
+        },
         [&](const std::string&) -> bool {
             int attempt = ++write_attempts;
             if (attempt == 1) return false;
@@ -138,17 +210,15 @@ void test_write_failure_reported_and_preserves_in_memory_history() {
     assert(jizhu::PersistenceWorker::active_workers() == 0);
 }
 
-void test_background_load_and_merge_ordering() {
-    std::mutex mu;
-    std::condition_variable cv;
+void test_background_load_and_shared_versioned_history() {
+    TestGate gate;
     bool allow_load = false;
     std::atomic<bool> load_ran_before_write{true};
     std::atomic<bool> load_finished{false};
 
     jizhu::PersistenceWorker worker(
-        [&] {
-            std::unique_lock lock(mu);
-            cv.wait(lock, [&] { return allow_load; });
+        [&](const jizhu::PersistenceWorker::StopFlag&) {
+            gate.wait([&] { return allow_load; });
             jizhu::PersistenceWorker::HistoryEntries entries;
             // Historical entries from disk (older).
             entries.emplace_back("jizhu", "机杼");
@@ -164,39 +234,58 @@ void test_background_load_and_merge_ordering() {
             return true;
         });
 
-    // Before load finishes, copy_loaded_history returns false without blocking.
+    // Before load finishes, copy_loaded_history returns false without blocking,
+    // and wait_for_history respects its bounded timeout.
     jizhu::PersistenceWorker::HistoryEntries restored;
-    assert(!worker.copy_loaded_history(restored));
+    uint64_t editor1_version = 0;
+    assert(!worker.copy_loaded_history(restored, editor1_version));
+    assert(!worker.wait_for_history(15ms));
 
-    // User commits a newer entry in the current session before load completes.
-    jizhu::History history;
-    history.remember("jizhu", "记住");
+    // Editor 1 commits a newer entry in the current session before load completes.
+    jizhu::History editor1;
+    editor1.remember("jizhu", "记住");
+    assert(worker.remember_history("jizhu", "记住") == 0);
     assert(worker.enqueue("{\"candidate\":\"记住\"}\n"));
 
     // Allow background load to complete.
-    {
-        std::lock_guard lock(mu);
-        allow_load = true;
-    }
-    cv.notify_all();
+    gate.acquire();
+    allow_load = true;
+    gate.release();
+    gate.notify_all();
 
-    auto deadline = std::chrono::steady_clock::now() + 1000ms;
-    while (!worker.copy_loaded_history(restored)) {
-        assert(std::chrono::steady_clock::now() < deadline);
-        std::this_thread::sleep_for(2ms);
-    }
+    assert(worker.wait_for_history(1000ms));
+    assert(worker.copy_loaded_history(restored, editor1_version));
+    assert(editor1_version == 1);
+    editor1.replace(restored);
 
-    // Merge restored entries ahead of newer session commits.
-    history.prepend(restored);
+    // Calling copy_loaded_history again with up-to-date version is a lock-free no-op.
+    assert(!worker.copy_loaded_history(restored, editor1_version));
 
     // Restored entry "nihao" -> "你好" (x2) is now available and preferred.
-    auto nihao = history.predict("nihao");
+    auto nihao = editor1.predict("nihao");
     assert(nihao.exact.text == "你好" && nihao.exact.preferred);
 
     // Tie between older restored ("jizhu" -> "机杼", x1) and newer session ("jizhu" -> "记住", x1):
-    // newer session commit must win because restored entries were prepended ahead of it.
-    auto jizhu_pred = history.predict("jizhu");
+    // newer session commit must win AND must NOT be duplicated into preferred=true!
+    auto jizhu_pred = editor1.predict("jizhu");
     assert(jizhu_pred.exact.text == "记住");
+    assert(!jizhu_pred.exact.preferred);
+
+    // Editor 1 commits "jizhu" -> "记住" a second time after load finished.
+    editor1.remember("jizhu", "记住");
+    uint64_t next_version = worker.remember_history("jizhu", "记住");
+    assert(next_version == editor1_version + 1);
+    editor1_version = next_version;
+
+    // A second Editor sharing the same Runtime/worker immediately receives Editor 1's new commits!
+    jizhu::History editor2;
+    uint64_t editor2_version = 0;
+    assert(worker.copy_loaded_history(restored, editor2_version));
+    assert(editor2_version == editor1_version);
+    editor2.replace(restored);
+    auto editor2_pred = editor2.predict("jizhu");
+    assert(editor2_pred.exact.text == "记住");
+    assert(editor2_pred.exact.preferred);
 
     assert(worker.flush(1000ms));
     assert(load_ran_before_write.load());
@@ -204,7 +293,40 @@ void test_background_load_and_merge_ordering() {
     assert(jizhu::PersistenceWorker::active_workers() == 0);
 }
 
-void test_prepend_respects_capacity_and_validation() {
+void test_interruptible_loader_on_stop() {
+    TestGate gate;
+    bool loader_started = false;
+    std::atomic<bool> loader_aborted{false};
+
+    jizhu::PersistenceWorker worker(
+        [&](const jizhu::PersistenceWorker::StopFlag& stop_requested) {
+            gate.acquire();
+            loader_started = true;
+            gate.release();
+            gate.notify_all();
+            jizhu::PersistenceWorker::HistoryEntries entries;
+            // Simulate a long 256 KiB parse loop checking stop_requested.
+            for (int i = 0; i < 10000; ++i) {
+                if (stop_requested.load(std::memory_order_acquire)) {
+                    loader_aborted.store(true, std::memory_order_release);
+                    return jizhu::PersistenceWorker::HistoryEntries{};
+                }
+                sleep_ms(1);
+            }
+            return entries;
+        },
+        [](const std::string&) { return true; });
+
+    assert(gate.wait_for(1000ms, [&] { return loader_started; }));
+    auto t0 = std::chrono::steady_clock::now();
+    assert(worker.stop(500ms));
+    auto elapsed = std::chrono::steady_clock::now() - t0;
+    assert(loader_aborted.load());
+    assert(elapsed < 250ms);
+    assert(jizhu::PersistenceWorker::active_workers() == 0);
+}
+
+void test_prepend_and_replace_respect_capacity_and_validation() {
     jizhu::History history;
     // 5 newer commits in the current session.
     for (int i = 0; i < 5; ++i) history.remember("xin", "新词");
@@ -225,30 +347,48 @@ void test_prepend_respects_capacity_and_validation() {
     assert(history.predict("jiu").exact.text == "旧词");
     assert(history.predict("xin").exact.text == "新词");
     assert(history.predict("xin").exact.preferred);
+
+    // replace() also respects capacity=200 and validation.
+    jizhu::History replaced;
+    replaced.remember("stale", "旧残留");
+    older.emplace_back("xin", "新词");
+    older.emplace_back("xin", "新词");
+    replaced.replace(older);
+    assert(replaced.predict("stale").exact.text.empty());
+    assert(replaced.predict("oldest").exact.text.empty());
+    assert(replaced.predict("xin").exact.text == "新词");
+    assert(replaced.predict("xin").exact.preferred);
 }
 
-void test_bounded_teardown_and_unload_guard_without_detach() {
-    std::mutex mu;
-    std::condition_variable cv;
+void test_bounded_teardown_and_immediate_retired_state_release() {
+    TestGate gate;
     bool unblock = false;
     bool entered = false;
+    std::atomic<bool> state_released{false};
+
+    struct ReleaseSentinel {
+        std::atomic<bool>* flag;
+        ~ReleaseSentinel() { flag->store(true, std::memory_order_release); }
+    };
+    auto sentinel = std::make_shared<ReleaseSentinel>(ReleaseSentinel{&state_released});
 
     {
         jizhu::PersistenceWorker worker(
-            [] { return jizhu::PersistenceWorker::HistoryEntries{}; },
-            [&](const std::string&) {
-                std::unique_lock lock(mu);
+            [](const jizhu::PersistenceWorker::StopFlag&) {
+                return jizhu::PersistenceWorker::HistoryEntries{};
+            },
+            [&, sentinel](const std::string&) {
+                gate.acquire();
                 entered = true;
-                cv.notify_all();
-                cv.wait(lock, [&] { return unblock; });
+                gate.release();
+                gate.notify_all();
+                gate.wait([&] { return unblock; });
                 return true;
             });
+        sentinel.reset();
 
         assert(worker.enqueue("{\"hang\":true}\n"));
-        {
-            std::unique_lock lock(mu);
-            assert(cv.wait_for(lock, 1000ms, [&] { return entered; }));
-        }
+        assert(gate.wait_for(1000ms, [&] { return entered; }));
 
         auto t0 = std::chrono::steady_clock::now();
         bool stopped_cleanly = worker.stop(30ms);
@@ -260,16 +400,24 @@ void test_bounded_teardown_and_unload_guard_without_detach() {
         assert(jizhu::PersistenceWorker::active_workers() >= 1);
     }
 
-    // Release the hung worker and verify active_workers() reaps/joins it cleanly.
-    {
-        std::lock_guard lock(mu);
-        unblock = true;
-    }
-    cv.notify_all();
+    // Release the hung worker and verify its State/closures are destroyed IMMEDIATELY
+    // upon thread exit (even BEFORE active_workers() / reap_retired() is called!).
+    gate.acquire();
+    unblock = true;
+    gate.release();
+    gate.notify_all();
+
     auto deadline = std::chrono::steady_clock::now() + 1000ms;
+    while (!state_released.load(std::memory_order_acquire)) {
+        assert(std::chrono::steady_clock::now() < deadline);
+        sleep_ms(2);
+    }
+
+    // Now reap the retired thread handle via active_workers().
+    deadline = std::chrono::steady_clock::now() + 1000ms;
     while (jizhu::PersistenceWorker::active_workers() != 0) {
         assert(std::chrono::steady_clock::now() < deadline);
-        std::this_thread::sleep_for(2ms);
+        sleep_ms(2);
     }
 }
 
@@ -279,9 +427,10 @@ int main() {
     test_non_blocking_enqueue_and_batching();
     test_bounded_queue_saturation();
     test_write_failure_reported_and_preserves_in_memory_history();
-    test_background_load_and_merge_ordering();
-    test_prepend_respects_capacity_and_validation();
-    test_bounded_teardown_and_unload_guard_without_detach();
+    test_background_load_and_shared_versioned_history();
+    test_interruptible_loader_on_stop();
+    test_prepend_and_replace_respect_capacity_and_validation();
+    test_bounded_teardown_and_immediate_retired_state_release();
     std::cout << "All PersistenceWorker and History merge tests passed!\n";
     return 0;
 }

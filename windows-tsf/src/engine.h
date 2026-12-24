@@ -21,7 +21,9 @@ public:
     static size_t active_workers();
     ~Runtime();
     bool enqueue_event(std::string line);
-    bool copy_loaded_history(PersistenceWorker::HistoryEntries& out) const;
+    uint64_t remember_history(std::string spelling, std::string text);
+    bool copy_loaded_history(PersistenceWorker::HistoryEntries& out, uint64_t& version) const;
+    bool wait_for_history(std::chrono::milliseconds timeout) const;
     bool flush(std::chrono::milliseconds timeout = PersistenceWorker::default_timeout);
     RimeApi* api = nullptr;
     Spellings spellings;
@@ -39,6 +41,7 @@ class Editor {
 public:
     ~Editor();
     bool start();
+    std::shared_ptr<Runtime> runtime() const { return runtime_; }
     void clearComposition();
     void reset(WPARAM passthrough = 0, bool keep_quotes = false);
     bool accepts(WPARAM key) const;
@@ -60,7 +63,7 @@ public:
                  std::size_t caret = std::wstring::npos);
 
 private:
-    void syncHistory();
+    void syncHistory(bool wait_once = false);
     std::string punctuation(WPARAM key, bool chinese) const;
     static LRESULT CALLBACK popupMessage(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 
@@ -68,7 +71,8 @@ private:
     std::unique_ptr<Composer> engine_;
     View view_;
     HWND popup_ = nullptr;
-    bool history_synced_ = false;
+    uint64_t history_version_ = 0;
+    bool waited_for_history_ = false;
     bool pending_english_ = false;
     bool after_digit_ = false;
     bool double_quote_open_ = false;

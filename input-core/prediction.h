@@ -64,6 +64,13 @@ public:
         entries_ = std::move(merged);
     }
 
+    void replace(const std::vector<std::pair<std::string, std::string>>& entries) {
+        entries_.clear();
+        for (auto it = entries.rbegin(); it != entries.rend() && entries_.size() < capacity; ++it) {
+            if (valid(it->first, it->second)) entries_.emplace_front(it->first, it->second);
+        }
+    }
+
     Prediction predict(const std::string& input) const {
         if (input.size() < 2 || input.size() > 64) return {};
         struct EntryCount {
