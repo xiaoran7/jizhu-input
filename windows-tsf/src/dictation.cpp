@@ -10,12 +10,8 @@ constexpr UINT_PTR kTimer = 1;
 constexpr std::size_t kMaxDraft = 4096;
 
 // Only pass the two child endpoints, even when the host has other inheritable handles.
-bool spawn(const std::filesystem::path& path, HANDLE input, HANDLE output) {
-    wchar_t app[MAX_PATH]{};
-    const DWORD length = GetModuleFileNameW(nullptr, app, MAX_PATH);
-    if (!length || length >= MAX_PATH) return false;
-    auto arguments = L"\"" + path.wstring() + L"\" --tsf \"" +
-                     std::filesystem::path(app).filename().wstring() + L"\"";
+bool spawn(const std::filesystem::path& path, const std::wstring& options, HANDLE input, HANDLE output) {
+    auto arguments = L"\"" + path.wstring() + L"\" " + options;
     STARTUPINFOEXW info{};
     info.StartupInfo.cb = sizeof(info);
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -63,15 +59,22 @@ Dictation::~Dictation() {
 }
 
 bool Dictation::launch() {
+    wchar_t app[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, app, MAX_PATH);
+    if (!length || length >= MAX_PATH) return false;
+    return launchVoice(L"--tsf \"" + std::filesystem::path(app).filename().wstring() + L"\"", commands_, replies_);
+}
+
+bool launchVoice(const std::wstring& options, HANDLE& commands, HANDLE& replies) {
     const auto program = module_path().parent_path() / "voice" / "jizhu-voice.exe";
     if (!program.is_absolute()) return false;
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE input = nullptr, output = nullptr;
-    bool ok = CreatePipe(&input, &commands_, &security, 65536) &&
-              CreatePipe(&replies_, &output, &security, 65536) &&
-              SetHandleInformation(commands_, HANDLE_FLAG_INHERIT, 0) &&
-              SetHandleInformation(replies_, HANDLE_FLAG_INHERIT, 0) &&
-              spawn(program, input, output);
+    bool ok = CreatePipe(&input, &commands, &security, 65536) &&
+              CreatePipe(&replies, &output, &security, 65536) &&
+              SetHandleInformation(commands, HANDLE_FLAG_INHERIT, 0) &&
+              SetHandleInformation(replies, HANDLE_FLAG_INHERIT, 0) &&
+              spawn(program, options, input, output);
     if (input) CloseHandle(input);
     if (output) CloseHandle(output);
     return ok;
@@ -270,8 +273,8 @@ void Dictation::press(WPARAM key) {
     std::wstring insert;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
-    const bool ascii_letter = caps && !editor_.composing() && key >= 'A' && key <= 'Z';
-    const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing();
+    const bool ascii_letter = caps && !editor_.englishMode() && !editor_.composing() && key >= 'A' && key <= 'Z';
+    const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing() && !editor_.englishMode();
     if (!period && !ascii_letter && editor_.accepts(key)) {
         editor_.press(key);
         insert = wide(editor_.commit());

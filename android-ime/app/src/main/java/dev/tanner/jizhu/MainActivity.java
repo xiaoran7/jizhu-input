@@ -67,8 +67,12 @@ public final class MainActivity extends Activity {
         content.addView(trialPanel());
         var gap = new LinearLayout.LayoutParams(-1, -2);
         gap.topMargin = ui.dp(16);
-        content.addView(syncPanel(), gap);
+        View sync = syncPanel();
+        content.addView(sync, gap);
         setContentView(root);
+        if (getIntent().getBooleanExtra("dream", false)) {
+            scroll.post(() -> scroll.smoothScrollTo(0, sync.getTop()));
+        }
     }
 
     private View header() {
@@ -129,6 +133,10 @@ public final class MainActivity extends Activity {
         panel.addView(ui.heading("数据同步"), -1, ui.dp(36));
         Switch share = syncOption(panel, "同步拼音选词", events.settings().enabled(),
                 "新确认的拼音、候选、应用包名、设备标识、时间和引擎版本会同步到自建服务。关闭后暂停补传。");
+        Switch english = syncOption(panel, "同步英文选词", events.settings().english(),
+                "只同步点选的英文补全和纠错，包括原拼写、选词、应用包名、设备标识、时间和引擎版本。空格和原文直出不记录。关闭后暂停补传。");
+        Switch dream = syncOption(panel, "拉取梦游习惯", events.settings().dream(),
+                "打开键盘或设置时，按本机设备标识从自建服务拉取 AI 总结的中英文常用词。关闭并保存后移除本机梦游词。选词上传由上方开关单独控制。");
         Switch voice = syncOption(panel, "同步听写和纠错", events.settings().voice(),
                 "听写在本机识别。确认上屏后保存识别原文、改稿、时间、模型版本、应用和设备标识。开启后将新记录同步到自建服务，录音只在内存中处理。");
 
@@ -152,7 +160,8 @@ public final class MainActivity extends Activity {
         token.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
         var save = ui.button("保存设置", GOLD, 16, v -> {
             try {
-                events.configure(address.getText().toString(), token.getText().toString(), share.isChecked(), voice.isChecked());
+                events.configure(address.getText().toString(), token.getText().toString(),
+                        share.isChecked(), voice.isChecked(), english.isChecked(), dream.isChecked());
                 address.setError(null);
                 address.setText(events.settings().address());
                 getSystemService(InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(), 0);
@@ -222,6 +231,7 @@ public final class MainActivity extends Activity {
         microphone.setVisibility(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 ? View.GONE : View.VISIBLE);
         events.retry();
+        events.refreshHabits();
     }
 
     @Override protected void onPause() {

@@ -75,6 +75,37 @@ inline int popupLayoutLimit(LayoutRect work, float scale, int shadow) {
     return std::max(1, std::min(820, width));
 }
 
+struct PopupHeaderMetrics {
+    int headingWidth = 0;
+    int helpWidth = 0;
+    int inputWidth = 0;
+    int noteWidth = 0;
+    bool hasNote = false;
+    int padding = 0;
+    int arrows = 0;
+    int limit = 0;
+};
+
+struct PopupHeaderLayout {
+    bool inlineNote = false;
+    int width = 0;
+};
+
+inline PopupHeaderLayout computePopupHeaderLayout(const PopupHeaderMetrics& metrics) {
+    const int available = metrics.limit - 2 * metrics.padding;
+    const int maxInputWidth = available - metrics.arrows - 6;
+    const bool inlineNote = metrics.hasNote && metrics.inputWidth + 20 + metrics.noteWidth <= maxInputWidth;
+    int width = 2 * metrics.padding +
+                std::max({metrics.headingWidth, metrics.helpWidth, metrics.inputWidth + metrics.arrows + 6});
+    if (inlineNote) {
+        width = std::max(width, 2 * metrics.padding + metrics.inputWidth + 20 + metrics.noteWidth + metrics.arrows);
+    } else if (metrics.hasNote) {
+        const int wrappedWidth = std::min(metrics.limit, 2 * metrics.padding + metrics.noteWidth + 2);
+        width = std::max(width, wrappedWidth);
+    }
+    return {inlineNote, width};
+}
+
 struct AnchorInput {
     LayoutRect tsfCaret{};
     bool tsfCaretClipped = false;

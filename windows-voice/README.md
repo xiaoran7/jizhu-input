@@ -4,6 +4,8 @@
 
 ## 同步与补传
 
+本节的地址与令牌只控制听写。文字选词和梦游使用独立的 `JIZHU_INPUT_SERVER`、`JIZHU_INPUT_TOKEN` 和三个开关，见 [Windows 文字配置](../windows-tsf/README.md#自建站选词和梦游)。只配置文字时听写保存在本机。
+
 默认只保存到 `%LOCALAPPDATA%\Jizhu\Input\voice-events.ndjson`。同步时，在要运行的程序环境中设置以下变量。
 
 | 变量 | 用途 |
@@ -30,6 +32,12 @@ TSF 构建后可从仓库根目录运行
 ```powershell
 .\windows-tsf\build\voice\jizhu-voice.exe --sync
 ```
+
+## 文字后台进程
+
+TSF 启用文字同步或梦游后，通过 `jizhu-voice.exe --input-worker` 复用 WinHTTP、HTTPS 校验和回执检查。该进程只读文字配置，监测本地选词账本变化，收到匹配的 `event_id` 才追加到 `input-uploaded.ids`。补传只处理采集时标注了当前 `sync_server` 且当前仍授权的语种。网络失败后约 30 秒重试，新记录或下次激活也会触发检查。旧的纯本地记录留在本机。
+
+梦游词表只经当前宿主的专用管道传回。接受非负整数版本和最多 32 条习惯，每条拼写为 1–64 个小写字母，中文限 1–16 个汉字，英文限 2–32 个字母。宿主只读已到达的消息，网络请求与上传回执都由子进程等待。TSF 停用后关闭管道，子进程检查最后一批选词后退出。
 
 ## 独立运行
 
