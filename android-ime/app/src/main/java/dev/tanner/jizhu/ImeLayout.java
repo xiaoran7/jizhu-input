@@ -19,17 +19,25 @@ final class ImeLayout {
     static final int ROW2_LETTER_COUNT = 7;
     static final float SHIFT_KEY_WEIGHT = 1.5f;
     static final float BACKSPACE_KEY_WEIGHT = 1.5f;
-    static final float SYMBOLS_KEY_WEIGHT = 1.5f;
-    static final float LANG_KEY_WEIGHT = 1.25f;
+    static final float SYMBOLS_KEY_WEIGHT = 1.35f;
+    static final float LANG_KEY_WEIGHT = 1.1f;
     static final float COMMA_KEY_WEIGHT = 1.0f;
-    static final float SPACE_KEY_WEIGHT = 2.6f;
+    static final float SPACE_KEY_WEIGHT = 3.0f;
     static final float PERIOD_KEY_WEIGHT = 1.0f;
-    static final float APOSTROPHE_KEY_WEIGHT = 0.9f;
-    static final float ENTER_KEY_WEIGHT = 1.85f;
+    static final float APOSTROPHE_KEY_WEIGHT = 1.0f;
+    static final float ENTER_KEY_WEIGHT = 1.65f;
 
     private ImeLayout() {}
 
-    static float row2TotalWeight(boolean chinese) {
+    static boolean showApostropheKey(boolean chinese, boolean symbols) {
+        return chinese && !symbols;
+    }
+
+    static float spaceKeyWeight(boolean showApostrophe) {
+        return showApostrophe ? SPACE_KEY_WEIGHT : SPACE_KEY_WEIGHT + APOSTROPHE_KEY_WEIGHT;
+    }
+
+    static float row2TotalWeight() {
         return SHIFT_KEY_WEIGHT + ROW2_LETTER_COUNT * LETTER_KEY_WEIGHT + BACKSPACE_KEY_WEIGHT;
     }
 
@@ -50,17 +58,17 @@ final class ImeLayout {
         return distributable * (keyWeight / totalWeight);
     }
 
-    static float row2LetterWidthDp(int screenWidthDp, boolean chinese) {
-        return keyWidthDp(screenWidthDp, 0, ROW2_LETTER_COUNT + 2, LETTER_KEY_WEIGHT, row2TotalWeight(chinese));
+    static float row2LetterWidthDp(int screenWidthDp) {
+        return keyWidthDp(screenWidthDp, 0, ROW2_LETTER_COUNT + 2, LETTER_KEY_WEIGHT, row2TotalWeight());
     }
 
-    static float row2FirstLetterLeftDp(int screenWidthDp, boolean chinese) {
-        float shiftWidth = keyWidthDp(screenWidthDp, 0, ROW2_LETTER_COUNT + 2, SHIFT_KEY_WEIGHT, row2TotalWeight(chinese));
+    static float row2FirstLetterLeftDp(int screenWidthDp) {
+        float shiftWidth = keyWidthDp(screenWidthDp, 0, ROW2_LETTER_COUNT + 2, SHIFT_KEY_WEIGHT, row2TotalWeight());
         return ROOT_HORIZONTAL_PADDING_DP + 2f * KEY_HORIZONTAL_MARGIN_DP + shiftWidth + KEY_HORIZONTAL_MARGIN_DP;
     }
 
-    static float controlKeyWidthDp(int screenWidthDp, boolean direct, float keyWeight) {
-        int keyCount = direct ? 6 : 7;
+    static float controlKeyWidthDp(int screenWidthDp, boolean direct, boolean showApostrophe, float keyWeight) {
+        int keyCount = 5 + (direct ? 0 : 1) + (showApostrophe ? 1 : 0);
         return keyWidthDp(screenWidthDp, 0, keyCount, keyWeight, controlRowTotalWeight(direct));
     }
 

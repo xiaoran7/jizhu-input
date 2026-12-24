@@ -56,7 +56,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     private Button next;
     private Button cancel;
     private Button comma;
+    private Button spaceKey;
     private Button period;
+    private Button apostropheKey;
     private Button enterKey;
     private final SelectionTracker selection = new SelectionTracker();
     private boolean latin;
@@ -332,19 +334,20 @@ public final class JizhuInputMethodService extends InputMethodService {
             reset();
         });
         comma = add(controls, ",", ImeLayout.COMMA_KEY_WEIGHT, PAPER, v -> punctuation(comma.getText().toString()));
-        var space = add(controls, "空格", ImeLayout.SPACE_KEY_WEIGHT, PAPER, v -> {
+        spaceKey = add(controls, "空格", ImeLayout.SPACE_KEY_WEIGHT, PAPER, v -> {
             if (!pending.isEmpty()) flushRaw();
             else if (state.active() && state.words().length > 0) step(' ', 0);
             else if (state.active()) submit(state.input() + " ", "");
             else commit(" ");
         });
-        space.setTextColor(MUTED);
-        space.setOnTouchListener(this::slideSpace);
+        spaceKey.setTextColor(MUTED);
+        spaceKey.setOnTouchListener(this::slideSpace);
         period = add(controls, ".", ImeLayout.PERIOD_KEY_WEIGHT, PAPER, v -> punctuation(period.getText().toString()));
-        add(controls, "'", ImeLayout.APOSTROPHE_KEY_WEIGHT, ROSE, v -> {
+        apostropheKey = add(controls, "'", ImeLayout.APOSTROPHE_KEY_WEIGHT, ROSE, v -> {
             if (state.active()) step('\'', -1);
             else commit("'");
         });
+        apostropheKey.setContentDescription("分词撇号");
         enterKey = add(controls, "", ImeLayout.ENTER_KEY_WEIGHT, INK, v -> enter());
 
         keys.addView(letterRows);
@@ -440,6 +443,14 @@ public final class JizhuInputMethodService extends InputMethodService {
         symbolsKey.setText(symbols ? "ABC" : "123");
         langKey.setVisibility(direct ? View.GONE : View.VISIBLE);
         langKey.setText(chinese() ? "中" : "英");
+        boolean showApostrophe = ImeLayout.showApostropheKey(chinese(), symbols);
+        apostropheKey.setVisibility(showApostrophe ? View.VISIBLE : View.GONE);
+        float spaceWeight = ImeLayout.spaceKeyWeight(showApostrophe);
+        var spaceParams = (LinearLayout.LayoutParams) spaceKey.getLayoutParams();
+        if (spaceParams.weight != spaceWeight) {
+            spaceParams.weight = spaceWeight;
+            spaceKey.setLayoutParams(spaceParams);
+        }
         updateControls();
     }
 
