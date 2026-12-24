@@ -43,6 +43,11 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Core composer test build failed' }
     & $coreComposerTest
     if ($LASTEXITCODE -ne 0) { throw "Core composer test failed: $LASTEXITCODE" }
+    $ledgerTest = Join-Path $OutputDirectory 'ledger_buffer_test.exe'
+    & g++ -std=c++20 -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\ledger_buffer_test.cpp') -o $ledgerTest
+    if ($LASTEXITCODE -ne 0) { throw 'Ledger buffer test build failed' }
+    & $ledgerTest
+    if ($LASTEXITCODE -ne 0) { throw "Ledger buffer test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }

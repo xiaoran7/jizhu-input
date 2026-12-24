@@ -217,6 +217,7 @@ public:
             keystrokes_ = nullptr;
         }
         change_context(nullptr);
+        if (editor_) editor_->flush();
         editor_.reset();
         return S_OK;
     }
