@@ -18,6 +18,7 @@ import android.view.MotionEvent;
 import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -228,29 +229,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public boolean onEvaluateFullscreenMode() { return false; }
 
     private void applyKeyboardInsets(View root, WindowInsets insets) {
-        int left = 0, right = 0, bottom = 0;
-        if (insets != null) {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                // Android can draw the IME switcher in a caption bar above the gesture area.
-                var edges = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                left = edges.left;
-                right = edges.right;
-                bottom = edges.bottom;
-            } else {
-                left = insets.getSystemWindowInsetLeft();
-                right = insets.getSystemWindowInsetRight();
-                bottom = insets.getSystemWindowInsetBottom();
-                if (android.os.Build.VERSION.SDK_INT >= 28) {
-                    var cutout = insets.getDisplayCutout();
-                    if (cutout != null) {
-                        left = Math.max(left, cutout.getSafeInsetLeft());
-                        right = Math.max(right, cutout.getSafeInsetRight());
-                    }
-                }
-            }
-        }
+        WindowInsetsHelper.Edges edges = WindowInsetsHelper.keyboardInsets(insets);
         int sidePadding = ui.dp(ImeLayout.ROOT_HORIZONTAL_PADDING_DP);
-        root.setPadding(sidePadding + left, 0, sidePadding + right, ui.dp(5) + bottom);
+        root.setPadding(sidePadding + edges.left(), 0, sidePadding + edges.right(), ui.dp(5) + edges.bottom());
     }
 
     @Override public View onCreateInputView() {
@@ -264,9 +245,10 @@ public final class JizhuInputMethodService extends InputMethodService {
         spaceKey = null;
         showingPanel = false;
         var root = ui.column();
-        root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        Window imeWindow = getWindow() != null ? getWindow().getWindow() : null;
+        WindowInsetsHelper.applyLightNavigationBar(root, imeWindow);
         // After rotation the window may have received insets before this view existed.
-        applyKeyboardInsets(root, getWindow().getWindow().getDecorView().getRootWindowInsets());
+        applyKeyboardInsets(root, imeWindow != null ? imeWindow.getDecorView().getRootWindowInsets() : null);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             applyKeyboardInsets(v, insets);
             return insets;

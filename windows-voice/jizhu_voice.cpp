@@ -10,6 +10,8 @@
 #include <vosk_api.h>
 
 #include <algorithm>
+#include <charconv>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -21,6 +23,8 @@ using nlohmann::json;
 using namespace jizhu::voice;
 
 namespace {
+constexpr ULONGLONG kDefaultIdleReleaseMs = 3ULL * 60 * 1000;
+
 struct Options {
     fs::path model = environment(L"JIZHU_VOICE_MODEL");
     VoiceModel identity{bundledModelId, bundledModelVersion};
@@ -29,8 +33,21 @@ struct Options {
     std::string edit;
     Destination destination;
     bool tsf = false;
+    bool tsfWorker = false;
     bool syncOnly = false;
+    bool background = false;
+    ULONGLONG idleReleaseMs = kDefaultIdleReleaseMs;
 };
+
+std::optional<uint64_t> parsePositiveUint(std::string_view token) {
+    if (token.empty()) return std::nullopt;
+    uint64_t value = 0;
+    const auto* begin = token.data();
+    const auto* end = begin + token.size();
+    auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr != end || value == 0) return std::nullopt;
+    return value;
+}
 
 Options parse(int argc, wchar_t** argv) {
     Options options;
@@ -46,8 +63,12 @@ Options parse(int argc, wchar_t** argv) {
         if (arg == L"--wav") options.wav = value();
         else if (arg == L"--microphone") microphone = true;
         else if (arg == L"--sync") options.syncOnly = true;
+        else if (arg == L"--background") options.background = true;
         else if (arg == L"--tsf") {
             options.tsf = true;
+            options.app = utf8(value());
+        } else if (arg == L"--tsf-worker") {
+            options.tsfWorker = true;
             options.app = utf8(value());
         } else if (arg == L"--model") options.model = value();
         else if (arg == L"--edit") options.edit = utf8(value());
@@ -56,16 +77,27 @@ Options parse(int argc, wchar_t** argv) {
         else throw std::runtime_error("usage: jizhu-voice (--wav file.wav | --microphone | --sync) "
                                       "[--edit text] [--server URL] [--token token]");
     }
-    if (int(!options.wav.empty()) + microphone + options.tsf + options.syncOnly != 1) {
+    if (options.background && !options.syncOnly) {
+        throw std::runtime_error("--background requires --sync");
+    }
+    if (int(!options.wav.empty()) + microphone + options.tsf + options.tsfWorker + options.syncOnly != 1) {
         throw std::runtime_error("choose a single voice input or --sync");
     }
-    if (options.tsf) {
+    if (options.tsf || options.tsfWorker) {
         if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE ||
             GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) != FILE_TYPE_PIPE || !options.edit.empty()) {
             throw std::runtime_error("TSF requires the IME control and preview pipes");
         }
         options.wav = environment(L"JIZHU_VOICE_WAV");
         _setmode(_fileno(stdout), _O_BINARY);
+        if (options.tsfWorker) {
+            const auto idleEnv = environment(L"JIZHU_VOICE_IDLE_MS");
+            if (!idleEnv.empty()) {
+                const auto parsed = parsePositiveUint(utf8(idleEnv));
+                if (!parsed) throw std::runtime_error("invalid JIZHU_VOICE_IDLE_MS");
+                options.idleReleaseMs = *parsed;
+            }
+        }
     }
     if (options.model.empty()) {
         wchar_t path[MAX_PATH]{};
@@ -170,21 +202,19 @@ uint32_t wavData(std::istream& input) {
     throw std::runtime_error("WAV lacks audio data");
 }
 
-std::string recognize(const Options& options, std::string& started) {
-    if (options.tsf && control(true) != Control::listen) return {};
-    vosk_set_log_level(-1);
-    std::unique_ptr<VoskModel, decltype(&vosk_model_free)> model(
-        vosk_model_new(utf8(options.model.wstring()).c_str()), vosk_model_free);
-    if (!model) throw std::runtime_error("cannot load voice model");
+std::string recognizeWithModel(VoskModel* model, const Options& options, std::string& started,
+                               const std::function<Control()>& pollControl,
+                               const std::function<void()>& emitReady,
+                               const std::function<void(const std::string&)>& emitPartial,
+                               bool pacedWav) {
     std::unique_ptr<VoskRecognizer, decltype(&vosk_recognizer_free)> recognizer(
-        vosk_recognizer_new(model.get(), 16000), vosk_recognizer_free);
+        vosk_recognizer_new(model, 16000), vosk_recognizer_free);
     if (!recognizer) throw std::runtime_error("cannot create recognizer");
 
     std::string confirmed, last;
     auto ready = [&]() {
         started = timestamp();
-        if (options.tsf) std::cout << "ready" << std::endl;
-        else if (options.wav.empty()) std::cout << "[mic] Enter to finish, Esc to cancel" << std::endl;
+        emitReady();
     };
     auto audio = [&](const char* data, std::size_t length) {
         int result = vosk_recognizer_accept_waveform(recognizer.get(), data, static_cast<int>(length));
@@ -193,14 +223,14 @@ std::string recognize(const Options& options, std::string& started) {
         auto preview = confirmed;
         if (!result) preview += decoded(vosk_recognizer_partial_result(recognizer.get()), "partial");
         if (preview != last) {
-            std::cout << (options.tsf ? "partial " : "[partial] ") << preview << std::endl;
+            emitPartial(preview);
             last = preview;
         }
     };
 
     if (options.wav.empty()) {
-        if (options.tsf && control(true) != Control::listen) return {};
-        if (!captureMicrophone([&]() { return control(options.tsf); }, ready, audio)) return {};
+        if (pacedWav && pollControl() != Control::listen) return {};
+        if (!captureMicrophone(pollControl, ready, audio)) return {};
     } else {
         std::ifstream file(options.wav, std::ios::binary);
         if (!file) throw std::runtime_error("cannot open WAV");
@@ -208,8 +238,8 @@ std::string recognize(const Options& options, std::string& started) {
         ready();
         char frame[3200];
         while (remaining) {
-            if (options.tsf) {
-                auto action = control(true);
+            if (pacedWav) {
+                auto action = pollControl();
                 if (action == Control::cancel) return {};
                 if (action == Control::stop) break;
                 Sleep(100);
@@ -224,6 +254,243 @@ std::string recognize(const Options& options, std::string& started) {
     if (confirmed.empty()) throw std::runtime_error("empty recognition result");
     return confirmed;
 }
+
+std::string recognize(const Options& options, std::string& started) {
+    if (options.tsf && control(true) != Control::listen) return {};
+    vosk_set_log_level(-1);
+    std::unique_ptr<VoskModel, decltype(&vosk_model_free)> model(
+        vosk_model_new(utf8(options.model.wstring()).c_str()), vosk_model_free);
+    if (!model) throw std::runtime_error("cannot load voice model");
+    return recognizeWithModel(
+        model.get(), options, started,
+        [&]() { return control(options.tsf); },
+        [&]() {
+            if (options.tsf) std::cout << "ready" << std::endl;
+            else if (options.wav.empty()) std::cout << "[mic] Enter to finish, Esc to cancel" << std::endl;
+        },
+        [&](const std::string& preview) {
+            std::cout << (options.tsf ? "partial " : "[partial] ") << preview << std::endl;
+        },
+        options.tsf);
+}
+
+class PipeReader {
+public:
+    enum class Status { line, empty, eof };
+
+    explicit PipeReader(HANDLE pipe) : pipe_(pipe) {}
+
+    Status pollLine(std::string& out) {
+        if (extractLine(out)) return Status::line;
+        for (;;) {
+            DWORD available = 0;
+            if (!PeekNamedPipe(pipe_, nullptr, 0, nullptr, &available, nullptr)) {
+                return Status::eof;
+            }
+            if (!available) return Status::empty;
+            char chunk[4096];
+            DWORD read = 0;
+            if (!ReadFile(pipe_, chunk, std::min<DWORD>(available, sizeof(chunk)), &read, nullptr) || !read) {
+                return Status::eof;
+            }
+            buffer_.append(chunk, read);
+            if (extractLine(out)) return Status::line;
+            if (buffer_.size() > 65536) return Status::eof;
+        }
+    }
+
+    Status waitLineUntil(std::string& out, ULONGLONG deadline, bool hasDeadline) {
+        for (;;) {
+            const auto status = pollLine(out);
+            if (status != Status::empty) return status;
+            if (hasDeadline) {
+                const ULONGLONG now = GetTickCount64();
+                if (now >= deadline) return Status::empty;
+                Sleep(static_cast<DWORD>(std::min<ULONGLONG>(10, deadline - now)));
+            } else {
+                Sleep(10);
+            }
+        }
+    }
+
+private:
+    bool extractLine(std::string& out) {
+        const auto pos = buffer_.find('\n');
+        if (pos == std::string::npos) return false;
+        out = buffer_.substr(0, pos);
+        if (!out.empty() && out.back() == '\r') out.pop_back();
+        buffer_.erase(0, pos + 1);
+        return true;
+    }
+
+    HANDLE pipe_;
+    std::string buffer_;
+};
+
+enum class WorkerCommandKind { start, stop, cancel, commit, shutdown, unknown };
+
+struct WorkerCommand {
+    WorkerCommandKind kind = WorkerCommandKind::unknown;
+    uint64_t id = 0;
+    std::string text;
+};
+
+WorkerCommand parseWorkerCommand(std::string_view line) {
+    if (line == "shutdown") return {WorkerCommandKind::shutdown, 0, {}};
+    const auto sp1 = line.find(' ');
+    if (sp1 == std::string_view::npos) return {};
+    const auto verb = line.substr(0, sp1);
+    const auto rest = line.substr(sp1 + 1);
+    const auto sp2 = rest.find(' ');
+    const auto idToken = sp2 == std::string_view::npos ? rest : rest.substr(0, sp2);
+    const auto parsedId = parsePositiveUint(idToken);
+    if (!parsedId) return {};
+    if (sp2 == std::string_view::npos) {
+        if (verb == "start") return {WorkerCommandKind::start, *parsedId, {}};
+        if (verb == "stop") return {WorkerCommandKind::stop, *parsedId, {}};
+        if (verb == "cancel") return {WorkerCommandKind::cancel, *parsedId, {}};
+        return {};
+    }
+    if (verb == "commit" && sp2 + 1 < rest.size()) {
+        return {WorkerCommandKind::commit, *parsedId, std::string(rest.substr(sp2 + 1))};
+    }
+    return {};
+}
+
+std::string sanitizeLine(std::string text) {
+    for (char& ch : text) {
+        if (ch == '\r' || ch == '\n') ch = ' ';
+    }
+    return text;
+}
+
+void spawnDetachedSync() {
+    wchar_t path[MAX_PATH]{};
+    const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (!length || length >= MAX_PATH) return;
+    std::wstring command = L"\"" + std::wstring(path, length) + L"\" --sync --background";
+    STARTUPINFOW info{};
+    info.cb = sizeof(info);
+    PROCESS_INFORMATION process{};
+    if (CreateProcessW(path, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                       nullptr, fs::path(path).parent_path().c_str(), &info, &process)) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+}
+
+int runTsfWorker(const Options& options) {
+    vosk_set_log_level(-1);
+    std::unique_ptr<VoskModel, decltype(&vosk_model_free)> model(
+        vosk_model_new(utf8(options.model.wstring()).c_str()), vosk_model_free);
+    if (!model) {
+        std::cout << "fatal cannot load voice model" << std::endl;
+        return 1;
+    }
+
+    PipeReader reader(GetStdHandle(STD_INPUT_HANDLE));
+    std::optional<uint64_t> pendingStart;
+    bool exitRequested = false;
+
+    while (!exitRequested && std::cout.good()) {
+        uint64_t sessionId = 0;
+        if (pendingStart) {
+            sessionId = *pendingStart;
+            pendingStart.reset();
+        } else {
+            const ULONGLONG deadline = GetTickCount64() + options.idleReleaseMs;
+            std::string line;
+            while (!sessionId && !exitRequested) {
+                const auto status = reader.waitLineUntil(line, deadline, true);
+                if (status != PipeReader::Status::line) {
+                    exitRequested = true;
+                    break;
+                }
+                const auto cmd = parseWorkerCommand(line);
+                if (cmd.kind == WorkerCommandKind::shutdown) {
+                    exitRequested = true;
+                    break;
+                }
+                if (cmd.kind == WorkerCommandKind::start) {
+                    sessionId = cmd.id;
+                }
+            }
+        }
+        if (exitRequested || !sessionId) break;
+
+        auto pollSession = [&]() -> Control {
+            std::string line;
+            for (;;) {
+                const auto status = reader.pollLine(line);
+                if (status == PipeReader::Status::empty) return Control::listen;
+                if (status == PipeReader::Status::eof) {
+                    exitRequested = true;
+                    return Control::cancel;
+                }
+                const auto cmd = parseWorkerCommand(line);
+                if (cmd.kind == WorkerCommandKind::shutdown) {
+                    exitRequested = true;
+                    return Control::cancel;
+                }
+                if (cmd.kind == WorkerCommandKind::start) {
+                    pendingStart = cmd.id;
+                    return Control::cancel;
+                }
+                if (cmd.id != sessionId) continue;
+                if (cmd.kind == WorkerCommandKind::cancel) return Control::cancel;
+                if (cmd.kind == WorkerCommandKind::stop) return Control::stop;
+            }
+        };
+
+        try {
+            if (pollSession() != Control::listen) continue;
+            std::string started;
+            auto transcript = recognizeWithModel(
+                model.get(), options, started, pollSession,
+                [&]() { std::cout << "ready " << sessionId << std::endl; },
+                [&](const std::string& preview) { std::cout << "partial " << sessionId << ' ' << preview << std::endl; },
+                true);
+            if (transcript.empty() || exitRequested || pendingStart) continue;
+
+            const auto finished = timestamp();
+            std::cout << "final " << sessionId << ' ' << transcript << std::endl;
+            if (!std::cout.good()) break;
+
+            std::optional<std::string> corrected;
+            std::string line;
+            while (!exitRequested && !pendingStart && !corrected) {
+                const auto status = reader.waitLineUntil(line, 0, false);
+                if (status != PipeReader::Status::line) {
+                    exitRequested = true;
+                    break;
+                }
+                const auto cmd = parseWorkerCommand(line);
+                if (cmd.kind == WorkerCommandKind::shutdown) {
+                    exitRequested = true;
+                    break;
+                }
+                if (cmd.kind == WorkerCommandKind::start) {
+                    pendingStart = cmd.id;
+                    break;
+                }
+                if (cmd.id != sessionId) continue;
+                if (cmd.kind == WorkerCommandKind::stop) continue;
+                if (cmd.kind == WorkerCommandKind::cancel) break;
+                if (cmd.kind == WorkerCommandKind::commit) {
+                    corrected = cmd.text;
+                }
+            }
+            if (!corrected) continue;
+
+            saveRecording(options.destination, options.app, options.identity, started, finished, transcript, *corrected);
+            std::cout << "saved " << sessionId << std::endl;
+            if (!options.destination.server.empty()) spawnDetachedSync();
+        } catch (const std::exception& error) {
+            std::cout << "error " << sessionId << ' ' << sanitizeLine(error.what()) << std::endl;
+        }
+    }
+    return 0;
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -234,7 +501,8 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         auto options = parse(argc, argv);
-        if (options.syncOnly) return syncPending(options.destination, false) ? 0 : 1;
+        if (options.syncOnly) return syncPending(options.destination, options.background) ? 0 : 1;
+        if (options.tsfWorker) return runTsfWorker(options);
 
         std::string started;
         auto transcript = recognize(options, started);
