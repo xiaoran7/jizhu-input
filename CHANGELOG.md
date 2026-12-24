@@ -7,6 +7,7 @@
 ## [0.8.2] - 2026-12-23
 
 - Android 输入法将输入策略拆分为三级字段模式（`CHINESE_DEFAULT`、`LATIN_DEFAULT_SWITCHABLE`、`DIRECT_ONLY`）与独立的无痕学习标记（`noLearning`）：无痕浏览、联系人姓名和邮寄地址等普通文本框恢复中文拼音与离线听写，网址和邮箱字段默认英文并支持仅在当前字段切回中文而不改全局偏好，密码与数字类字段保持直接输入并隐藏中英/听写按钮；所有无痕字段跳过 `Rime.remember()`、改稿历史查询及 `selection.db` 持久化，工具栏区分直接输入、中英文与无痕状态，并补充 JUnit 4 单元测试。
+- 英文上下文跳过中英混输拆分并将含元音的非完整拼音串保留为英文首候选，混输命中时始终在第二位保留原文；收紧 `Composer::mixed` 对首字母大写前缀、1-2 字母词缀（如 `re-`、`de-`、`-er`）及双写辅音 `-ing` 后缀（如 `chatting`、`letting`）的拦截，并扩展 `englishCompound` 支持 `compoundSuffixes` 前缀匹配（如 `AICode`、`AIModel`）。
 - 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
 - 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。
 - Windows TSF `key_session()` 放行音量、媒体、锁定（NumLock/ScrollLock）、截屏、暂停、打印、休眠、浏览器和启动器等非输入按键，透传时不重置编辑器，保持当前拼音组词弹窗、成对中文引号及数字后小数点状态。

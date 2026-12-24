@@ -73,7 +73,11 @@ void testSortedTablesAndLookups() {
     // Verify englishCompound.
     assert(jizhu::englishCompound("openai"));
     assert(jizhu::englishCompound("worldai"));
+    assert(jizhu::englishCompound("aicode"));
+    assert(jizhu::englishCompound("aimodel"));
     assert(jizhu::englishCompound("helloworld"));
+    assert(!jizhu::englishCompound("aigongneng"));
+    assert(!jizhu::englishCompound("woaiaizhushou"));
     assert(!jizhu::englishCompound("short"));
     assert(!jizhu::englishCompound("notawordxyz"));
 
