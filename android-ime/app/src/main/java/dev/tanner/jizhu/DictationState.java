@@ -73,14 +73,18 @@ final class DictationState {
         return new ViewState(Visibility.GONE, false, Visibility.VISIBLE);
     }
 
-    static boolean shouldCancelOnStartInput(boolean restarting, boolean direct) {
-        return !restarting || direct;
+    static boolean isSameKnownField(InputPolicy.FieldKey previousField, InputPolicy.FieldKey currentField) {
+        return previousField != null && previousField.equals(currentField);
     }
 
-    static boolean shouldClearCompositionOnStartInput(boolean restarting, boolean direct,
+    static boolean shouldCancelOnStartInput(boolean restarting, boolean direct, boolean sameField) {
+        return !restarting || direct || !sameField;
+    }
+
+    static boolean shouldClearCompositionOnStartInput(boolean restarting, boolean direct, boolean sameField,
                                                       boolean hasRecording, boolean hasTranscript,
                                                       boolean policyChanged) {
-        return shouldCancelOnStartInput(restarting, direct)
+        return shouldCancelOnStartInput(restarting, direct, sameField)
                 || !isActive(hasRecording, hasTranscript)
                 || policyChanged;
     }

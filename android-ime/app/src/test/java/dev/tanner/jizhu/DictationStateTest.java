@@ -110,30 +110,82 @@ public class DictationStateTest {
         assertTrue(DictationState.isActive(true, true));
     }
 
-    @Test public void startInputCancellationGuardsRestartingNonDirectFields() {
+    @Test public void startInputCancellationGuardsRestartingSameNonDirectFields() {
         // New field always cancels dictation and clears composition.
-        assertTrue(DictationState.shouldCancelOnStartInput(false, false));
-        assertTrue(DictationState.shouldCancelOnStartInput(false, true));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, true, false, false));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, false, true, false));
+        assertTrue(DictationState.shouldCancelOnStartInput(false, false, true));
+        assertTrue(DictationState.shouldCancelOnStartInput(false, false, false));
+        assertTrue(DictationState.shouldCancelOnStartInput(false, true, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, true, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(false, false, true, false, true, false));
 
-        // Direct-only field always cancels dictation even when restarting.
-        assertTrue(DictationState.shouldCancelOnStartInput(true, true));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, true, false, false));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, false, true, false));
+        // Direct-only field always cancels dictation even when restarting on the same field.
+        assertTrue(DictationState.shouldCancelOnStartInput(true, true, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, true, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, true, true, false, true, false));
 
-        // Restarting a non-direct field skips cancelVoice().
-        assertFalse(DictationState.shouldCancelOnStartInput(true, false));
+        // Different or unknown field always cancels dictation even when restarting.
+        assertTrue(DictationState.shouldCancelOnStartInput(true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, true, false, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, false, true, false));
+
+        // Restarting the same known non-direct field skips cancelVoice().
+        assertFalse(DictationState.shouldCancelOnStartInput(true, false, true));
         // With unchanged policy, clear Rime composition only when no voice session is active.
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, false, false));
-        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, false));
-        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, false, true, false));
-        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, false));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, false, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, false, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, true, false));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, true, false));
 
-        // With changed policy, always clear Rime composition so Rime syncs the new policy.
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, true));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, false, true, true));
-        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, true));
+        // With changed policy on the same field, always clear Rime composition so Rime syncs the new policy.
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, false, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, false, true, true));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(true, false, true, true, true, true));
+    }
+
+    @Test public void restartingIntoDifferentOrUnknownFieldCancelsPendingDraft() {
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        InputPolicy.FieldKey fieldA = new InputPolicy.FieldKey("com.example.host", 101, "field_a");
+        InputPolicy.FieldKey sameAsA = new InputPolicy.FieldKey("com.example.host", 101, "field_a");
+        InputPolicy.FieldKey fieldBDiffId = new InputPolicy.FieldKey("com.example.host", 102, "field_a");
+        InputPolicy.FieldKey fieldBDiffName = new InputPolicy.FieldKey("com.example.host", 101, "field_b");
+        InputPolicy.FieldKey fieldBDiffPackage = new InputPolicy.FieldKey("com.example.other", 101, "field_a");
+
+        DictationState state = new DictationState();
+        state.snapshot("发给A字段的待确认草稿", 2, 6);
+
+        // Same known field on restartInput preserves the pending draft.
+        assertTrue(DictationState.isSameKnownField(fieldA, sameAsA));
+        assertFalse(DictationState.shouldCancelOnStartInput(
+                true, normal.directOnly(), DictationState.isSameKnownField(fieldA, sameAsA)));
+
+        // Reused host view reporting a different FieldKey during restartInput must cancel the draft
+        // so confirmVoice() cannot commit field A's draft into field B.
+        for (InputPolicy.FieldKey otherField : new InputPolicy.FieldKey[]{
+                fieldBDiffId, fieldBDiffName, fieldBDiffPackage, null}) {
+            boolean sameField = DictationState.isSameKnownField(fieldA, otherField);
+            assertFalse(sameField);
+            assertTrue(DictationState.shouldCancelOnStartInput(true, normal.directOnly(), sameField));
+            assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                    true, normal.directOnly(), sameField, false, true, false));
+        }
+
+        // Unknown previous field (e.g. after onFinishInput()) also cancels on restartInput.
+        assertFalse(DictationState.isSameKnownField(null, fieldA));
+        assertFalse(DictationState.isSameKnownField(null, null));
+        assertTrue(DictationState.shouldCancelOnStartInput(
+                true, normal.directOnly(), DictationState.isSameKnownField(null, fieldA)));
+        assertTrue(DictationState.shouldCancelOnStartInput(
+                true, normal.directOnly(), DictationState.isSameKnownField(null, null)));
+
+        // Cancelling clears draft text, selection, and returns view state to idle.
+        state.clear();
+        assertEquals("", state.text());
+        assertEquals(0, state.selectionStart());
+        assertEquals(0, state.selectionEnd());
+        ViewState idle = DictationState.viewState(false, false);
+        assertEquals(Visibility.GONE, idle.draftVisibility());
+        assertFalse(idle.draftEnabled());
+        assertEquals(Visibility.VISIBLE, idle.keysVisibility());
     }
 
     @Test public void restartingFromNormalToIncognitoSyncsRimeWhilePreservingDraftAndSelection() {
@@ -142,6 +194,7 @@ public class DictationStateTest {
                 InputType.TYPE_CLASS_TEXT, EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         InputPolicy latin = InputPolicy.classify(
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 0);
+        InputPolicy.FieldKey field = new InputPolicy.FieldKey("com.example.browser", 7, "search_box");
 
         assertFalse(normal.noLearning());
         assertTrue(incognito.noLearning());
@@ -151,12 +204,13 @@ public class DictationStateTest {
         DictationState state = new DictationState();
         state.snapshot("今天下午开会讨论", 2, 6);
 
-        // Normal -> incognito restart while editing transcript draft:
+        // Normal -> incognito restart on the same field while editing transcript draft:
         // do not cancel dictation, but clear composition so reset()/clearRime() syncs noLearning to Rime.
+        boolean sameField = DictationState.isSameKnownField(field, field);
         boolean normalToIncognito = !incognito.equals(normal);
-        assertFalse(DictationState.shouldCancelOnStartInput(true, incognito.directOnly()));
+        assertFalse(DictationState.shouldCancelOnStartInput(true, incognito.directOnly(), sameField));
         assertTrue(DictationState.shouldClearCompositionOnStartInput(
-                true, incognito.directOnly(), false, true, normalToIncognito));
+                true, incognito.directOnly(), sameField, false, true, normalToIncognito));
 
         // Draft text, selection, and editable review view state remain intact for continued editing.
         assertEquals("今天下午开会讨论", state.text());
@@ -169,13 +223,13 @@ public class DictationStateTest {
 
         // Incognito -> normal and Chinese -> Latin policy transitions also force Rime sync.
         assertTrue(DictationState.shouldClearCompositionOnStartInput(
-                true, normal.directOnly(), false, true, !normal.equals(incognito)));
+                true, normal.directOnly(), sameField, false, true, !normal.equals(incognito)));
         assertTrue(DictationState.shouldClearCompositionOnStartInput(
-                true, latin.directOnly(), false, true, !latin.equals(normal)));
+                true, latin.directOnly(), sameField, false, true, !latin.equals(normal)));
 
         // Unchanged policy during draft editing keeps active composition intact.
         assertFalse(DictationState.shouldClearCompositionOnStartInput(
-                true, incognito.directOnly(), false, true, !incognito.equals(incognito)));
+                true, incognito.directOnly(), sameField, false, true, !incognito.equals(incognito)));
     }
 
     @Test public void finishInputViewStopsRecordingWhenHiddenAndPreservesTranscriptDraft() {
