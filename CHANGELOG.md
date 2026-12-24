@@ -6,7 +6,7 @@
 
 ## [0.8.2] - 2026-12-23
 
-- Android 软键盘字母、符号、标点、回车与切换键改为 `ACTION_DOWN` 即时分发并在抬手或取消前维持按压态，补充 `KEYBOARD_TAP` 触觉反馈、可复用无焦点按键预览弹窗（密码输入自动跳过）以及容忍轻微位移的退格连删，保留空格横滑、Shift 点按/长按大写锁定和 TalkBack `performClick()` 路径，并新增纯 Java 单元测试覆盖状态机。
+- Android 软键盘字母、符号、标点、回车、切换键、Shift 与非横滑态空格改为 `ACTION_DOWN` 即时分发并在抬手或取消前维持按压态（组词态未滑动空格及其他按键按下时自动结算并取消 Shift 长按计时以避免双指连打倒置），采用自定义按键子类在按下阶段统一触发 `KEYBOARD_TAP` 触觉与点击音效并保留 TalkBack `performClick()` 路径，隐藏按键层时自动清理活跃按键与可复用无焦点预览弹窗（密码输入自动跳过），退格改用容忍轻微位移的连删状态机，并补充纯 Java 单元测试覆盖首行负坐标、小窗边界与空格/Shift 连打状态机。
 - 英文上下文跳过中英混输拆分并将含元音的非完整拼音串保留为英文首候选，混输命中时始终在第二位保留原文；收紧 `Composer::mixed` 对首字母大写前缀、1-2 字母词缀（如 `re-`、`de-`、`-er`）及双写辅音 `-ing` 后缀（如 `chatting`、`letting`）的拦截，并扩展 `englishCompound` 支持 `compoundSuffixes` 前缀匹配（如 `AICode`、`AIModel`）。
 - 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
 - 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。

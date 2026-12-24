@@ -8,6 +8,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.SoundEffectConstants;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ImageButton;
@@ -87,18 +88,70 @@ final class Ui {
                 surface(color, radius, strokeDp, strokeColor), surface(INK, radius));
     }
 
-    ImageButton iconButton(int resource, String description, int color, View.OnClickListener action) {
-        var button = new ImageButton(context);
+    static final class KeyButton extends Button {
+        private View.OnTouchListener touchHandler;
+
+        KeyButton(Context context) { super(context); }
+
+        void setTouchHandler(View.OnTouchListener handler) {
+            this.touchHandler = handler;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (touchHandler != null && touchHandler.onTouch(this, event)) {
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+
+        @Override public boolean performClick() {
+            return super.performClick();
+        }
+    }
+
+    static final class KeyImageButton extends ImageButton {
+        private View.OnTouchListener touchHandler;
+
+        KeyImageButton(Context context) { super(context); }
+
+        void setTouchHandler(View.OnTouchListener handler) {
+            this.touchHandler = handler;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (touchHandler != null && touchHandler.onTouch(this, event)) {
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+
+        @Override public boolean performClick() {
+            return super.performClick();
+        }
+    }
+
+    private void configureIconButton(ImageButton button, int resource, String description,
+                                     int color, View.OnClickListener action) {
         button.setImageResource(resource);
         button.setContentDescription(description);
         button.setBackground(ripple(color, 10));
         button.setPadding(0, 0, 0, 0);
         button.setOnClickListener(action);
+    }
+
+    ImageButton iconButton(int resource, String description, int color, View.OnClickListener action) {
+        var button = new ImageButton(context);
+        configureIconButton(button, resource, description, color, action);
         return button;
     }
 
-    Button button(String title, int color, int size, View.OnClickListener action) {
-        Button button = new Button(context);
+    KeyImageButton keyIconButton(int resource, String description, int color, View.OnClickListener action) {
+        var button = new KeyImageButton(context);
+        configureIconButton(button, resource, description, color, action);
+        return button;
+    }
+
+    private void configureButton(Button button, String title, int color, int size, View.OnClickListener action) {
         button.setAllCaps(false);
         button.setStateListAnimator(null);
         button.setText(title);
@@ -114,6 +167,17 @@ final class Ui {
         button.setBackground(ripple(color, color == INK ? 14 : 10));
         button.setTag(color);
         button.setOnClickListener(action);
+    }
+
+    Button button(String title, int color, int size, View.OnClickListener action) {
+        Button button = new Button(context);
+        configureButton(button, title, color, size, action);
+        return button;
+    }
+
+    KeyButton keyButton(String title, int color, int size, View.OnClickListener action) {
+        KeyButton button = new KeyButton(context);
+        configureButton(button, title, color, size, action);
         return button;
     }
 
@@ -129,10 +193,23 @@ final class Ui {
         void hide(View key);
     }
 
-    Runnable attachTouchDown(View view, View.OnClickListener action, KeyPreview preview) {
+    record ShiftHandle(Runnable reset, Runnable onOtherKeyDown) {}
+
+    private void setTouchHandler(View view, View.OnTouchListener handler) {
+        if (view instanceof KeyButton keyButton) {
+            keyButton.setTouchHandler(handler);
+        } else if (view instanceof KeyImageButton keyImageButton) {
+            keyImageButton.setTouchHandler(handler);
+        } else {
+            view.setOnTouchListener(handler);
+        }
+    }
+
+    Runnable attachTouchDown(View view, View.OnClickListener action, KeyPreview preview, Runnable beforeDown) {
         KeyTouch.TouchDownGate gate = new KeyTouch.TouchDownGate();
         view.setOnClickListener(clicked -> {
             if (!gate.shouldRunClick()) return;
+            if (beforeDown != null) beforeDown.run();
             clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             if (action != null) action.onClick(clicked);
         });
@@ -144,14 +221,16 @@ final class Ui {
                 if (preview != null) preview.hide(view);
             }
         };
-        view.setOnTouchListener((v, event) -> {
+        setTouchHandler(view, (v, event) -> {
             if (!v.isEnabled()) return false;
             int eventAction = event.getActionMasked();
             if (eventAction == MotionEvent.ACTION_DOWN) {
                 if (gate.onDown()) {
+                    if (beforeDown != null) beforeDown.run();
                     v.drawableHotspotChanged(event.getX(), event.getY());
                     v.setPressed(true);
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    v.playSoundEffect(SoundEffectConstants.CLICK);
                     if (preview != null) preview.show(v);
                     if (action != null) action.onClick(v);
                 }
@@ -164,12 +243,6 @@ final class Ui {
                 if (gate.onUp()) {
                     v.setPressed(false);
                     if (preview != null) preview.hide(v);
-                    gate.beginSuppressedClick();
-                    try {
-                        v.performClick();
-                    } finally {
-                        gate.endSuppressedClick();
-                    }
                 }
                 return true;
             }
@@ -189,16 +262,83 @@ final class Ui {
         return reset;
     }
 
-    void attachTouchHaptic(View view) {
-        view.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && v.isEnabled()) {
-                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+    ShiftHandle attachShiftKey(View view, Runnable onTap, Runnable onLongPress,
+                               int driftSlopPx, int longPressTimeoutMs, Runnable beforeDown) {
+        KeyTouch.ShiftKeyState state = new KeyTouch.ShiftKeyState();
+        int[] scheduledGen = {0};
+        Runnable longPress = () -> {
+            if (!view.isShown() || !view.isAttachedToWindow()) {
+                state.onCancel();
+                view.setPressed(false);
+                return;
+            }
+            if (!state.onLongPressTimeout(scheduledGen[0])) return;
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            onLongPress.run();
+        };
+        Runnable cancel = () -> {
+            view.removeCallbacks(longPress);
+            if (state.onCancel()) view.setPressed(false);
+        };
+        Runnable onOtherKeyDown = () -> {
+            if (state.onOtherKeyDown()) view.removeCallbacks(longPress);
+        };
+        view.setOnClickListener(clicked -> {
+            if (!state.shouldRunClick()) return;
+            if (beforeDown != null) beforeDown.run();
+            clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            onTap.run();
+        });
+        view.setOnLongClickListener(clicked -> {
+            if (!state.shouldRunClick()) return false;
+            if (beforeDown != null) beforeDown.run();
+            clicked.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            onLongPress.run();
+            return true;
+        });
+        setTouchHandler(view, (v, event) -> {
+            if (!v.isEnabled()) return false;
+            int eventAction = event.getActionMasked();
+            if (eventAction == MotionEvent.ACTION_DOWN) {
+                if (state.onDown()) {
+                    if (beforeDown != null) beforeDown.run();
+                    v.removeCallbacks(longPress);
+                    v.drawableHotspotChanged(event.getX(), event.getY());
+                    v.setPressed(true);
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    v.playSoundEffect(SoundEffectConstants.CLICK);
+                    onTap.run();
+                    scheduledGen[0] = state.generation();
+                    v.postDelayed(longPress, longPressTimeoutMs);
+                }
+                return true;
+            }
+            if (eventAction == MotionEvent.ACTION_MOVE) {
+                if (state.onMove(event.getX(), event.getY(), v.getWidth(), v.getHeight(), driftSlopPx)) {
+                    v.removeCallbacks(longPress);
+                    v.setPressed(false);
+                }
+                return state.isActive();
+            }
+            if (eventAction == MotionEvent.ACTION_UP) {
+                v.removeCallbacks(longPress);
+                if (state.onUp()) v.setPressed(false);
+                return true;
+            }
+            if (eventAction == MotionEvent.ACTION_CANCEL) {
+                cancel.run();
+                return true;
             }
             return false;
         });
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) { cancel.run(); }
+        });
+        return new ShiftHandle(cancel, onOtherKeyDown);
     }
 
-    Runnable attachRepeatingKey(View view, Runnable action, int driftSlopPx) {
+    Runnable attachRepeatingKey(View view, Runnable action, int driftSlopPx, Runnable beforeDown) {
         KeyTouch.RepeatKeyState state = new KeyTouch.RepeatKeyState();
         int[] scheduledGen = {0};
         Runnable repeat = new Runnable() {
@@ -220,19 +360,22 @@ final class Ui {
         };
         view.setOnClickListener(clicked -> {
             if (!state.shouldRunClick()) return;
+            if (beforeDown != null) beforeDown.run();
             clicked.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             action.run();
         });
-        view.setOnTouchListener((v, event) -> {
+        setTouchHandler(view, (v, event) -> {
             if (!v.isEnabled()) return false;
             int eventAction = event.getActionMasked();
             if (eventAction == MotionEvent.ACTION_DOWN) {
                 KeyTouch.RepeatAction down = state.onDown();
                 if (down.fire()) {
+                    if (beforeDown != null) beforeDown.run();
                     v.removeCallbacks(repeat);
                     v.drawableHotspotChanged(event.getX(), event.getY());
                     v.setPressed(down.pressed());
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    v.playSoundEffect(SoundEffectConstants.CLICK);
                     action.run();
                     if (down.nextDelayMs() >= 0) {
                         scheduledGen[0] = state.generation();
@@ -252,15 +395,7 @@ final class Ui {
             }
             if (eventAction == MotionEvent.ACTION_UP) {
                 v.removeCallbacks(repeat);
-                if (state.onUp()) {
-                    v.setPressed(false);
-                    state.beginSuppressedClick();
-                    try {
-                        v.performClick();
-                    } finally {
-                        state.endSuppressedClick();
-                    }
-                }
+                if (state.onUp()) v.setPressed(false);
                 return true;
             }
             if (eventAction == MotionEvent.ACTION_CANCEL) {

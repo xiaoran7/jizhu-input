@@ -50,7 +50,6 @@ final class KeyTouch {
 
     static final class TouchDownGate {
         private boolean active;
-        private boolean suppressClick;
 
         boolean onDown() {
             if (active) return false;
@@ -67,20 +66,11 @@ final class KeyTouch {
         boolean onCancel() {
             if (!active) return false;
             active = false;
-            suppressClick = false;
             return true;
         }
 
-        void beginSuppressedClick() {
-            suppressClick = true;
-        }
-
-        void endSuppressedClick() {
-            suppressClick = false;
-        }
-
         boolean shouldRunClick() {
-            return !suppressClick && !active;
+            return !active;
         }
 
         boolean isActive() {
@@ -89,7 +79,6 @@ final class KeyTouch {
 
         void reset() {
             active = false;
-            suppressClick = false;
         }
     }
 
@@ -102,7 +91,6 @@ final class KeyTouch {
     static final class RepeatKeyState {
         private boolean active;
         private boolean repeating;
-        private boolean suppressClick;
         private int generation;
 
         RepeatAction onDown() {
@@ -142,7 +130,6 @@ final class KeyTouch {
             if (!active && !repeating) return false;
             active = false;
             repeating = false;
-            suppressClick = false;
             generation++;
             return true;
         }
@@ -159,16 +146,122 @@ final class KeyTouch {
             return repeating;
         }
 
-        void beginSuppressedClick() {
-            suppressClick = true;
+        boolean shouldRunClick() {
+            return !active;
+        }
+    }
+
+    static final class ShiftKeyState {
+        private boolean active;
+        private boolean longPressPending;
+        private int generation;
+
+        boolean onDown() {
+            if (active) return false;
+            active = true;
+            longPressPending = true;
+            generation++;
+            return true;
         }
 
-        void endSuppressedClick() {
-            suppressClick = false;
+        boolean onMove(float x, float y, int width, int height, int driftSlop) {
+            if (!active || !longPressPending) return false;
+            if (isWithinDrift(x, y, width, height, driftSlop)) return false;
+            longPressPending = false;
+            generation++;
+            return true;
+        }
+
+        boolean onOtherKeyDown() {
+            if (!active || !longPressPending) return false;
+            longPressPending = false;
+            generation++;
+            return true;
+        }
+
+        boolean onLongPressTimeout(int expectedGeneration) {
+            if (!active || !longPressPending || expectedGeneration != generation) return false;
+            longPressPending = false;
+            return true;
+        }
+
+        boolean onUp() {
+            if (!active) return false;
+            active = false;
+            longPressPending = false;
+            generation++;
+            return true;
+        }
+
+        boolean onCancel() {
+            if (!active && !longPressPending) return false;
+            active = false;
+            longPressPending = false;
+            generation++;
+            return true;
+        }
+
+        int generation() {
+            return generation;
+        }
+
+        boolean isActive() {
+            return active;
+        }
+
+        boolean isLongPressPending() {
+            return longPressPending;
         }
 
         boolean shouldRunClick() {
-            return !suppressClick && !active;
+            return !active;
+        }
+    }
+
+    enum SpaceDownAction { NONE, DISPATCH_NOW, START_SLIDE }
+
+    static final class SpaceKeyState {
+        private enum Mode { IDLE, IMMEDIATE, SLIDING, SETTLED }
+        private Mode mode = Mode.IDLE;
+
+        SpaceDownAction onDown(boolean canSlide) {
+            if (mode != Mode.IDLE) return SpaceDownAction.NONE;
+            if (!canSlide) {
+                mode = Mode.IMMEDIATE;
+                return SpaceDownAction.DISPATCH_NOW;
+            }
+            mode = Mode.SLIDING;
+            return SpaceDownAction.START_SLIDE;
+        }
+
+        boolean isSlideActive() {
+            return mode == Mode.SLIDING;
+        }
+
+        boolean isActive() {
+            return mode != Mode.IDLE;
+        }
+
+        boolean settleOnOtherKeyDown(boolean hasSlid) {
+            if (mode != Mode.SLIDING || hasSlid) return false;
+            mode = Mode.SETTLED;
+            return true;
+        }
+
+        boolean onUp() {
+            if (mode == Mode.IDLE) return false;
+            mode = Mode.IDLE;
+            return true;
+        }
+
+        boolean onCancel() {
+            if (mode == Mode.IDLE) return false;
+            mode = Mode.IDLE;
+            return true;
+        }
+
+        boolean shouldRunClick() {
+            return mode == Mode.IDLE;
         }
     }
 }

@@ -20,18 +20,12 @@ public class KeyTouchTest {
         assertTrue(keyA.isActive());
         assertTrue(keyB.isActive());
 
-        // Lifting B first must suppress its synthesized click and not re-dispatch.
+        // Lifting B first must not re-dispatch.
         assertTrue(keyB.onUp());
-        keyB.beginSuppressedClick();
-        assertFalse(keyB.shouldRunClick());
-        keyB.endSuppressedClick();
         assertFalse(keyB.isActive());
 
-        // Lifting A second must also suppress its synthesized click.
+        // Lifting A second must not re-dispatch.
         assertTrue(keyA.onUp());
-        keyA.beginSuppressedClick();
-        assertFalse(keyA.shouldRunClick());
-        keyA.endSuppressedClick();
         assertFalse(keyA.isActive());
 
         assertEquals(List.of("a", "b"), dispatched);
@@ -48,18 +42,18 @@ public class KeyTouchTest {
         assertFalse(gate.onDown());
         assertFalse(gate.shouldRunClick());
 
-        // Touch up ends active state; suppressed performClick() does not double-fire.
+        // Touch up ends active state; subsequent TalkBack performClick() works normally.
         assertTrue(gate.onUp());
-        gate.beginSuppressedClick();
-        assertFalse(gate.shouldRunClick());
-        gate.endSuppressedClick();
-
-        // Subsequent TalkBack performClick() works normally.
         assertTrue(gate.shouldRunClick());
 
-        // Cancel also resets state cleanly for future taps and TalkBack clicks.
+        // Cancel and reset also clear active state cleanly for future taps and TalkBack clicks.
         assertTrue(gate.onDown());
         assertTrue(gate.onCancel());
+        assertFalse(gate.isActive());
+        assertTrue(gate.shouldRunClick());
+
+        assertTrue(gate.onDown());
+        gate.reset();
         assertFalse(gate.isActive());
         assertTrue(gate.shouldRunClick());
     }
@@ -126,11 +120,9 @@ public class KeyTouchTest {
         assertFalse(backInside.pressed());
         assertFalse(state.isRepeating());
 
-        // Lifting after drift still suppresses synthesized click so no extra delete occurs.
+        // Lifting after drift ends active state and re-enables TalkBack clicks without extra delete.
         assertTrue(state.onUp());
-        state.beginSuppressedClick();
-        assertFalse(state.shouldRunClick());
-        state.endSuppressedClick();
+        assertFalse(state.isActive());
         assertTrue(state.shouldRunClick());
     }
 
@@ -147,6 +139,92 @@ public class KeyTouchTest {
         assertFalse(state.isRepeating());
         assertFalse(state.onRepeatTick(gen).fire());
         assertTrue(state.shouldRunClick());
+    }
+
+    @Test public void spaceKeyNonComposingDispatchesOnDownAndPreservesRolloverOrder() {
+        var space = new KeyTouch.SpaceKeyState();
+        var keyW = new KeyTouch.TouchDownGate();
+        List<String> dispatched = new ArrayList<>();
+
+        // Non-composing ("hello world"): thumb 1 presses Space, thumb 2 presses 'w' before Space lifts.
+        assertEquals(KeyTouch.SpaceDownAction.DISPATCH_NOW, space.onDown(false));
+        dispatched.add(" ");
+        assertFalse(space.isSlideActive());
+        assertTrue(space.isActive());
+        assertFalse(space.shouldRunClick());
+
+        // Rollover onto 'w' does not settle an already-dispatched immediate space.
+        assertFalse(space.settleOnOtherKeyDown(false));
+        if (keyW.onDown()) dispatched.add("w");
+
+        // Lifting Space and 'w' must not double-fire.
+        assertTrue(space.onUp());
+        assertFalse(space.isActive());
+        assertTrue(space.shouldRunClick());
+        assertTrue(keyW.onUp());
+
+        assertEquals(List.of(" ", "w"), dispatched);
+    }
+
+    @Test public void spaceKeyComposingSettlesOnRolloverAndPreservesSliding() {
+        var space = new KeyTouch.SpaceKeyState();
+        List<String> dispatched = new ArrayList<>();
+
+        // Composing state: Space enters slide mode; thumb 2 presses 'w' before Space slides.
+        assertEquals(KeyTouch.SpaceDownAction.START_SLIDE, space.onDown(true));
+        assertTrue(space.isSlideActive());
+        assertTrue(space.settleOnOtherKeyDown(false));
+        dispatched.add(" ");
+        assertFalse(space.isSlideActive());
+        assertTrue(space.isActive());
+        dispatched.add("w");
+
+        // Subsequent settle or up must not fire space again.
+        assertFalse(space.settleOnOtherKeyDown(false));
+        assertTrue(space.onUp());
+        assertFalse(space.isActive());
+        assertEquals(List.of(" ", "w"), dispatched);
+
+        // Once sliding has started, another key down does not commit a space click.
+        assertEquals(KeyTouch.SpaceDownAction.START_SLIDE, space.onDown(true));
+        assertFalse(space.settleOnOtherKeyDown(true));
+        assertTrue(space.isSlideActive());
+        assertTrue(space.onCancel());
+        assertTrue(space.shouldRunClick());
+    }
+
+    @Test public void shiftKeyDispatchesOnDownCancelsLongPressOnChordAndSupportsCapsLock() {
+        var shift = new KeyTouch.ShiftKeyState();
+        assertTrue(shift.shouldRunClick());
+
+        // Hold Shift + press letter: toggles immediately on down, letter cancels pending Caps Lock.
+        assertTrue(shift.onDown());
+        int gen1 = shift.generation();
+        assertTrue(shift.isActive());
+        assertTrue(shift.isLongPressPending());
+        assertFalse(shift.shouldRunClick());
+        assertTrue(shift.onOtherKeyDown());
+        assertFalse(shift.isLongPressPending());
+        assertFalse(shift.onLongPressTimeout(gen1));
+        assertTrue(shift.onUp());
+        assertFalse(shift.isActive());
+        assertTrue(shift.shouldRunClick());
+
+        // Hold Shift alone until long-press timeout engages Caps Lock.
+        assertTrue(shift.onDown());
+        int gen2 = shift.generation();
+        assertFalse(shift.onMove(10f, 10f, 100, 100, 24));
+        assertTrue(shift.onLongPressTimeout(gen2));
+        assertFalse(shift.onLongPressTimeout(gen2));
+        assertTrue(shift.onUp());
+
+        // Far drift cancels pending long-press timeout.
+        assertTrue(shift.onDown());
+        int gen3 = shift.generation();
+        assertTrue(shift.onMove(-30f, 50f, 100, 100, 24));
+        assertFalse(shift.onLongPressTimeout(gen3));
+        assertTrue(shift.onCancel());
+        assertTrue(shift.shouldRunClick());
     }
 
     @Test public void passwordInputTypesAreDetectedAccurately() {
@@ -180,5 +258,31 @@ public class KeyTouchTest {
         var right = KeyTouch.previewPosition(986, 300, 90, 120, 130, 150, 18, 1080);
         assertEquals(950, right.x());
         assertEquals(132, right.y());
+    }
+
+    @Test public void previewPositionHandlesTopRowNegativeYAndNarrowWindow() {
+        // Top-row key in compact/landscape top bar produces negative y (relying on setClippingEnabled(false)).
+        var topRowMid = KeyTouch.previewPosition(320, 40, 80, 48, 92, 60, 6, 1080);
+        assertEquals(314, topRowMid.x());
+        assertEquals(-26, topRowMid.y());
+
+        // Top-row left-edge ('q') and right-edge ('p') still clamp x while preserving negative y.
+        var topRowLeft = KeyTouch.previewPosition(2, 32, 80, 48, 96, 60, 6, 1080);
+        assertEquals(0, topRowLeft.x());
+        assertEquals(-34, topRowLeft.y());
+
+        var topRowRight = KeyTouch.previewPosition(998, 32, 80, 48, 96, 60, 6, 1080);
+        assertEquals(984, topRowRight.x());
+        assertEquals(-34, topRowRight.y());
+
+        // Small/split-screen window narrower than popupWidth clamps x to 0 without going negative.
+        var narrowWindow = KeyTouch.previewPosition(40, 36, 48, 44, 120, 60, 6, 100);
+        assertEquals(0, narrowWindow.x());
+        assertEquals(-30, narrowWindow.y());
+
+        // Negative gap is treated as 0.
+        var negativeGap = KeyTouch.previewPosition(100, 50, 80, 48, 92, 60, -10, 1080);
+        assertEquals(94, negativeGap.x());
+        assertEquals(-10, negativeGap.y());
     }
 }

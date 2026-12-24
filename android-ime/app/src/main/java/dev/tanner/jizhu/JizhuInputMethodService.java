@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -85,13 +86,21 @@ public final class JizhuInputMethodService extends InputMethodService {
     private boolean shift;
     private boolean locked;
     private final ImeLayout.SpacebarGesture spacebar = new ImeLayout.SpacebarGesture();
+    private final KeyTouch.SpaceKeyState spaceKeyState = new KeyTouch.SpaceKeyState();
+    private Ui.KeyButton spaceKey;
     private final Runnable scrollPreedit = this::scrollPreeditToCaret;
     private int touchSlop;
     private PopupWindow keyPreviewPopup;
     private TextView keyPreviewText;
     private View keyPreviewAnchor;
     private final int[] keyPreviewLocation = new int[2];
-    private final List<Runnable> keyResetters = new ArrayList<>();
+    private final List<Runnable> letterRowResetters = new ArrayList<>();
+    private final List<Runnable> symbolRowResetters = new ArrayList<>();
+    private final List<Runnable> controlRowResetters = new ArrayList<>();
+    private Runnable[][] symbolKeyResetters;
+    private Runnable apostropheResetter;
+    private Runnable cancelShiftLongPress;
+    private final Runnable settlePendingKeys = () -> settleBeforeKeyDown(null);
     private final Ui.KeyPreview keyPreview = new Ui.KeyPreview() {
         @Override public void show(View key) { showKeyPreview(key); }
         @Override public void hide(View key) { hideKeyPreview(key); }
@@ -208,7 +217,13 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public View onCreateInputView() {
         cancelKeyInteractions();
-        keyResetters.clear();
+        letterRowResetters.clear();
+        symbolRowResetters.clear();
+        controlRowResetters.clear();
+        symbolKeyResetters = null;
+        apostropheResetter = null;
+        cancelShiftLongPress = null;
+        spaceKey = null;
         candidatePool.clear();
         activeCandidates = 0;
         var root = ui.column();
@@ -344,10 +359,28 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
     }
 
+    private void cancelResetters(List<Runnable> resetters) {
+        for (int i = 0; i < resetters.size(); i++) {
+            resetters.get(i).run();
+        }
+    }
+
     private void cancelKeyInteractions() {
         dismissKeyPreview();
-        for (int i = 0; i < keyResetters.size(); i++) {
-            keyResetters.get(i).run();
+        cancelResetters(letterRowResetters);
+        cancelResetters(symbolRowResetters);
+        cancelResetters(controlRowResetters);
+    }
+
+    private void settleBeforeKeyDown(View activeKey) {
+        if (activeKey != spaceKey && spaceKey != null
+                && spaceKeyState.settleOnOtherKeyDown(spacebar.isSliding())) {
+            spacebar.onCancel();
+            spaceKey.setPressed(false);
+            pressSpace();
+        }
+        if (activeKey != shiftKey && cancelShiftLongPress != null) {
+            cancelShiftLongPress.run();
         }
     }
 
@@ -361,84 +394,100 @@ public final class JizhuInputMethodService extends InputMethodService {
             LinearLayout line = ui.row();
             if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
             if (row == 2) {
-                apostropheKey = addTouchDownKey(line, "'", 1.5f, ROSE, true, v -> {
+                apostropheKey = addTouchDownKey(line, "'", 1.5f, ROSE, true, letterRowResetters, v -> {
                     if (state.active()) step('\'', -1);
                     else commit("'");
                 });
-                shiftKey = add(line, "↑", 1.2f, ROSE, v -> {
+                apostropheResetter = letterRowResetters.get(letterRowResetters.size() - 1);
+                shiftKey = addKey(line, "↑", 1.2f, ROSE, null);
+                shiftKey.setContentDescription("切换大小写");
+                int shiftDrift = Math.max(touchSlop * 2, ui.dp(KeyTouch.BACKSPACE_DRIFT_SLOP_DP));
+                Ui.ShiftHandle shiftHandle = ui.attachShiftKey(shiftKey, () -> {
                     shift = !shift;
                     locked = false;
                     updateShift();
-                });
-                shiftKey.setContentDescription("切换大小写");
-                shiftKey.setOnLongClickListener(v -> {
+                }, () -> {
                     shift = locked = true;
                     updateShift();
-                    return true;
-                });
-                ui.attachTouchHaptic(shiftKey);
+                }, shiftDrift, ViewConfiguration.getLongPressTimeout(), () -> settleBeforeKeyDown(shiftKey));
+                letterRowResetters.add(shiftHandle.reset());
+                cancelShiftLongPress = shiftHandle.onOtherKeyDown();
             }
             for (char keyChar : LETTERS[row].toCharArray()) {
-                Button key = addTouchDownKey(line, String.valueOf(keyChar), 1, PAPER, true,
+                Button key = addTouchDownKey(line, String.valueOf(keyChar), 1, PAPER, true, letterRowResetters,
                         v -> pressLetter((Button) v));
                 letterKeys[letterIndex++] = key;
             }
-            if (row == 2) addBackspace(line);
+            if (row == 2) addBackspace(line, letterRowResetters);
             letterRows.addView(line);
         }
 
         symbolRows = ui.column();
         symbolKeys = new Button[SYMBOLS.length][];
+        symbolKeyResetters = new Runnable[SYMBOLS.length][];
         for (int row = 0; row < SYMBOLS.length; row++) {
             LinearLayout line = ui.row();
             if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
             if (row == 2) {
-                moreSymbolsKey = addTouchDownKey(line, "#+=", 1.5f, ROSE, false, v -> {
+                moreSymbolsKey = addTouchDownKey(line, "#+=", 1.5f, ROSE, false, symbolRowResetters, v -> {
                     moreSymbols = !moreSymbols;
                     updateSymbolKeys();
                 });
             }
             String template = row == 1 ? MORE_SYMBOLS[1] : SYMBOLS[row];
             symbolKeys[row] = new Button[template.length()];
+            symbolKeyResetters[row] = new Runnable[template.length()];
             for (int col = 0; col < template.length(); col++) {
                 symbolKeys[row][col] = addTouchDownKey(line, String.valueOf(template.charAt(col)), 1, PAPER, true,
-                        v -> punctuation(((Button) v).getText().toString()));
+                        symbolRowResetters, v -> punctuation(((Button) v).getText().toString()));
+                symbolKeyResetters[row][col] = symbolRowResetters.get(symbolRowResetters.size() - 1);
             }
-            if (row == 2) addBackspace(line);
+            if (row == 2) addBackspace(line, symbolRowResetters);
             symbolRows.addView(line);
         }
 
         var controls = ui.row();
-        symbolsKey = addTouchDownKey(controls, "123", 1.5f, ROSE, false, v -> toggleSymbols());
-        langKey = addTouchDownKey(controls, "中", 1.25f, ROSE, false, v -> {
+        symbolsKey = addTouchDownKey(controls, "123", 1.5f, ROSE, false, controlRowResetters, v -> toggleSymbols());
+        langKey = addTouchDownKey(controls, "中", 1.25f, ROSE, false, controlRowResetters, v -> {
             if (!flushRaw()) return;
             preferChinese = !preferChinese;
             symbols = moreSymbols = shift = locked = false;
             updateKeyboard();
             reset();
         });
-        comma = addTouchDownKey(controls, ",", 1, PAPER, true, v -> punctuation(comma.getText().toString()));
-        var space = add(controls, "空格", 3.5f, PAPER, v -> {
-            if (!pending.isEmpty()) flushRaw();
-            else if (state.active() && state.words().length > 0) step(' ', 0);
-            else if (state.active()) submit(state.input() + " ", "");
-            else commit(" ");
+        comma = addTouchDownKey(controls, ",", 1, PAPER, true, controlRowResetters,
+                v -> punctuation(comma.getText().toString()));
+        spaceKey = addKey(controls, "空格", 3.5f, PAPER, v -> {
+            if (!spaceKeyState.shouldRunClick()) return;
+            settleBeforeKeyDown(spaceKey);
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            pressSpace();
         });
-        space.setTextColor(MUTED);
-        space.setOnTouchListener(this::slideSpace);
-        period = addTouchDownKey(controls, ".", 1, PAPER, true, v -> punctuation(period.getText().toString()));
-        enterKey = addTouchDownKey(controls, "", 1.85f, INK, false, v -> enter());
+        spaceKey.setTextColor(MUTED);
+        spaceKey.setTouchHandler(this::slideSpace);
+        Runnable resetSpace = () -> {
+            spacebar.onCancel();
+            if (spaceKeyState.onCancel()) spaceKey.setPressed(false);
+        };
+        spaceKey.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) { resetSpace.run(); }
+        });
+        controlRowResetters.add(resetSpace);
+        period = addTouchDownKey(controls, ".", 1, PAPER, true, controlRowResetters,
+                v -> punctuation(period.getText().toString()));
+        enterKey = addTouchDownKey(controls, "", 1.85f, INK, false, controlRowResetters, v -> enter());
 
         keys.addView(letterRows);
         keys.addView(symbolRows);
         keys.addView(controls);
     }
 
-    private void addBackspace(LinearLayout line) {
-        var back = ui.iconButton(R.drawable.ic_backspace, "退格", ROSE, null);
+    private void addBackspace(LinearLayout line, List<Runnable> resetters) {
+        var back = ui.keyIconButton(R.drawable.ic_backspace, "退格", ROSE, null);
         back.setBackground(ui.ripple(ROSE, 10, 1, BORDER));
         int driftSlop = Math.max(touchSlop * 2, ui.dp(KeyTouch.BACKSPACE_DRIFT_SLOP_DP));
-        keyResetters.add(ui.attachRepeatingKey(back, this::backspace, driftSlop));
+        resetters.add(ui.attachRepeatingKey(back, this::backspace, driftSlop, settlePendingKeys));
         line.addView(back, ui.cell(1.5f, keyHeight()));
     }
 
@@ -494,6 +543,9 @@ public final class JizhuInputMethodService extends InputMethodService {
                     key.setText(String.valueOf(chars.charAt(col)));
                     if (key.getVisibility() != View.VISIBLE) key.setVisibility(View.VISIBLE);
                 } else if (key.getVisibility() != View.GONE) {
+                    if (symbolKeyResetters != null && symbolKeyResetters[row][col] != null) {
+                        symbolKeyResetters[row][col].run();
+                    }
                     key.setVisibility(View.GONE);
                 }
             }
@@ -501,6 +553,15 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void updateKeyboard() {
+        if (symbols && letterRows.getVisibility() != View.GONE) {
+            cancelResetters(letterRowResetters);
+        }
+        if (!symbols && symbolRows.getVisibility() != View.GONE) {
+            cancelResetters(symbolRowResetters);
+        }
+        if (!chinese() && apostropheKey.getVisibility() != View.GONE && apostropheResetter != null) {
+            apostropheResetter.run();
+        }
         letterRows.setVisibility(symbols ? View.GONE : View.VISIBLE);
         symbolRows.setVisibility(symbols ? View.VISIBLE : View.GONE);
         apostropheKey.setVisibility(chinese() ? View.VISIBLE : View.GONE);
@@ -512,31 +573,67 @@ public final class JizhuInputMethodService extends InputMethodService {
         updateControls();
     }
 
+    private void pressSpace() {
+        if (!pending.isEmpty()) flushRaw();
+        else if (state.active() && state.words().length > 0) step(' ', 0);
+        else if (state.active()) submit(state.input() + " ", "");
+        else commit(" ");
+    }
+
+    private void applySpaceSteps(int steps) {
+        if (steps == 0 || engineVersion == null || !state.active()) return;
+        int direction = steps < 0 ? Rime.LEFT : Rime.RIGHT;
+        for (int i = 0; i < Math.abs(steps); i++) {
+            state = Rime.step(direction, -1);
+        }
+        refresh();
+    }
+
     private boolean slideSpace(View key, MotionEvent event) {
+        if (!key.isEnabled()) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        }
-        if (engineVersion == null || !state.active() || !pending.isEmpty()) return false;
-        if (action == MotionEvent.ACTION_DOWN) {
-            spacebar.onDown(event.getX());
+            boolean canSlide = engineVersion != null && state.active() && pending.isEmpty();
+            KeyTouch.SpaceDownAction down = spaceKeyState.onDown(canSlide);
+            if (down == KeyTouch.SpaceDownAction.NONE) return true;
+            settleBeforeKeyDown(key);
+            key.drawableHotspotChanged(event.getX(), event.getY());
             key.setPressed(true);
-        } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
-            var update = spacebar.onMoveOrUp(event.getX(), event.getY(), key.getHeight(),
-                    touchSlop, ui.dp(14), action == MotionEvent.ACTION_UP);
-            if (update.steps() != 0) {
-                int direction = update.steps() < 0 ? Rime.LEFT : Rime.RIGHT;
-                for (int i = 0; i < Math.abs(update.steps()); i++) {
-                    state = Rime.step(direction, -1);
-                }
-                refresh();
+            key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            key.playSoundEffect(SoundEffectConstants.CLICK);
+            if (down == KeyTouch.SpaceDownAction.DISPATCH_NOW) {
+                pressSpace();
+            } else {
+                spacebar.onDown(event.getX());
             }
-            if (update.click()) key.performClick();
-        } else if (action == MotionEvent.ACTION_CANCEL) {
-            spacebar.onCancel();
+            return true;
         }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) key.setPressed(false);
-        return true;
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (spaceKeyState.isSlideActive()) {
+                var update = spacebar.onMoveOrUp(event.getX(), event.getY(), key.getHeight(),
+                        touchSlop, ui.dp(14), false);
+                applySpaceSteps(update.steps());
+            }
+            return spaceKeyState.isActive();
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            boolean click = false;
+            if (spaceKeyState.isSlideActive()) {
+                var update = spacebar.onMoveOrUp(event.getX(), event.getY(), key.getHeight(),
+                        touchSlop, ui.dp(14), true);
+                applySpaceSteps(update.steps());
+                click = update.click();
+            }
+            if (spaceKeyState.onUp()) key.setPressed(false);
+            if (click) pressSpace();
+            return true;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            spacebar.onCancel();
+            if (spaceKeyState.onCancel()) key.setPressed(false);
+            return true;
+        }
+        return false;
     }
 
     private boolean isLandscape() {
@@ -548,9 +645,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         return ImeLayout.keyHeightDp(config.orientation == Configuration.ORIENTATION_LANDSCAPE, config.screenHeightDp);
     }
 
-    private Button add(LinearLayout line, String title, float weight, int color, View.OnClickListener click) {
+    private Ui.KeyButton addKey(LinearLayout line, String title, float weight, int color, View.OnClickListener click) {
         int size = title.length() == 1 ? 21 : 15;
-        Button key = ui.button(title, color, size, click);
+        Ui.KeyButton key = ui.keyButton(title, color, size, click);
         if (color == PAPER) key.setElevation(ui.dp(1));
         if (color != INK) key.setBackground(ui.ripple(color, 10, 1, BORDER));
         line.addView(key, ui.cell(weight, keyHeight()));
@@ -558,9 +655,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private Button addTouchDownKey(LinearLayout line, String title, float weight, int color,
-                                   boolean preview, View.OnClickListener click) {
-        Button key = add(line, title, weight, color, null);
-        keyResetters.add(ui.attachTouchDown(key, click, preview ? keyPreview : null));
+                                   boolean preview, List<Runnable> resetters, View.OnClickListener click) {
+        Ui.KeyButton key = addKey(line, title, weight, color, null);
+        resetters.add(ui.attachTouchDown(key, click, preview ? keyPreview : null, settlePendingKeys));
         return key;
     }
 
