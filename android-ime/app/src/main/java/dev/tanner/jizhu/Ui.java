@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.SpannableString;
 import android.text.style.ImageSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -34,6 +35,29 @@ final class Ui {
 
     int dp(int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
+    }
+
+    float fontScale() {
+        return context.getResources().getConfiguration().fontScale;
+    }
+
+    void applyImeTextSize(TextView view, int nominalSp, int containerHeightDp) {
+        view.setIncludeFontPadding(false);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_DIP,
+                ImeLayout.boundedTextSizeDp(nominalSp, fontScale(), containerHeightDp));
+    }
+
+    void applyImeAutoSize(TextView view, int nominalSp, int containerHeightDp) {
+        view.setIncludeFontPadding(false);
+        view.setMaxLines(1);
+        view.setHorizontallyScrolling(false);
+        int maxDp = ImeLayout.autoSizeMaxTextSizeDp(nominalSp, fontScale(), containerHeightDp);
+        int minDp = ImeLayout.autoSizeMinTextSizeDp(maxDp);
+        if (maxDp > minDp) {
+            view.setAutoSizeTextTypeUniformWithConfiguration(minDp, maxDp, 1, TypedValue.COMPLEX_UNIT_DIP);
+        } else {
+            view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, maxDp);
+        }
     }
 
     LinearLayout row() {
@@ -65,6 +89,15 @@ final class Ui {
         label.setText(text);
         label.setTextColor(INK);
         label.setTextSize(size);
+        label.setGravity(Gravity.CENTER_VERTICAL);
+        return label;
+    }
+
+    TextView imeLabel(String text, int nominalSp, int containerHeightDp) {
+        TextView label = new TextView(context);
+        label.setText(text);
+        label.setTextColor(INK);
+        applyImeTextSize(label, nominalSp, containerHeightDp);
         label.setGravity(Gravity.CENTER_VERTICAL);
         return label;
     }
@@ -162,13 +195,11 @@ final class Ui {
         return button;
     }
 
-    private void configureButton(Button button, String title, int color, int size, View.OnClickListener action) {
+    private void configureButtonBase(Button button, String title, int color, View.OnClickListener action) {
         button.setAllCaps(false);
         button.setStateListAnimator(null);
         button.setText(title);
-        button.setSingleLine();
         button.setTextColor(color == INK ? PAPER : INK);
-        button.setTextSize(size);
         button.setTypeface(Typeface.SANS_SERIF);
         button.setMinWidth(0);
         button.setMinHeight(0);
@@ -180,15 +211,46 @@ final class Ui {
         button.setOnClickListener(action);
     }
 
+    private void configureButton(Button button, String title, int color, int size, View.OnClickListener action) {
+        configureButtonBase(button, title, color, action);
+        button.setSingleLine();
+        button.setTextSize(size);
+    }
+
+    private void configureImeButton(Button button, String title, int color, int nominalSp,
+                                    int containerHeightDp, boolean autoSize, View.OnClickListener action) {
+        configureButtonBase(button, title, color, action);
+        if (autoSize) {
+            applyImeAutoSize(button, nominalSp, containerHeightDp);
+        } else {
+            button.setSingleLine();
+            applyImeTextSize(button, nominalSp, containerHeightDp);
+        }
+    }
+
     Button button(String title, int color, int size, View.OnClickListener action) {
         Button button = new Button(context);
         configureButton(button, title, color, size, action);
         return button;
     }
 
-    KeyButton keyButton(String title, int color, int size, View.OnClickListener action) {
+    Button imeButton(String title, int color, int nominalSp, int containerHeightDp, View.OnClickListener action) {
+        Button button = new Button(context);
+        configureImeButton(button, title, color, nominalSp, containerHeightDp, false, action);
+        return button;
+    }
+
+    Button imeAutoSizeButton(String title, int color, int nominalSp, int containerHeightDp,
+                             View.OnClickListener action) {
+        Button button = new Button(context);
+        configureImeButton(button, title, color, nominalSp, containerHeightDp, true, action);
+        return button;
+    }
+
+    KeyButton imeKeyButton(String title, int color, int nominalSp, int containerHeightDp,
+                           View.OnClickListener action) {
         KeyButton button = new KeyButton(context);
-        configureButton(button, title, color, size, action);
+        configureImeButton(button, title, color, nominalSp, containerHeightDp, true, action);
         return button;
     }
 

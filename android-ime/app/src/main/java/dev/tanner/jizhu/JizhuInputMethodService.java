@@ -273,10 +273,13 @@ public final class JizhuInputMethodService extends InputMethodService {
         });
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xfff5f9ff, 0xffe8effd, 0xfff6f6ff}));
+        boolean landscape = isLandscape();
+        int toolbarHeightDp = ImeLayout.toolbarHeightDp(landscape);
+        int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
         draft = new EditText(this);
         draft.setShowSoftInputOnFocus(false);
         draft.setSaveEnabled(false);
-        draft.setTextSize(18);
+        ui.applyImeTextSize(draft, 18, candidateHeightDp);
         draft.setTextColor(INK);
         draft.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
         draft.setMaxLines(3);
@@ -284,11 +287,10 @@ public final class JizhuInputMethodService extends InputMethodService {
         draft.setVisibility(View.GONE);
         applyDraftState();
         root.addView(draft, -1, -2);
-        boolean landscape = isLandscape();
         toolbar = ui.row();
         toolbar.setPadding(ui.dp(8), 0, ui.dp(4), 0);
-        initToolbar();
-        root.addView(toolbar, -1, ui.dp(ImeLayout.toolbarHeightDp(landscape)));
+        initToolbar(landscape);
+        root.addView(toolbar, -1, ui.dp(toolbarHeightDp));
         candidateStrip = new CandidateStrip(ui, root, landscape, key -> step(key, -1), this::reset);
         keys = ui.column();
         keys.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
@@ -296,13 +298,15 @@ public final class JizhuInputMethodService extends InputMethodService {
             @Override public void onViewDetachedFromWindow(View v) { cancelKeyInteractions(); }
         });
         root.addView(keys);
-        keyPreview = new KeyPreviewPopup(ui, keys, () -> passwordField);
+        int keyHeightDp = keyHeight();
+        keyPreview = new KeyPreviewPopup(ui, keys, keyHeightDp, () -> passwordField);
         initKeys();
-        panel = new Symbols(ui, this::punctuation, () -> {
+        int panelHeightDp = toolbarHeightDp + 4 * (keyHeightDp + 6);
+        panel = new Symbols(ui, panelHeightDp, this::punctuation, () -> {
             showingPanel = false;
             refresh();
         });
-        int height = ui.dp(ImeLayout.toolbarHeightDp(landscape)) + 4 * (ui.dp(keyHeight()) + 2 * ui.dp(3));
+        int height = ui.dp(toolbarHeightDp) + 4 * (ui.dp(keyHeightDp) + 2 * ui.dp(3));
         root.addView(panel.root, -1, height);
         updateKeyboard();
         refresh();
@@ -364,7 +368,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 cancelShiftLongPress = shiftHandle.onOtherKeyDown();
             }
             for (char keyChar : LETTERS[row].toCharArray()) {
-                Button key = ui.keyButton("", KEY, 21, null);
+                Button key = ui.imeKeyButton("", KEY, 21, keyHeight(), null);
                 hints.add(hinted(line, key, letterRowResetters, v -> pressLetter(keyChar)));
                 letterKeys[letterIndex++] = key;
             }
@@ -406,7 +410,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 v -> openPanel(chineseMarks() ? Symbols.Category.CHINESE : Symbols.Category.ENGLISH));
         symbolsKey = addTouchDownKey(controls, "123", ImeLayout.SYMBOLS_KEY_WEIGHT, ACTION, false,
                 controlRowResetters, v -> toggleSymbols());
-        comma = ui.keyButton(",", KEY, 21, null);
+        comma = ui.imeKeyButton(",", KEY, 21, keyHeight(), null);
         period = hinted(controls, comma, controlRowResetters, v -> punctuation(comma.getText().toString()));
         spaceKey = addKey(controls, "", ImeLayout.SPACE_KEY_WEIGHT, KEY, v -> {
             if (!spaceKeyState.shouldRunClick()) return;
@@ -468,9 +472,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         cell.setElevation(ui.dp(1));
         key.setBackground(ui.ripple(0, 7));
         cell.addView(key, -1, -1);
-        var hint = ui.label("", isLandscape() ? 8 : 10);
+        boolean landscape = isLandscape();
+        var hint = ui.imeLabel("", landscape ? 8 : 10, landscape ? 13 : 16);
         hint.setTextColor(0xff9298a5);
-        hint.setIncludeFontPadding(false);
         hint.setGravity(Gravity.CENTER);
         cell.addView(hint, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
         resetters.add(ui.attachHintedKey(key, tap, keyPreview, settlePendingKeys));
@@ -645,11 +649,12 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private Ui.KeyButton addKey(LinearLayout line, String title, float weight, int color, View.OnClickListener click) {
         int size = title.length() == 1 ? 21 : 15;
-        Ui.KeyButton key = ui.keyButton(title, color, size, click);
+        int heightDp = keyHeight();
+        Ui.KeyButton key = ui.imeKeyButton(title, color, size, heightDp, click);
         key.setTextColor(TEXT);
         key.setElevation(ui.dp(1));
         key.setBackground(ui.ripple(color, 7));
-        line.addView(key, ui.cell(weight, keyHeight()));
+        line.addView(key, ui.cell(weight, heightDp));
         return key;
     }
 
@@ -1011,26 +1016,27 @@ public final class JizhuInputMethodService extends InputMethodService {
         candidateStrip.finish();
     }
 
-    private void initToolbar() {
-        var dream = ui.button("✦", 0, 24, v -> openSettings(true));
+    private void initToolbar(boolean landscape) {
+        int toolSizeDp = landscape ? 38 : 43;
+        var dream = ui.imeAutoSizeButton("✦", 0, 24, toolSizeDp, v -> openSettings(true));
         dream.setContentDescription("梦游设置");
         dream.setTextColor(0xffffffff);
         dream.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xffba99ff, 0xff90acff, 0xff7eddff}));
         ((GradientDrawable) dream.getBackground()).setShape(GradientDrawable.OVAL);
         tool(dream);
-        modeLabel = ui.button("", 0, 16, v -> switchLanguage());
+        modeLabel = ui.imeAutoSizeButton("", 0, 16, toolSizeDp, v -> switchLanguage());
         modeLabel.setContentDescription("切换中英文");
         tool(modeLabel);
         tool(ui.iconButton(R.drawable.ic_settings, "设置", 0, v -> openSettings(false)));
         tool(ui.iconButton(R.drawable.ic_keyboard, "切换键盘", 0,
                 v -> getSystemService(InputMethodManager.class).showInputMethodPicker()));
-        var face = ui.button("☺︎", 0, 24, v -> openPanel(Symbols.Category.EMOJI));
+        var face = ui.imeAutoSizeButton("☺︎", 0, 24, toolSizeDp, v -> openPanel(Symbols.Category.EMOJI));
         face.setContentDescription("表情");
         tool(face);
         voiceButton = ui.iconButton(R.drawable.ic_mic, "离线听写", 0, v -> startVoice());
         tool(voiceButton);
-        var hide = ui.button("﹀", 0, 18, v -> requestHideSelf(0));
+        var hide = ui.imeAutoSizeButton("﹀", 0, 18, toolSizeDp, v -> requestHideSelf(0));
         hide.setContentDescription("收起键盘");
         tool(hide);
     }
