@@ -6,6 +6,7 @@
 
 ## [0.8.2] - 2026-12-23
 
+- 修复 `Composer::move` 重开已确认分段前提前将 Rime 光标重置到末尾导致 `segmentCaret_` 被覆写、光标绘制错位及段首退格误删字母的问题，并补充回归测试接入 Windows 构建校验。
 - 英文上下文跳过中英混输拆分并将含元音的非完整拼音串保留为英文首候选，混输命中时始终在第二位保留原文；收紧 `Composer::mixed` 对首字母大写前缀、1-2 字母词缀（如 `re-`、`de-`、`-er`）及双写辅音 `-ing` 后缀（如 `chatting`、`letting`）的拦截，并扩展 `englishCompound` 支持 `compoundSuffixes` 前缀匹配（如 `AICode`、`AIModel`）。
 - 修复 `listVoiceEvents` 在同毫秒、同 `event_type` 条件下依赖 SQLite `rowid` 插入顺序的问题，改为按 `event_id ASC` 决胜，确保断网补传顺序不同时返回一致序列。
 - 严格校验 `occurred_at`/`occurred_at_ms`、`started_at`/`started_at_ms`、`as_of`/`as_of_ms` 成对时间字段一致性，并在训练样本生成中要求 `half_life_days` 为有限正数，冲突或非法类型返回 HTTP 400 且不写入数据库。

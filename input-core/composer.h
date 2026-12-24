@@ -78,8 +78,8 @@ public:
             readPreedit();
             // Rime only looks up letters up to its caret. Keep the full page when
             // moving inside the same suffix, including any pages already fetched.
-            api_->set_caret_pos(session_, raw_.size());
             if (segmentStart_ != previous) refresh();
+            else api_->set_caret_pos(session_, raw_.size());
         }
     }
 
