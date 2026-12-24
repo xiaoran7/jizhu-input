@@ -24,6 +24,13 @@ LayoutRect toLayoutRect(const RECT& rect) {
     return {rect.left, rect.top, rect.right, rect.bottom};
 }
 
+WPARAM hitTarget(const std::vector<std::pair<RECT, WPARAM>>& targets, POINT point) {
+    for (const auto& [box, key] : targets) {
+        if (PtInRect(&box, point)) return key;
+    }
+    return 0;
+}
+
 UINT queryPopupDpi(HMONITOR monitor, HWND field, HWND popup) {
     const UINT fieldDpi = field ? GetDpiForWindow(field) : 0;
     const bool perMonitorAware =
@@ -316,19 +323,20 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
         }
         return 0;
     }
-    if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONUP ||
+    if (message == WM_SETCURSOR && LOWORD(l) == HTCLIENT && IsWindowVisible(window)) {
+        POINT point{};
+        WPARAM hit = 0;
+        if (GetCursorPos(&point) && ScreenToClient(window, &point)) {
+            hit = hitTarget(editor->targets_, point);
+        }
+        SetCursor(LoadCursorW(nullptr, hit ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
+    if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP ||
          message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) && IsWindowVisible(window)) {
         POINT point{short(LOWORD(l)), short(HIWORD(l))};
-        WPARAM hit = 0;
-        if (message != WM_MOUSELEAVE) {
-            for (const auto& [box, key] : editor->targets_) {
-                if (PtInRect(&box, point)) {
-                    hit = key;
-                    break;
-                }
-            }
-        }
-        if (message == WM_LBUTTONDOWN) {
+        WPARAM hit = message == WM_MOUSELEAVE ? 0 : hitTarget(editor->targets_, point);
+        if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
             if (hit) {
                 editor->pressed_ = hit;
                 SetCapture(window);
@@ -367,9 +375,10 @@ void Editor::display(const std::wstring& status, const std::wstring& hint, std::
     status_ = status;
     hint_ = hint;
     status_caret_ = caret;
-    hover_ = pressed_ = 0;
+    pressed_ = 0;
     if (popup_ && GetCapture() == popup_) ReleaseCapture();
     if (!composing() && status.empty() && caret == std::wstring::npos) {
+        hover_ = 0;
         anchor_ = {};
         has_anchor_ = false;
         wheel_ = 0;
@@ -384,6 +393,7 @@ void Editor::display(const std::wstring& status, const std::wstring& hint, std::
         }
         return;
     }
+    if (!text_.empty()) hover_ = 0;
     draw();
     if (popup_ && status.empty() && caret == std::wstring::npos) SetTimer(popup_, focusTimer, 150, nullptr);
 }
@@ -460,20 +470,44 @@ void Editor::draw(bool raise) {
     const int limit = popupLayoutLimit(work, scale, shadow);
     std::wstring label;
     SIZE size{};
-    targets_.clear();
-    auto bitmap = text_.empty()
-                      ? render(status_, status_caret_, hint_, view_, hover_, scale, limit, size, label, targets_)
-                      : render(wide(text_), std::wstring::npos, L"上屏失败    空格重试    Esc 取消", {}, 0, scale, limit,
-                               size, label, targets_);
+    auto renderPopup = [&](WPARAM hover) {
+        targets_.clear();
+        auto frame = text_.empty()
+                         ? render(status_, status_caret_, hint_, view_, hover, scale, limit, size, label, targets_)
+                         : render(wide(text_), std::wstring::npos, L"上屏失败    空格重试    Esc 取消", {}, 0, scale,
+                                  limit, size, label, targets_);
+        size.cx = std::min(size.cx, area.right - area.left);
+        size.cy = std::min(size.cy, area.bottom - area.top);
+        return frame;
+    };
+    auto bitmap = renderPopup(hover_);
     if (!bitmap) {
+        hover_ = 0;
         ShowWindow(popup_, SW_HIDE);
         return;
     }
-    size.cx = std::min(size.cx, area.right - area.left);
-    size.cy = std::min(size.cy, area.bottom - area.top);
     const LayoutPoint originPoint =
         computePopupOrigin(resolved.anchor, resolved.caretHeight, size.cx, size.cy, work, scale, shadow);
     POINT target{originPoint.x, originPoint.y};
+    if (raise) {
+        WPARAM nextHover = 0;
+        if (text_.empty() && hasCursorPos) {
+            POINT client{cursorPos.x - target.x, cursorPos.y - target.y};
+            if (client.x >= 0 && client.x < size.cx && client.y >= 0 && client.y < size.cy) {
+                nextHover = hitTarget(targets_, client);
+            }
+        }
+        if (nextHover != hover_) {
+            hover_ = nextHover;
+            DeleteObject(bitmap);
+            bitmap = renderPopup(hover_);
+            if (!bitmap) {
+                hover_ = 0;
+                ShowWindow(popup_, SW_HIDE);
+                return;
+            }
+        }
+    }
     HDC source = CreateCompatibleDC(nullptr);
     auto old = SelectObject(source, bitmap);
     POINT origin{};
@@ -484,9 +518,17 @@ void Editor::draw(bool raise) {
     if (frame_) DeleteObject(frame_);
     frame_ = bitmap;
     SetWindowTextW(popup_, label.c_str());
-    if (!updated) ShowWindow(popup_, SW_HIDE);
-    else if (raise || !IsWindowVisible(popup_)) {
-        SetWindowPos(popup_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    if (!updated) {
+        hover_ = 0;
+        ShowWindow(popup_, SW_HIDE);
+    } else {
+        if (raise || !IsWindowVisible(popup_)) {
+            SetWindowPos(popup_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        }
+        if (raise && hover_) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, popup_, 0};
+            TrackMouseEvent(&track);
+        }
     }
 }
 }  // namespace jizhu
