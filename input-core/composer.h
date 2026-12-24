@@ -247,8 +247,16 @@ private:
                 auto token = lower.substr(offset, n);
                 if (!english(token)) continue;
                 auto word = std::string_view(raw_).substr(offset, n);
-                // Guard lowercase full-syllable pinyin and adaptiveWords while allowing explicit capitalized mixed input.
-                if (word == token && (fullPinyin || n < 3 || containsSorted(adaptiveWords, token))) continue;
+                const bool plain = word == token || (front && word.substr(1) == token.substr(1));
+                // Guard lowercase and TitleCase prefix matches against full-syllable pinyin,
+                // short affixes, adaptiveWords, and consonant-doubled -ing suffixes.
+                if (plain) {
+                    if (fullPinyin || n < 3 || lower.size() - n < 3 ||
+                        containsSorted(adaptiveWords, token)) continue;
+                    if (front && lower.size() - n == 4 &&
+                        std::string_view("aeiou").find(token.back()) == std::string_view::npos &&
+                        lower[n] == token.back() && lower.substr(n + 1) == "ing") continue;
+                }
                 auto result = join(offset, n);
                 if (!result.empty()) return result;
             }
@@ -316,19 +324,36 @@ private:
                     ((upper || !fullPinyin) && englishCompound(lower));
         auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_, fullPinyin);
         bool englishTypo = extra.kind == "english";
-        auto combination = word || englishTypo || lower.size() > 64 ? "" : mixed(lower, fullPinyin);
+        auto combination = englishContext_ || word || englishTypo || lower.size() > 64
+                               ? ""
+                               : mixed(lower, fullPinyin);
+        Prediction predicted;
+        if (!englishTypo) {
+            predicted = history.predict(raw_);
+            if (predicted.exact.text.empty() && !extra.spelling.empty() &&
+                (extra.preferred || predicted.alternative.text.empty())) {
+                auto learned = history.predict(extra.spelling).exact;
+                extra.text = learned.text.empty() ? translate(extra.spelling) : learned.text;
+                if (extra.text.empty()) extra.preferred = false;
+            }
+        }
+        auto& [exact, alternative] = predicted;
         bool literal = false;
         if (!combination.empty()) {
             preedit_ = raw_;
             add({combination, "mixed", raw_}, true);
-            if (upper) add({raw_, "english", raw_}, false);
+            add({raw_, "english", raw_}, false);
         } else {
+            const bool englishFallback =
+                englishContext_ && !fullPinyin && lower.find_first_of("aeiou") != std::string::npos;
+            const bool englishLike =
+                !word && !upper && !englishTypo && (englishFallback || looksEnglish(lower, fullPinyin));
             literal = word || upper || englishTypo ||
-                      (!extra.preferred && (choices_.empty() || looksEnglish(lower, fullPinyin)));
+                      (!extra.preferred && (choices_.empty() || englishLike));
             if (literal) {
                 add({raw_, "english", raw_}, true);
                 preedit_ = raw_;
-            } else if (shortWord) {
+            } else if (shortWord || englishLike) {
                 add({raw_, "english", raw_}, false);
             }
             if (englishTypo) {
@@ -336,7 +361,6 @@ private:
                 return;
             }
         }
-        auto [exact, alternative] = history.predict(raw_);
         if (!exact.text.empty()) {
             if (!combination.empty()) {
                 if (exact.text != combination) add(exact, exact.preferred && !upper);
@@ -345,12 +369,11 @@ private:
                 add(exact, !literal || preferChinese);
             }
             if (!literal && alternative.kind == "completion") add(alternative, false);
-        } else if (!extra.spelling.empty() && (extra.preferred || alternative.text.empty())) {
-            auto learned = history.predict(extra.spelling).exact;
-            extra.text = learned.text.empty() ? translate(extra.spelling) : learned.text;
-            if (!extra.text.empty()) add(extra, extra.preferred && !literal && combination.empty());
-            else if (!alternative.text.empty()) add(alternative, false);
-        } else if (!alternative.text.empty()) add(alternative, false);
+        } else if (!extra.text.empty()) {
+            add(extra, extra.preferred && !literal && combination.empty());
+        } else if (!alternative.text.empty()) {
+            add(alternative, false);
+        }
     }
 };
 
