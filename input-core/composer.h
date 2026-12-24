@@ -78,8 +78,8 @@ public:
             readPreedit();
             // Rime only looks up letters up to its caret. Keep the full page when
             // moving inside the same suffix, including any pages already fetched.
-            api_->set_caret_pos(session_, raw_.size());
             if (segmentStart_ != previous) refresh();
+            else api_->set_caret_pos(session_, raw_.size());
         }
     }
 
@@ -192,6 +192,7 @@ private:
     bool englishContext_ = false;
     Suggestion selection_;
     std::vector<Choice> choices_;
+    std::vector<std::string> promoted_;
     size_t start_ = 0;
     int cursor_ = 0;
 
@@ -201,6 +202,8 @@ private:
         if (!api_->candidate_list_from_index(session_, &it, cursor_)) return;
         while (choices_.size() <= start_ + pageSize && api_->candidate_list_next(&it)) {
             cursor_ = it.index + 1;
+            if (!it.candidate.text) continue;
+            if (std::find(promoted_.begin(), promoted_.end(), it.candidate.text) != promoted_.end()) continue;
             choices_.push_back({{it.candidate.text, "pinyin", raw_}, it.index});
         }
         api_->candidate_list_end(&it);
@@ -284,6 +287,9 @@ private:
         auto position = choices_.begin();
         if (!first && !choices_.empty()) ++position;
         choices_.insert(position, Choice{item, -1});
+        if (std::find(promoted_.begin(), promoted_.end(), item.text) == promoted_.end()) {
+            promoted_.push_back(item.text);
+        }
     }
 
     void readPreedit() {
@@ -304,6 +310,7 @@ private:
         start_ = 0;
         cursor_ = 0;
         choices_.clear();
+        promoted_.clear();
         const char* input = api_->get_input(session_);
         std::string lower = input ? input : "";
         if (raw_.size() != lower.size()) raw_ = lower;
