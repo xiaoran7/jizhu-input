@@ -19,35 +19,24 @@ final class ImeLayout {
     static final int ROW2_LETTER_COUNT = 7;
     static final float SHIFT_KEY_WEIGHT = 1.5f;
     static final float BACKSPACE_KEY_WEIGHT = 1.5f;
-    static final float SYMBOLS_KEY_WEIGHT = 1.35f;
-    static final float LANG_KEY_WEIGHT = 1.1f;
+    static final float SYMBOLS_KEY_WEIGHT = 1.45f;
+    static final float LANG_KEY_WEIGHT = 1.45f;
     static final float COMMA_KEY_WEIGHT = 1.0f;
-    static final float SPACE_KEY_WEIGHT = 3.0f;
-    static final float PERIOD_KEY_WEIGHT = 1.0f;
-    static final float APOSTROPHE_KEY_WEIGHT = 1.0f;
-    static final float ENTER_KEY_WEIGHT = 1.65f;
+    static final float SPACE_KEY_WEIGHT = 2.38f;
+    static final float DREAM_KEY_WEIGHT = 1.0f;
+    static final float ENTER_KEY_WEIGHT = 1.45f;
 
     private ImeLayout() {}
-
-    static boolean showApostropheKey(boolean chinese, boolean symbols) {
-        return chinese && !symbols;
-    }
-
-    static float spaceKeyWeight(boolean showApostrophe) {
-        return showApostrophe ? SPACE_KEY_WEIGHT : SPACE_KEY_WEIGHT + APOSTROPHE_KEY_WEIGHT;
-    }
 
     static float row2TotalWeight() {
         return SHIFT_KEY_WEIGHT + ROW2_LETTER_COUNT * LETTER_KEY_WEIGHT + BACKSPACE_KEY_WEIGHT;
     }
 
     static float controlRowTotalWeight(boolean direct) {
-        return SYMBOLS_KEY_WEIGHT
-                + (direct ? 0f : LANG_KEY_WEIGHT)
+        return 2 * SYMBOLS_KEY_WEIGHT
+                + (direct ? 0f : LANG_KEY_WEIGHT + DREAM_KEY_WEIGHT)
                 + COMMA_KEY_WEIGHT
                 + SPACE_KEY_WEIGHT
-                + PERIOD_KEY_WEIGHT
-                + APOSTROPHE_KEY_WEIGHT
                 + ENTER_KEY_WEIGHT;
     }
 
@@ -67,9 +56,13 @@ final class ImeLayout {
         return ROOT_HORIZONTAL_PADDING_DP + 2f * KEY_HORIZONTAL_MARGIN_DP + shiftWidth + KEY_HORIZONTAL_MARGIN_DP;
     }
 
-    static float controlKeyWidthDp(int screenWidthDp, boolean direct, boolean showApostrophe, float keyWeight) {
-        int keyCount = 5 + (direct ? 0 : 1) + (showApostrophe ? 1 : 0);
+    static float controlKeyWidthDp(int screenWidthDp, boolean direct, float keyWeight) {
+        int keyCount = direct ? 5 : 7;
         return keyWidthDp(screenWidthDp, 0, keyCount, keyWeight, controlRowTotalWeight(direct));
+    }
+
+    static String hints(boolean chinese) {
+        return chinese ? "1234567890~!@/%'\"*?()-_:," + "\u0060" : "1234567890~!@#%'&*?()-_:,/";
     }
 
     static int preeditBarHeightDp(boolean landscape) {

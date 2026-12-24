@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../../windows-voice/device_id.h"
 
 #include <chrono>
 #include <mutex>
@@ -52,12 +53,15 @@ static bool validHistoryEntry(std::string_view spelling, std::string_view text) 
            text != spelling;
 }
 
-static bool parseSelectionLine(std::string_view line, std::string& spelling, std::string& candidate) {
+static bool parseSelectionLine(std::string_view line, const std::string& server,
+                               std::string& spelling, std::string& candidate) {
     if (line.find("candidate_accepted") == std::string_view::npos) return false;
     auto event = Json::parse(line.begin(), line.end(), nullptr, false);
     if (!event.is_object() || event["event_type"] != "candidate_accepted") return false;
+    if (event.contains("habit_server") && event["habit_server"] != server) return false;
+    if (event.contains("sync_server") && event["sync_server"] != server) return false;
     auto& data = event["payload"];
-    if (!data.is_object() || !data["candidate"].is_string()) return false;
+    if (!data.is_object() || !data["candidate"].is_string() || data["kind"] == "english") return false;
     auto& code = data.contains("spelling") ? data["spelling"] : data["input"];
     if (!code.is_string()) return false;
     spelling = code.get<std::string>();
@@ -65,7 +69,7 @@ static bool parseSelectionLine(std::string_view line, std::string& spelling, std
     return validHistoryEntry(spelling, candidate);
 }
 
-static void restoreTail(const fs::path& path, History& history) {
+static void restoreTail(const fs::path& path, History& history, const std::string& server) {
     std::ifstream file(path, std::ios::binary);
     if (!file) return;
     file.seekg(0, std::ios::end);
@@ -101,7 +105,7 @@ static void restoreTail(const fs::path& path, History& history) {
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
         std::string spelling;
         std::string candidate;
-        if (parseSelectionLine(line, spelling, candidate)) {
+        if (parseSelectionLine(line, server, spelling, candidate)) {
             recent.emplace_back(std::move(spelling), std::move(candidate));
         }
         end = start;
@@ -111,7 +115,7 @@ static void restoreTail(const fs::path& path, History& history) {
     }
 }
 
-static void restoreDelta(const fs::path& path, std::uint64_t offset, History& history) {
+static void restoreDelta(const fs::path& path, std::uint64_t offset, History& history, const std::string& server) {
     std::ifstream file(path, std::ios::binary);
     if (!file) return;
     file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
@@ -120,7 +124,7 @@ static void restoreDelta(const fs::path& path, std::uint64_t offset, History& hi
     std::string candidate;
     while (std::getline(file, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (parseSelectionLine(line, spelling, candidate)) {
+        if (parseSelectionLine(line, server, spelling, candidate)) {
             history.remember(spelling, candidate);
         }
     }
@@ -171,7 +175,7 @@ void Runtime::ensureHistoryLocked(bool check_disk) {
     if (!history_loaded_) {
         FileStamp stamp{};
         readFileStamp(path, stamp.exists, stamp.size, stamp.mtime);
-        if (stamp.exists) restoreTail(path, history_);
+        if (stamp.exists) restoreTail(path, history_, server);
         history_stamp_ = stamp;
         history_loaded_ = true;
         history_version_.fetch_add(1, std::memory_order_release);
@@ -185,10 +189,10 @@ void Runtime::ensureHistoryLocked(bool check_disk) {
         history_ = {};
     } else if (history_stamp_.exists && stamp.size > history_stamp_.size &&
                (stamp.size - history_stamp_.size) <= kMaxRestoreBytes) {
-        restoreDelta(path, history_stamp_.size, history_);
+        restoreDelta(path, history_stamp_.size, history_, server);
     } else {
         history_ = {};
-        restoreTail(path, history_);
+        restoreTail(path, history_, server);
     }
     history_stamp_ = stamp;
     history_version_.fetch_add(1, std::memory_order_release);
@@ -219,15 +223,21 @@ bool Runtime::recordSelection(const std::string& input, const Suggestion& choice
         return false;
     }
     const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    const bool english = choice.kind == "english";
     Json event = {
         {"event_type", "candidate_accepted"}, {"event_id", utf8(guid_string(id))},
         {"device_id", device_id},
         {"app_id", app_id},
-        {"language", "zh-CN"}, {"occurred_at_ms", now},
+        {"language", english ? "en-US" : "zh-CN"}, {"occurred_at_ms", now},
         {"model_id", "librime"}, {"model_version", model_version},
         {"payload", {{"input", input}, {"candidate", choice.text}, {"kind", choice.kind},
-                     {"spelling", choice.spelling}, {"ranker_version", 4}}}
+                     {"spelling", english ? lowerEnglish(choice.text) : choice.spelling}, {"ranker_version", 4}}}
     };
+    if (!device_id.empty() && settings.enabled()) {
+        const bool pureChinese = choice.text.find_first_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos;
+        if (english ? settings.english : settings.pinyin && pureChinese) event["sync_server"] = server;
+        else if (settings.dream) event["habit_server"] = server;
+    }
     const auto line = event.dump() + '\n';
     std::lock_guard lock(state_mutex_);
     const bool ok = ledger_.append(line, [&](std::string_view batch) { return writeLedgerLocked(batch); });
@@ -291,9 +301,12 @@ bool Runtime::load() {
     if (!api || !spellings.load(shared) || !initialize(api, utf8(shared.wstring()), utf8(profile.wstring()), deploy)) {
         return false;
     }
-    const char* user_id = api->get_user_id();
+    try {
+        device_id = "windows-" + jizhu::deviceId(home / "input-device.id").substr(1, 36);
+    } catch (const std::exception&) {
+        OutputDebugStringW(L"Jizhu: cannot load input device ID, sync disabled\n");
+    }
     const char* version = api->get_version();
-    device_id = std::string("windows-") + (user_id ? user_id : "");
     app_id = utf8(binary(nullptr).filename().wstring());
     model_version = version ? version : "";
     return true;
@@ -310,7 +323,33 @@ bool Editor::start() {
     if (!runtime_) return false;
     engine_ = std::make_unique<Composer>(runtime_->api, runtime_->spellings);
     history_version_ = 0;
-    return engine_->ready();
+    if (!engine_->ready()) return false;
+    if (!runtime_->device_id.empty() && runtime_->settings.enabled() &&
+        !launchVoice(L"--input-worker " + wide(runtime_->device_id), worker_, habits_))
+        OutputDebugStringW(L"Jizhu: cannot launch input sync\n");
+    return true;
+}
+
+// Read only bytes already queued by our worker. Replace suggestions between words.
+void Editor::applyHabits() {
+    if (!runtime_->settings.dream || !habits_) return;
+    DWORD available = 0, read = 0;
+    if (!PeekNamedPipe(habits_, nullptr, 0, nullptr, &available, nullptr) || !available) return;
+    char bytes[16384];
+    if (!ReadFile(habits_, bytes, std::min<DWORD>(available, sizeof(bytes)), &read, nullptr)) return;
+    updates_.append(bytes, read);
+    size_t end;
+    while ((end = updates_.find('\n')) != std::string::npos) {
+        auto items = Json::parse(updates_.substr(0, end), nullptr, false);
+        updates_.erase(0, end + 1);
+        if (!items.is_array()) continue;
+        std::vector<Suggestion> habits;
+        for (const auto& item : items) {
+            habits.push_back({item.at("text"), item.at("kind"), item.at("spelling")});
+        }
+        engine_->setHabits(habits);
+    }
+    if (updates_.size() > sizeof(bytes)) updates_.clear();
 }
 
 void Editor::ensureHistory(bool check_disk) {
@@ -390,8 +429,8 @@ std::string Editor::punctuation(WPARAM key, bool chinese) const {
             if (shift) return chinese ? "“" : "\"";
             if (!view_.input.empty()) return {};  // xi'an and don't
             return chinese ? (single_quote_open_ ? "’" : "‘") : "'";
-        case VK_OEM_MINUS: return shift ? (chinese ? "——" : "_") : "";
-        case VK_OEM_PLUS: return shift ? "+" : "";
+        case VK_OEM_MINUS: return shift ? (chinese ? "——" : "_") : (englishMode() ? "-" : "");
+        case VK_OEM_PLUS: return shift ? "+" : (englishMode() ? "=" : "");
         case VK_NUMPAD0: return "0";
         case VK_ADD: return "+";
         case VK_SUBTRACT: return "-";
@@ -412,11 +451,14 @@ std::string Editor::punctuation(WPARAM key, bool chinese) const {
 bool Editor::accepts(WPARAM key) const {
     if (!engine_ || !engine_->ready()) return false;
     if ('A' <= key && key <= 'Z') return true;
-    auto mark = punctuation(key, true);
+    auto mark = punctuation(key, !englishMode());
     if (!text_.empty()) {
         return key == VK_SPACE || key == VK_RETURN || key == VK_ESCAPE || key == VK_BACK || !mark.empty();
     }
-    if (!mark.empty()) return preediting() || key == VK_OEM_7 || mark != punctuation(key, false);
+    if (!mark.empty()) {
+        if (englishMode()) return preediting() || key >= VK_OEM_1 || (GetKeyState(VK_SHIFT) & 0x8000);
+        return preediting() || key == VK_OEM_7 || mark != punctuation(key, false);
+    }
     if (view_.input.empty()) return false;
     if (key == VK_PRIOR || key == VK_NEXT || key == VK_SPACE ||
         (key >= VK_NUMPAD1 && key <= VK_NUMPAD9)) return true;
@@ -432,16 +474,17 @@ bool Editor::accepts(WPARAM key) const {
 
 bool Editor::press(WPARAM key) {
     if (!accepts(key)) return false;
+    if (!composing() && key >= 'A' && key <= 'Z') applyHabits();
     if (key == VK_ESCAPE || (key == VK_BACK && !text_.empty())) {
         reset();
         return true;
     }
     if (!text_.empty()) {
-        auto mark = punctuation(key, !pending_english_);
+        auto mark = punctuation(key, !englishMode() && !pending_english_);
         if (!mark.empty() && !text_.ends_with(mark)) text_ += mark;
         return true;
     }
-    auto mark = punctuation(key, true);
+    auto mark = punctuation(key, !englishMode());
     if (!mark.empty() && view_.input.empty()) {
         text_ = mark;
         return true;
@@ -472,7 +515,7 @@ bool Editor::press(WPARAM key) {
         text_ = engine_->takeCommit();
         if (!text_.empty()) {
             pending_english_ = engine_->selection().kind == "english";
-            if (!pending_english_) source_ = view_.input;
+            if (!pending_english_ || engine_->selection().text != view_.input) source_ = view_.input;
             if (!mark.empty()) text_ += pending_english_ ? punctuation(key, false) : mark;
         }
     } else if (key == VK_PRIOR || key == VK_NEXT || key == VK_OEM_MINUS || key == VK_OEM_PLUS) {
@@ -492,10 +535,15 @@ bool Editor::press(WPARAM key) {
         if (key == VK_BACK) code = 0xff08;
         else if (key == VK_DELETE) code = 0xffff;
         else if (key == VK_OEM_7) code = '\'';
-        else if (!(GetKeyState(VK_SHIFT) & 0x8000)) code += 'a' - 'A';
+        else {
+            const bool shift = GetKeyState(VK_SHIFT) & 0x8000;
+            const bool caps = englishMode() && (GetKeyState(VK_CAPITAL) & 1);
+            if (shift == caps) code += 'a' - 'A';
+        }
         if (!engine_->key(code)) return false;
     }
     auto next = engine_->view();
+    if (englishMode() && !next.input.empty()) next.hint = next.hint.empty() ? "英文" : "英文    " + next.hint;
     if (next.input == view_.input && next.candidates == view_.candidates) next.highlighted = highlighted;
     view_ = std::move(next);
     return true;
@@ -504,10 +552,12 @@ bool Editor::press(WPARAM key) {
 void Editor::inserted() {
     const auto& choice = engine_->selection();
     if (!source_.empty()) {
-        engine_->history.remember(choice.spelling, choice.text);
-        const auto updated = runtime_->rememberHistory(choice.spelling, choice.text);
-        if (history_version_ != 0 && history_version_ + 1 == updated) {
-            history_version_ = updated;
+        if (choice.kind != "english") {
+            engine_->history.remember(choice.spelling, choice.text);
+            const auto updated = runtime_->rememberHistory(choice.spelling, choice.text);
+            if (history_version_ != 0 && history_version_ + 1 == updated) {
+                history_version_ = updated;
+            }
         }
         runtime_->recordSelection(source_, choice);
         updateFlushTimer();

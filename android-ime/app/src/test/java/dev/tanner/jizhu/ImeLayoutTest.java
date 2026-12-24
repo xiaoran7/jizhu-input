@@ -1,10 +1,20 @@
 package dev.tanner.jizhu;
 
 import org.junit.Test;
-
 import static org.junit.Assert.*;
 
 public class ImeLayoutTest {
+    @Test public void longPressFollowsQwertyAndEnglishSymbolsUseFourColumns() {
+        assertEquals(26, ImeLayout.hints(true).length());
+        assertEquals(26, ImeLayout.hints(false).length());
+        assertEquals("1234567890", ImeLayout.hints(true).substring(0, 10));
+        assertEquals("~!@#%'&*?", ImeLayout.hints(false).substring(10, 19));
+        assertEquals('/', ImeLayout.hints(false).charAt(25));
+        assertArrayEquals(new String[]{",", ".", "?", "!", ":", ";", "...", "~",
+                "_", "-", "\"\"", "'", "/", "@", "*", "+", "()", "<>", "{}", "[]"},
+                java.util.Arrays.copyOf(Symbols.Category.ENGLISH.keys, 20));
+    }
+
     @Test public void portraitKeyHeightAndTopBarStayStandard() {
         assertEquals(48, ImeLayout.keyHeightDp(false, 800));
         assertEquals(48, ImeLayout.keyHeightDp(false, 360));
@@ -161,35 +171,11 @@ public class ImeLayoutTest {
         assertTrue(Math.abs(zLeft - row1SLeft) < 0.5f);
     }
 
-    @Test public void apostropheShowsOnlyInChineseLetterModeAndReleasesWeightToSpace() {
-        assertTrue(ImeLayout.showApostropheKey(true, false));
-        assertFalse(ImeLayout.showApostropheKey(true, true));
-        assertFalse(ImeLayout.showApostropheKey(false, false));
-        assertFalse(ImeLayout.showApostropheKey(false, true));
-
-        assertEquals(3.0f, ImeLayout.spaceKeyWeight(true), 0.0001f);
-        assertEquals(4.0f, ImeLayout.spaceKeyWeight(false), 0.0001f);
-
-        assertEquals(10.1f, ImeLayout.controlRowTotalWeight(false), 0.0001f);
-        assertEquals(9.0f, ImeLayout.controlRowTotalWeight(true), 0.0001f);
-
-        // Chinese letter mode: apostrophe is wider than a letter key (31.6dp) and space retains ample slide travel.
-        float chineseSpaceWidth = ImeLayout.controlKeyWidthDp(360, false, true, ImeLayout.spaceKeyWeight(true));
-        float apostropheWidth = ImeLayout.controlKeyWidthDp(360, false, true, ImeLayout.APOSTROPHE_KEY_WEIGHT);
-        assertEquals(96.24f, chineseSpaceWidth, 0.1f);
-        assertEquals(32.08f, apostropheWidth, 0.1f);
-        assertTrue("apostrophe should be at least as wide as a row 2 letter key",
-                apostropheWidth >= ImeLayout.row2LetterWidthDp(360));
-
-        // English letter and symbol modes: apostrophe is hidden and releases its 1.0f weight to space.
-        float hiddenApostropheSpaceWidth = ImeLayout.controlKeyWidthDp(360, false, false, ImeLayout.spaceKeyWeight(false));
-        assertEquals(129.90f, hiddenApostropheSpaceWidth, 0.1f);
-        assertTrue("space widens significantly when apostrophe is hidden", hiddenApostropheSpaceWidth > chineseSpaceWidth);
-
-        // Direct fields: both langKey and apostropheKey are hidden, giving space maximum width.
-        float directSpaceWidth = ImeLayout.controlKeyWidthDp(360, true, false, ImeLayout.spaceKeyWeight(false));
-        assertEquals(147.56f, directSpaceWidth, 0.1f);
-        assertTrue("space widens further when langKey is also hidden in direct fields",
-                directSpaceWidth > hiddenApostropheSpaceWidth);
+    @Test public void controlRowKeepsRoomForSpaceGestures() {
+        float space = ImeLayout.controlKeyWidthDp(360, false, ImeLayout.SPACE_KEY_WEIGHT);
+        assertTrue(space > 2 * ImeLayout.row2LetterWidthDp(360));
+        assertTrue(ImeLayout.controlKeyWidthDp(360, false, ImeLayout.DREAM_KEY_WEIGHT)
+                >= ImeLayout.row2LetterWidthDp(360));
+        assertTrue(ImeLayout.controlKeyWidthDp(360, true, ImeLayout.SPACE_KEY_WEIGHT) > space);
     }
 }

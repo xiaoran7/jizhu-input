@@ -47,6 +47,31 @@ export function openDatabase(dataDirectory) {
       ON input_events (occurred_at_ms, model_id, model_version)
       WHERE model_id IS NOT NULL;
 
+    CREATE TABLE IF NOT EXISTS dream (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      automatic INTEGER NOT NULL DEFAULT 0,
+      attempted_ms INTEGER,
+      error TEXT,
+      generated_ms INTEGER,
+      summary TEXT,
+      version INTEGER NOT NULL DEFAULT 0,
+      habits TEXT NOT NULL DEFAULT '[]'
+    ) STRICT;
+    INSERT OR IGNORE INTO dream(id) VALUES (1);
+
+    CREATE TABLE IF NOT EXISTS habit_devices (
+      device_id TEXT PRIMARY KEY,
+      last_seen_ms INTEGER NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS removed_habits (
+      spelling TEXT NOT NULL,
+      candidate TEXT NOT NULL,
+      removed_ms INTEGER NOT NULL,
+      PRIMARY KEY (spelling, candidate)
+    ) STRICT;
+
     CREATE TABLE IF NOT EXISTS voice_sessions (
       session_id TEXT PRIMARY KEY,
       device_id TEXT NOT NULL,
@@ -794,7 +819,7 @@ export function selectionSamples(database, { fromMs, toMs, limit }) {
       AND json_type(payload_json, '$.input') = 'text' AND length(input) > 0
       AND json_type(payload_json, '$.candidate') = 'text' AND length(candidate) > 0
       AND lower(input) <> lower(candidate)
-      AND kind IN ('pinyin', 'personal', 'completion', 'correction', 'mixed')
+      AND kind IN ('pinyin', 'personal', 'completion', 'correction', 'mixed', 'english')
     ORDER BY occurred_at_ms DESC, event_id DESC LIMIT ?
   `).all(fromMs, toMs, limit);
   const halfLifeDays = 45;

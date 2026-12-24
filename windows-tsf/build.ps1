@@ -48,6 +48,11 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Ledger buffer test build failed' }
     & $ledgerTest
     if ($LASTEXITCODE -ne 0) { throw "Ledger buffer test failed: $LASTEXITCODE" }
+    $popupLayoutTest = Join-Path $OutputDirectory 'popup_layout_test.exe'
+    & g++ -std=c++20 -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\popup_layout_test.cpp') -o $popupLayoutTest
+    if ($LASTEXITCODE -ne 0) { throw 'Popup layout test build failed' }
+    & $popupLayoutTest
+    if ($LASTEXITCODE -ne 0) { throw "Popup layout test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }

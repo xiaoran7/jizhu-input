@@ -32,11 +32,6 @@ struct Options {
     bool syncOnly = false;
 };
 
-std::wstring serverAddress(std::wstring value) {
-    while (value.ends_with(L'/')) value.pop_back();
-    return value;
-}
-
 Options parse(int argc, wchar_t** argv) {
     Options options;
     const auto configuredServer = serverAddress(environment(L"JIZHU_VOICE_SERVER"));
@@ -233,6 +228,11 @@ std::string recognize(const Options& options, std::string& started) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--input-worker") {
+            _setmode(_fileno(stdout), _O_BINARY);
+            inputWorker(argv[2]);
+            return 0;
+        }
         auto options = parse(argc, argv);
         if (options.syncOnly) return syncPending(options.destination, false) ? 0 : 1;
 

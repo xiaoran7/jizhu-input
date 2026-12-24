@@ -1,4 +1,6 @@
 #include "voice_log.h"
+#include "habits.h"
+#include "device_id.h"
 
 #include <windows.h>
 #include <build_config.h>
@@ -28,12 +30,6 @@ std::string utf8(const std::wstring& text) {
     return result;
 }
 
-std::wstring environment(const wchar_t* name) {
-    std::wstring value(GetEnvironmentVariableW(name, nullptr, 0), L'\0');
-    if (!value.empty()) value.resize(GetEnvironmentVariableW(name, value.data(), value.size()));
-    return value;
-}
-
 std::string timestamp() {
     SYSTEMTIME utc{};
     GetSystemTime(&utc);
@@ -44,50 +40,10 @@ std::string timestamp() {
 }
 
 namespace {
-std::string guid() {
-    GUID id{};
-    if (FAILED(CoCreateGuid(&id))) throw std::runtime_error("cannot create id");
-    wchar_t value[40]{};
-    StringFromGUID2(id, value, std::size(value));
-    return utf8(value);
-}
-
 fs::path localFolder() {
     fs::path root = environment(L"LOCALAPPDATA");
     if (!root.is_absolute()) throw std::runtime_error("LOCALAPPDATA is unavailable");
     return root / "Jizhu" / "Input";
-}
-
-void appendLine(const fs::path& path, const std::string& line) {
-    // One append per record, including its newline, even with several TSF hosts.
-    const std::string data = line + '\n';
-    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                              nullptr, OPEN_ALWAYS, FILE_FLAG_WRITE_THROUGH, nullptr);
-    if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open voice ledger");
-    DWORD written = 0;
-    bool ok = WriteFile(file, data.data(), data.size(), &written, nullptr) && written == data.size();
-    CloseHandle(file);
-    if (!ok) throw std::runtime_error("cannot append voice record");
-}
-
-std::string deviceId(const fs::path& folder) {
-    const auto path = folder / "voice-device.id";
-    if (!fs::exists(path)) {
-        const auto id = guid();
-        const auto temp = folder / (id + ".tmp");
-        appendLine(temp, id);
-        if (MoveFileW(temp.c_str(), path.c_str())) return id;
-        const auto error = GetLastError();
-        fs::remove(temp);
-        if (error != ERROR_ALREADY_EXISTS) throw std::runtime_error("cannot save voice device id");
-    }
-    std::ifstream input(path);
-    std::string id;
-    if (!std::getline(input, id) || id.size() != 38 || id.front() != '{' || id.back() != '}' ||
-        id.find_first_not_of("{}0123456789ABCDEFabcdef-") != std::string::npos) {
-        throw std::runtime_error("invalid voice device id");
-    }
-    return id;
 }
 
 struct Endpoint {
@@ -129,6 +85,15 @@ public:
         connection_.reset(WinHttpConnect(session_.get(), endpoint_.host.c_str(), endpoint_.port, 0));
     }
 
+    Result habits(const std::wstring& device, json& response) {
+        return requestJson(L"GET", endpoint_.prefix + L"/v1/input/habits?device_id=" + device, {}, response);
+    }
+
+    Result sendInput(json event) {
+        event.erase("sync_server");
+        return post(endpoint_.prefix + L"/v1/input/events", event, {});
+    }
+
     Result send(const json& bundle) {
         const auto& session = bundle.at("session");
         const auto id = session.at("session_id").get<std::string>();
@@ -151,11 +116,21 @@ public:
 
 private:
     Result post(const std::wstring& path, const json& record, const std::string& sessionId) {
+        json ack;
+        auto result = requestJson(L"POST", path, record.dump(), ack);
+        if (result != Result::delivered) return result;
+        if (!sessionId.empty() && (!ack.contains("session_id") || ack["session_id"] != sessionId))
+            return Result::rejected;
+        if (record.contains("event_id") &&
+            (!ack.contains("event_id") || ack["event_id"] != record["event_id"])) return Result::rejected;
+        return Result::delivered;
+    }
+
+    Result requestJson(const wchar_t* method, const std::wstring& path, std::string body, json& responseJson) {
         if (!connection_) return Result::retry;
-        InternetHandle request(WinHttpOpenRequest(connection_.get(), L"POST", path.c_str(), nullptr,
+        InternetHandle request(WinHttpOpenRequest(connection_.get(), method, path.c_str(), nullptr,
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, endpoint_.flags), WinHttpCloseHandle);
         DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        auto body = record.dump();
         if (!request || !WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)) ||
             !WinHttpSendRequest(request.get(), headers_.c_str(), headers_.size(), body.data(),
                                 body.size(), body.size(), 0) ||
@@ -166,7 +141,7 @@ private:
                                  nullptr, &status, &size, nullptr)) return Result::retry;
         if (status == 401 || status == 403) return Result::denied;
         if (status >= 500 || status == 408 || status == 429) return Result::retry;
-        if (status != 200 && status != 201) return Result::rejected;
+        if (status != 200 && (body.empty() || status != 201)) return Result::rejected;
 
         std::string response;
         char buffer[4096];
@@ -174,13 +149,10 @@ private:
         do {
             if (!WinHttpReadData(request.get(), buffer, sizeof(buffer), &read)) return Result::retry;
             response.append(buffer, read);
-            if (response.size() > 1024 * 1024) return Result::rejected;
+            if (response.size() > (body.empty() ? 65536 : 1024 * 1024)) return Result::rejected;
         } while (read);
-        const auto ack = json::parse(response, nullptr, false);
-        if (!ack.contains("session_id") || ack["session_id"] != sessionId) return Result::rejected;
-        if (record.contains("event_id") &&
-            (!ack.contains("event_id") || ack["event_id"] != record["event_id"])) return Result::rejected;
-        return Result::delivered;
+        responseJson = json::parse(response, nullptr, false);
+        return responseJson.is_object() ? Result::delivered : Result::rejected;
     }
 
     Endpoint endpoint_;
@@ -191,15 +163,15 @@ private:
 
 // The immutable ledger is also the outbox. A crash before the receipt only
 // repeats the original IDs. Entries without a destination were local-only.
-Result deliverPending(const Destination& destination) {
+Result deliverPending(const Destination& destination, const InputSettings* typing = nullptr) {
     const auto folder = localFolder();
-    const auto ledger = folder / "voice-events.ndjson";
-    const auto receipts = folder / "voice-uploaded.ids";
+    const auto ledger = folder / (typing ? "input-events.ndjson" : "voice-events.ndjson");
+    const auto receipts = folder / (typing ? "input-uploaded.ids" : "voice-uploaded.ids");
     if (!fs::exists(ledger)) return Result::delivered;
 
     // One sender per ledger. Wait before reading receipts and release the
     // lock on return, before syncPending sleeps. Recording can still append.
-    HANDLE file = CreateFileW((folder / "voice-upload.lock").c_str(), GENERIC_WRITE,
+    HANDLE file = CreateFileW((folder / (typing ? "input-upload.lock" : "voice-upload.lock")).c_str(), GENERIC_WRITE,
                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open upload lock");
     std::unique_ptr<void, decltype(&CloseHandle)> lock(file, CloseHandle);
@@ -229,10 +201,18 @@ Result deliverPending(const Destination& destination) {
         }
         if (!bundle.contains("sync_server") || bundle["sync_server"] != server) continue;
         try {
-            const auto id = bundle.at("session").at("session_id").get<std::string>();
+            const auto id = (typing ? bundle.at("event_id") : bundle.at("session").at("session_id")).get<std::string>();
             if (delivered.contains(id)) continue;
+            if (typing) {
+                if (bundle.at("event_type") != "candidate_accepted") continue;
+                const auto& payload = bundle.at("payload");
+                if (payload.at("kind") == "english") {
+                    if (!typing->english || bundle.at("language") != "en-US" ||
+                        payload.at("candidate") == payload.at("input")) continue;
+                } else if (!typing->pinyin || bundle.at("language") != "zh-CN") continue;
+            }
             if (!upload) upload = std::make_unique<Upload>(destination);
-            auto result = upload->send(bundle);
+            auto result = typing ? upload->sendInput(bundle) : upload->send(bundle);
             if (result == Result::denied || result == Result::retry) return result;
             if (result == Result::delivered) {
                 appendLine(receipts, id);
@@ -247,6 +227,51 @@ Result deliverPending(const Destination& destination) {
 }
 }  // namespace
 
+void inputWorker(const std::wstring& device) {
+    InputSettings settings;
+    if (!settings.enabled() || !device.starts_with(L"windows-") ||
+        device.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::wstring::npos)
+        throw std::runtime_error("invalid input sync settings");
+    Destination destination{settings.server, environment(L"JIZHU_INPUT_TOKEN")};
+    destination.validate();
+    const auto ledger = localFolder() / "input-events.ndjson";
+    ULONGLONG refresh = 0, retry = 0;
+    uintmax_t previousSize = 0;
+    std::string previous;
+    for (;;) {
+        DWORD available;
+        const bool active = PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available, nullptr);
+        const auto now = GetTickCount64();
+        if (active && settings.dream && now >= refresh) {
+            json snapshot;
+            if (Upload(destination).habits(device, snapshot) == Result::delivered && validHabits(snapshot)) {
+                auto words = json::array();
+                for (const auto& item : snapshot["habits"]) {
+                    words.push_back({{"text", item["text"]}, {"kind", item["kind"]}, {"spelling", item["spelling"]}});
+                }
+                auto message = words.dump();
+                // A device can be disabled without incrementing the dictionary version.
+                if (message != previous) {
+                    std::cout << message << std::endl;
+                    previous = std::move(message);
+                }
+                refresh = now + 300000;
+            } else refresh = now + 60000;
+        }
+        if ((settings.pinyin || settings.english) && fs::exists(ledger)) {
+            const auto size = fs::file_size(ledger);
+            if (size != previousSize || (retry && now >= retry)) {
+                previousSize = size;
+                auto result = deliverPending(destination, &settings);
+                retry = result == Result::retry ? now + 30000 : 0;
+            }
+        }
+        // EOF follows deactivation. The final pass includes the last committed word.
+        if (!active) break;
+        Sleep(1000);
+    }
+}
+
 void Destination::validate() const {
     if (server.empty()) return;
     if (token.find_first_of(L"\r\n") != std::wstring::npos) throw std::runtime_error("invalid API token");
@@ -260,7 +285,7 @@ std::string saveRecording(const Destination& destination, const std::string& app
     fs::create_directories(folder);
     const auto id = guid();
     json session{
-        {"session_id", id}, {"device_id", deviceId(folder)}, {"app_id", app}, {"language", "zh-CN"},
+        {"session_id", id}, {"device_id", deviceId(folder / "voice-device.id")}, {"app_id", app}, {"language", "zh-CN"},
         {"started_at", started}, {"model_id", model.id}
     };
     if (!model.version.empty()) session["model_version"] = model.version;
