@@ -8,7 +8,9 @@ import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
+import android.widget.Toast;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -20,6 +22,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -34,8 +37,17 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     private final UploadRetry uploads = new UploadRetry(Executors.newSingleThreadScheduledExecutor(), this::sendNext);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final String deviceId;
-    record Settings(String address, String token, boolean enabled, boolean voice) {}
+    record Settings(String address, String token, boolean enabled, boolean voice, boolean english, boolean dream) {
+        boolean uploadsEnabled() { return enabled || voice || english; }
+
+        boolean shares(boolean dictation, boolean englishChoice) {
+            return dictation ? voice : englishChoice ? english : enabled;
+        }
+    }
     private volatile Settings settings;
+    private final Context context;
+    private DreamHabits.Refresh habits = new DreamHabits.Refresh();
+    private Consumer<DreamHabits> habitListener;
 
     static synchronized JizhuEventReporter get(Context context) {
         if (instance == null) instance = new JizhuEventReporter(context.getApplicationContext());
@@ -43,22 +55,25 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     private JizhuEventReporter(Context context) {
-        super(context, "selection.db", null, 2);
+        super(context, "selection.db", null, 3);
+        this.context = context;
         preferences = context.getSharedPreferences("jizhu_input", Context.MODE_PRIVATE);
         settings = new Settings(preferences.getString("server_url", ""), preferences.getString("api_token", ""),
-                preferences.getBoolean("share_selections", false), preferences.getBoolean("share_voice", false));
+                preferences.getBoolean("share_selections", false), preferences.getBoolean("share_voice", false),
+                preferences.getBoolean("share_english", false), preferences.getBoolean("dream", false));
         deviceId = preferences.getString("device_id", UUID.randomUUID().toString());
         preferences.edit().putString("device_id", deviceId).apply();
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY, occurred INTEGER NOT NULL, " +
-                "destination TEXT, body TEXT NOT NULL, voice INTEGER NOT NULL DEFAULT 0)");
+                "destination TEXT, body TEXT NOT NULL, voice INTEGER NOT NULL DEFAULT 0, english INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX pending ON events(destination, occurred)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion == 1) db.execSQL("ALTER TABLE events ADD COLUMN voice INTEGER NOT NULL DEFAULT 0");
+        if (oldVersion < 3) db.execSQL("ALTER TABLE events ADD COLUMN english INTEGER NOT NULL DEFAULT 0");
     }
 
     Settings settings() { return settings; }
@@ -77,18 +92,55 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         return value.replaceFirst("/+$", "");
     }
 
-    void configure(String address, String token, boolean enable, boolean voice) {
+    void configure(String address, String token, boolean enable, boolean voice, boolean english, boolean dream) {
         String normalized = normalize(address);
-        if ((enable || voice) && normalized.isEmpty()) throw new IllegalArgumentException("Missing service address");
-        settings = new Settings(normalized, token.trim(), enable, voice);
+        var previous = settings;
+        var updated = new Settings(normalized, token.trim(), enable, voice, english, dream);
+        if ((updated.uploadsEnabled() || dream) && normalized.isEmpty()) throw new IllegalArgumentException("Missing service address");
+        settings = updated;
         preferences.edit().putString("server_url", normalized).putString("api_token", token.trim())
-                .putBoolean("share_selections", enable).putBoolean("share_voice", voice).apply();
+                .putBoolean("share_selections", enable).putBoolean("share_voice", voice)
+                .putBoolean("share_english", english).putBoolean("dream", dream).apply();
         uploads.reconfigure();
+        if (dream != previous.dream() || !normalized.equals(previous.address()) || !updated.token().equals(previous.token())) {
+            habits = new DreamHabits.Refresh();
+            if (habitListener != null) habitListener.accept(habits.snapshot);
+        }
+        refreshHabits();
+    }
+
+    void setHabitListener(Consumer<DreamHabits> listener) {
+        habitListener = listener;
+        if (listener != null) listener.accept(habits.snapshot);
+    }
+
+    void refreshHabits() {
+        Settings current = settings;
+        var request = habits;
+        if (!current.dream() || !request.start(SystemClock.elapsedRealtime())) return;
+        new Thread(() -> {
+            try {
+                var result = DreamHabits.fetch(current, deviceId);
+                main.post(() -> finishHabits(request, result));
+            } catch (IOException | JSONException | IllegalArgumentException error) {
+                main.post(() -> finishHabits(request, null));
+            }
+        }, "jizhu-habits").start();
+    }
+
+    private void finishHabits(DreamHabits.Refresh request, DreamHabits result) {
+        if (request != habits) return;
+        request.finish(SystemClock.elapsedRealtime(), result);
+        if (result == null) {
+            Toast.makeText(context, "梦游拉取失败，请检查网络、服务地址和令牌", Toast.LENGTH_LONG).show();
+        } else if (habitListener != null) {
+            habitListener.accept(result);
+        }
     }
 
     void restoreSelections() {
         try (var rows = getReadableDatabase().rawQuery(
-                "SELECT body FROM (SELECT rowid AS seq, body FROM events WHERE voice=0 ORDER BY rowid DESC LIMIT 200) ORDER BY seq", null)) {
+                "SELECT body FROM (SELECT rowid AS seq, body FROM events WHERE voice=0 AND english=0 ORDER BY rowid DESC LIMIT 200) ORDER BY seq", null)) {
             while (rows.moveToNext()) {
                 try {
                     JSONObject payload = new JSONObject(rows.getString(0)).getJSONObject("payload");
@@ -103,27 +155,33 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
-    void accepted(String session, String app, String pinyin, Rime.State selection, String version) {
+    static JSONObject selectionEvent(String deviceId, String input, Rime.State selection) throws JSONException {
+        if (!selection.recordable(input)) return null;
+        boolean english = selection.kind().equals("english");
+        String spelling = english ? selection.commit().toLowerCase(Locale.ROOT) : selection.spelling();
+        return new JSONObject().put("device_id", deviceId).put("language", english ? "en-US" : "zh-CN")
+                .put("event_type", "candidate_accepted")
+                .put("payload", new JSONObject().put("input", input).put("candidate", selection.commit())
+                        .put("kind", selection.kind()).put("spelling", spelling).put("ranker_version", 4));
+    }
+
+    void accepted(String session, String app, String input, Rime.State selection, String version) {
         String candidate = selection.commit();
-        if (selection.kind().equals("english")) return;
-        if (pinyin.isEmpty() || pinyin.equalsIgnoreCase(candidate)) return;
-        Rime.remember(selection.spelling(), candidate.getBytes(StandardCharsets.UTF_8));
         String eventId = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
         try {
-            var event = new JSONObject()
-                    .put("event_id", eventId).put("event_type", "candidate_accepted")
-                    .put("device_id", deviceId).put("session_id", session)
-                    .put("app_id", app).put("language", "zh-CN")
+            var event = selectionEvent(deviceId, input, selection);
+            if (event == null) return;
+            boolean english = selection.kind().equals("english");
+            if (!english) Rime.remember(selection.spelling(), candidate.getBytes(StandardCharsets.UTF_8));
+            event.put("event_id", eventId).put("session_id", session).put("app_id", app)
                     .put("occurred_at", Instant.ofEpochMilli(now).toString())
                     .put("timezone", TimeZone.getDefault().getID())
-                    .put("model_id", "librime").put("model_version", version)
-                    .put("payload", new JSONObject().put("input", pinyin).put("candidate", candidate)
-                            .put("kind", selection.kind()).put("spelling", selection.spelling()).put("ranker_version", 4));
+                    .put("model_id", "librime").put("model_version", version);
             // A mixed phrase can later be accepted as a completion or correction.
             boolean mixed = candidate.chars().anyMatch(c -> c < 128 && Character.isLetter(c))
                     && candidate.chars().anyMatch(c -> c > 127);
-            store(eventId, now, false, event, !mixed);
+            store(eventId, now, false, english, event, !mixed);
         } catch (JSONException error) {
             Log.e("Jizhu", "Invalid selection event", error);
         }
@@ -144,7 +202,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
                         .put("final_text", result.text()).put("corrected_text", edited));
             }
             records.put(voiceEvent("session_completed", now));
-            store(id, now, true, new JSONObject().put("session", session).put("events", records), true);
+            store(id, now, true, false, new JSONObject().put("session", session).put("events", records), true);
         } catch (JSONException error) {
             Log.e("Jizhu", "Invalid dictation event", error);
         }
@@ -178,13 +236,14 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         });
     }
 
-    private void store(String id, long now, boolean voice, JSONObject body, boolean eligible) {
+    private void store(String id, long now, boolean voice, boolean english, JSONObject body, boolean eligible) {
         Settings current = settings;
-        boolean share = eligible && (voice ? current.voice() : current.enabled());
+        boolean share = eligible && current.shares(voice, english);
         ContentValues row = new ContentValues();
         row.put("id", id);
         row.put("occurred", now);
         row.put("voice", voice);
+        row.put("english", english);
         row.put("destination", share ? current.address() : null);
         row.put("body", body.toString());
         storage.execute(() -> {
@@ -198,15 +257,16 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     void retry() {
-        if (settings.enabled() || settings.voice()) uploads.request();
+        if (settings.uploadsEnabled()) uploads.request();
     }
 
     private Result sendNext() {
         Settings current = settings;
-        if (!current.enabled() && !current.voice()) return Result.IDLE;
+        if (!current.uploadsEnabled()) return Result.IDLE;
         String typeClause = "";
-        if (!current.enabled()) typeClause = "AND voice=1 ";
-        if (!current.voice()) typeClause = "AND voice=0 ";
+        if (!current.enabled()) typeClause += "AND (voice=1 OR english=1) ";
+        if (!current.voice()) typeClause += "AND voice=0 ";
+        if (!current.english()) typeClause += "AND english=0 ";
         try {
             SQLiteDatabase db = getWritableDatabase();
             String id;
@@ -240,17 +300,22 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
+    static HttpURLConnection connect(Settings current, String path) throws IOException {
+        var connection = (HttpURLConnection) URI.create(current.address() + "/v1/input" + path).toURL().openConnection();
+        connection.setConnectTimeout(4000);
+        connection.setReadTimeout(4000);
+        connection.setInstanceFollowRedirects(false);
+        if (!current.token().isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + current.token());
+        return connection;
+    }
+
     private static void post(Settings current, String path, JSONObject body, String key)
             throws IOException, JSONException {
-        var connection = (HttpURLConnection) URI.create(current.address() + "/v1/input" + path).toURL().openConnection();
+        var connection = connect(current, path);
         try {
-            connection.setConnectTimeout(4000);
-            connection.setReadTimeout(4000);
-            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            if (!current.token().isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + current.token());
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             connection.setFixedLengthStreamingMode(bytes.length);
             try (var stream = connection.getOutputStream()) {

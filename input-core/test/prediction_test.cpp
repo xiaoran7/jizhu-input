@@ -1,5 +1,12 @@
 #include "composer.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -554,13 +561,107 @@ void testComposerNoLearning() {
     assert(composer.view().candidates[0] == "机杼");
 }
 
+#ifdef _WIN32
+// The Windows test build places librime and the shared dictionaries next to this executable.
+void testComposer(const std::filesystem::path& folder) {
+    TempDir profile;
+    const auto shared = folder / "rime";
+    auto library = LoadLibraryW((folder / "rime.dll").c_str());
+    assert(library);
+    auto getApi = reinterpret_cast<decltype(&rime_get_api)>(GetProcAddress(library, "rime_get_api"));
+    assert(getApi);
+    auto api = getApi();
+    jizhu::Spellings spellings;
+    assert(spellings.load(shared));
+    assert(jizhu::initialize(api, shared.string(), profile.path.string(), true));
+    {
+        jizhu::Composer composer(api, spellings);
+        assert(composer.ready() && !composer.englishMode());
+        auto type = [&](std::string_view letters) {
+            for (char letter : letters) assert(composer.key(letter));
+            return composer.view().candidates;
+        };
+        assert(composer.setEnglishMode(true));
+        auto words = type("Hel");
+        assert(words[0] == "Hel" && words[1] == "Hello" && words[2] == "Help");
+        assert(!composer.setEnglishMode(false));
+        assert(composer.select(0, jizhu::Confirm::space));
+        assert(composer.takeCommit() == "Hel " && composer.selection().kind == "english");
+        assert(type("WROLD").at(1) == "WORLD");
+        assert(composer.view().hint == "2 纠错 WORLD");
+        assert(composer.select(1) && composer.takeCommit() == "WORLD");
+        assert(composer.selection().spelling == "world");
+        assert(type("helo").at(1) == "hello");
+        assert(composer.select(0, jizhu::Confirm::space) && composer.takeCommit() == "helo ");
+        for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+                 {"Breakf", "Breakfast"}, {"restuarant", "restaurant"}, {"delivry", "delivery"},
+                 {"xreakfast", "breakfast"}, {"APPOINTMNET", "APPOINTMENT"}, {"teh", "the"}}) {
+            assert(type(input).at(1) == expected);
+            assert(composer.select(1) && composer.takeCommit() == expected);
+        }
+        composer.clear();
+        assert(composer.englishMode());
+        type("don'x");
+        composer.move(4);
+        assert(composer.key(0xffff) && composer.key('t'));
+        assert(composer.view().preedit == "don't");
+        composer.move(3);
+        assert(composer.key(0xff08) && composer.key('N'));
+        assert(composer.view().input == "doN't" && composer.caret() == 3);
+        composer.clear();
+        assert(type(std::string(65, 'X')).size() == 1);
+        assert(composer.select(0, jizhu::Confirm::space));
+        assert(composer.takeCommit() == std::string(65, 'X') + " ");
+
+        composer.setHabits({{"HelpDesk", "english", "helpdesk"}, {"赫", "pinyin", "he"}});
+        words = type("he");
+        assert(words[0] == "he" && words[1] == "HelpDesk" && words[2] == "hello");
+        assert(composer.setNoLearning(true));
+        words = type("he");
+        assert(std::find(words.begin(), words.end(), "HelpDesk") == words.end());
+        composer.clear();
+        assert(composer.setEnglishMode(false));
+        assert(type("he").at(0) == "和");
+        assert(composer.setNoLearning(false));
+        assert(composer.setEnglishMode(true));
+        assert(type("he").at(1) == "HelpDesk");
+        composer.setHabits({{"help", "english", "help"}, {"赫", "pinyin", "he"}});
+        words = composer.view().candidates;
+        assert(words[1] == "help" && std::count(words.begin(), words.end(), "help") == 1);
+        assert(std::find(words.begin(), words.end(), "HelpDesk") == words.end());
+        assert(composer.select(1, jizhu::Confirm::punctuation) && composer.takeCommit() == "help");
+        assert(composer.setEnglishMode(false));
+        assert(type("he").at(0) == "赫");
+        composer.setHabits({});
+        assert(composer.view().candidates.at(0) == "和");
+        composer.setHabits({{"赫", "pinyin", "he"}});
+        assert(composer.select(0) && composer.takeCommit() == "赫");
+        assert(composer.selection().kind == "pinyin");
+        composer.setHabits({{"你好", "pinyin", "nihaos"}, {"示例", "pinyin", "nihaoshijie"}});
+        assert(type("nihaohello").at(0) == "你好hello");
+        composer.clear();
+        words = type("nihaos");
+        assert(words.at(0) == "你好" && std::count(words.begin(), words.end(), "你好") == 1);
+        assert(composer.select(0));
+        assert(composer.takeCommit().empty());
+        assert(type("hijie").at(0) == "世界");
+        assert(composer.select(0) && composer.takeCommit() == "你好世界");
+    }
+    api->finalize();
+    FreeLibrary(library);
+}
+#endif
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     testSortedTablesAndLookups();
     testHistoryPredict();
     testSpellingsCorrection();
     testComposerNoLearning();
+#ifdef _WIN32
+    testComposer(std::filesystem::absolute(argv[0]).parent_path());
+#endif
     std::cout << "All input-core prediction tests passed!\n";
     return 0;
 }

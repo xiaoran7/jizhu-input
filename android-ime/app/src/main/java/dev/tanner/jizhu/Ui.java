@@ -5,6 +5,8 @@ import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.text.SpannableString;
+import android.text.style.ImageSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -109,6 +111,15 @@ final class Ui {
     void icon(TextView label, int resource) {
         label.setCompoundDrawablesRelativeWithIntrinsicBounds(resource, 0, 0, 0);
         label.setCompoundDrawablePadding(dp(6));
+    }
+
+    void keyIcon(Button button, int resource, int tint) {
+        var icon = context.getDrawable(resource).mutate();
+        if (tint != 0) icon.setTint(tint);
+        icon.setBounds(0, 0, icon.getIntrinsicWidth(), icon.getIntrinsicHeight());
+        var label = new SpannableString("\ufffc");
+        label.setSpan(new ImageSpan(icon, ImageSpan.ALIGN_CENTER), 0, 1, 0);
+        button.setText(label);
     }
 
     RippleDrawable ripple(int color, int radius) {
@@ -265,6 +276,50 @@ final class Ui {
         } else {
             view.setOnTouchListener(handler);
         }
+    }
+
+    // A second finger settles the previous tap before the next key changes the composition.
+    private View pendingKey;
+
+    void settleHintedKey() {
+        if (pendingKey == null) return;
+        View key = pendingKey;
+        pendingKey = null;
+        key.performClick();
+    }
+
+    Runnable attachHintedKey(View key, View.OnClickListener tap, KeyPreview preview, Runnable beforeDown) {
+        key.setOnClickListener(tap);
+        Runnable hold = () -> {
+            if (pendingKey != key) return;
+            pendingKey = null;
+            key.performLongClick();
+        };
+        Runnable reset = () -> {
+            if (pendingKey == key) pendingKey = null;
+            key.removeCallbacks(hold);
+            key.setPressed(false);
+            preview.hide(key);
+        };
+        setTouchHandler(key, (v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    beforeDown.run();
+                    pendingKey = key;
+                    key.setPressed(true);
+                    key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    preview.show(key);
+                    key.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout());
+                }
+                case MotionEvent.ACTION_UP -> {
+                    if (pendingKey == key) settleHintedKey();
+                    reset.run();
+                }
+                case MotionEvent.ACTION_CANCEL -> reset.run();
+            }
+            return true;
+        });
+        return reset;
     }
 
     Runnable attachTouchDown(View view, View.OnClickListener action, KeyPreview preview, Runnable beforeDown) {
