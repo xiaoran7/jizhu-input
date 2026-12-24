@@ -355,7 +355,7 @@ private:
                 return S_OK;
             }
             if (!release) {
-                if (!test && !(flags & (1L << 30))) shift_tap_ = true;
+                if (!test) shift_tap_ = !(flags & (1L << 30));
                 *eaten = TRUE;
                 return S_OK;
             }

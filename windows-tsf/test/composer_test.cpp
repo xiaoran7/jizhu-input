@@ -891,6 +891,14 @@ int wmain(int argc, wchar_t** argv) {
     shift(true);
     press(VK_SHIFT);
     assert(first.contents() == beforeShift + L"，" && !popup().empty());
+    assert(keys->OnTestKeyDown(first.context, VK_SHIFT, 1L << 30, &eaten) == S_OK && eaten);
+    assert(keys->OnTestKeyUp(first.context, VK_SHIFT, 0, &eaten) == S_OK && eaten);
+    assert(keys->OnKeyDown(first.context, VK_SHIFT, 1L << 30, &eaten) == S_OK && eaten);
+    releaseShift(VK_SHIFT, false);
+    assert(first.contents() == beforeShift + L"，" && !popup().empty());
+    shift(true);
+    press(VK_SHIFT);
+    assert(first.contents() == beforeShift + L"，" && !popup().empty());
     releaseShift(VK_SHIFT, true);
     releaseShift(VK_SHIFT, false);
     press(VK_OEM_PERIOD);
@@ -934,6 +942,16 @@ int wmain(int argc, wchar_t** argv) {
     assert(keys->OnKeyUp(first.context, VK_SHIFT, 0, &eaten) == S_OK && !eaten);
     manager.current = &first;
     assert(popup().empty() && first.contents().ends_with(L"openAInihaoshijie") && second.contents().empty());
+    type("OPEN");
+    shift(true);
+    press(VK_LSHIFT);
+    assert(keys->OnTestKeyDown(first.context, VK_LSHIFT, 1L << 30, &eaten) == S_OK && eaten);
+    assert(keys->OnKeyDown(first.context, VK_LSHIFT, 1L << 30, &eaten) == S_OK && eaten);
+    type("AI");
+    releaseShift(VK_LSHIFT, false);
+    assert(popup().find(L"openAI") != std::wstring::npos && first.contents().ends_with(L"openAInihaoshijie"));
+    press(VK_ESCAPE);
+    assert(popup().empty() && first.contents().ends_with(L"openAInihaoshijie"));
     assert(fs::file_size(typing) == bytes);
 
     press(VK_OEM_7);
