@@ -40,7 +40,6 @@ public final class JizhuInputMethodService extends InputMethodService {
     private LinearLayout symbolRows;
     private Button[] letterKeys;
     private Button[][] symbolKeys;
-    private Button apostropheKey;
     private Button shiftKey;
     private Button moreSymbolsKey;
     private Button symbolsKey;
@@ -57,7 +56,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     private Button next;
     private Button cancel;
     private Button comma;
+    private Button spaceKey;
     private Button period;
+    private Button apostropheKey;
     private Button enterKey;
     private final SelectionTracker selection = new SelectionTracker();
     private boolean latin;
@@ -200,7 +201,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 }
             }
         }
-        root.setPadding(ui.dp(4) + left, 0, ui.dp(4) + right, ui.dp(5) + bottom);
+        int sidePadding = ui.dp(ImeLayout.ROOT_HORIZONTAL_PADDING_DP);
+        root.setPadding(sidePadding + left, 0, sidePadding + right, ui.dp(5) + bottom);
     }
 
     @Override public View onCreateInputView() {
@@ -288,13 +290,12 @@ public final class JizhuInputMethodService extends InputMethodService {
         int letterIndex = 0;
         for (int row = 0; row < LETTERS.length; row++) {
             LinearLayout line = ui.row();
-            if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            if (row == 1) {
+                int row1Pad = ui.dp(ImeLayout.ROW1_HORIZONTAL_PADDING_DP);
+                line.setPadding(row1Pad, 0, row1Pad, 0);
+            }
             if (row == 2) {
-                apostropheKey = add(line, "'", 1.5f, ROSE, v -> {
-                    if (state.active()) step('\'', -1);
-                    else commit("'");
-                });
-                shiftKey = add(line, "↑", 1.2f, ROSE, v -> {
+                shiftKey = add(line, "↑", ImeLayout.SHIFT_KEY_WEIGHT, ROSE, v -> {
                     shift = !shift;
                     locked = false;
                     updateShift();
@@ -307,7 +308,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 });
             }
             for (char keyChar : LETTERS[row].toCharArray()) {
-                Button key = add(line, String.valueOf(keyChar), 1, PAPER, v -> pressLetter((Button) v));
+                Button key = add(line, String.valueOf(keyChar), ImeLayout.LETTER_KEY_WEIGHT, PAPER,
+                        v -> pressLetter((Button) v));
                 letterKeys[letterIndex++] = key;
             }
             if (row == 2) addBackspace(line);
@@ -318,9 +320,12 @@ public final class JizhuInputMethodService extends InputMethodService {
         symbolKeys = new Button[SYMBOLS.length][];
         for (int row = 0; row < SYMBOLS.length; row++) {
             LinearLayout line = ui.row();
-            if (row == 1) line.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            if (row == 1) {
+                int row1Pad = ui.dp(ImeLayout.ROW1_HORIZONTAL_PADDING_DP);
+                line.setPadding(row1Pad, 0, row1Pad, 0);
+            }
             if (row == 2) {
-                moreSymbolsKey = add(line, "#+=", 1.5f, ROSE, v -> {
+                moreSymbolsKey = add(line, "#+=", ImeLayout.SHIFT_KEY_WEIGHT, ROSE, v -> {
                     moreSymbols = !moreSymbols;
                     updateSymbolKeys();
                 });
@@ -328,7 +333,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             String template = row == 1 ? MORE_SYMBOLS[1] : SYMBOLS[row];
             symbolKeys[row] = new Button[template.length()];
             for (int col = 0; col < template.length(); col++) {
-                symbolKeys[row][col] = add(line, String.valueOf(template.charAt(col)), 1, PAPER,
+                symbolKeys[row][col] = add(line, String.valueOf(template.charAt(col)), ImeLayout.LETTER_KEY_WEIGHT, PAPER,
                         v -> punctuation(((Button) v).getText().toString()));
             }
             if (row == 2) addBackspace(line);
@@ -336,8 +341,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
 
         var controls = ui.row();
-        symbolsKey = add(controls, "123", 1.5f, ROSE, v -> toggleSymbols());
-        langKey = add(controls, "中", 1.25f, ROSE, v -> {
+        symbolsKey = add(controls, "123", ImeLayout.SYMBOLS_KEY_WEIGHT, ROSE, v -> toggleSymbols());
+        langKey = add(controls, "中", ImeLayout.LANG_KEY_WEIGHT, ROSE, v -> {
             if (policy.directOnly() || !flushRaw()) return;
             fieldChinese = !fieldChinese;
             if (policy.persistsLanguagePreference()) preferChinese = fieldChinese;
@@ -345,17 +350,22 @@ public final class JizhuInputMethodService extends InputMethodService {
             updateKeyboard();
             reset();
         });
-        comma = add(controls, ",", 1, PAPER, v -> punctuation(comma.getText().toString()));
-        var space = add(controls, "空格", 3.5f, PAPER, v -> {
+        comma = add(controls, ",", ImeLayout.COMMA_KEY_WEIGHT, PAPER, v -> punctuation(comma.getText().toString()));
+        spaceKey = add(controls, "空格", ImeLayout.SPACE_KEY_WEIGHT, PAPER, v -> {
             if (!pending.isEmpty()) flushRaw();
             else if (state.active() && state.words().length > 0) step(' ', 0);
             else if (state.active()) submit(state.input() + " ", "");
             else commit(" ");
         });
-        space.setTextColor(MUTED);
-        space.setOnTouchListener(this::slideSpace);
-        period = add(controls, ".", 1, PAPER, v -> punctuation(period.getText().toString()));
-        enterKey = add(controls, "", 1.85f, INK, v -> enter());
+        spaceKey.setTextColor(MUTED);
+        spaceKey.setOnTouchListener(this::slideSpace);
+        period = add(controls, ".", ImeLayout.PERIOD_KEY_WEIGHT, PAPER, v -> punctuation(period.getText().toString()));
+        apostropheKey = add(controls, "'", ImeLayout.APOSTROPHE_KEY_WEIGHT, ROSE, v -> {
+            if (state.active()) step('\'', -1);
+            else commit("'");
+        });
+        apostropheKey.setContentDescription("分词撇号");
+        enterKey = add(controls, "", ImeLayout.ENTER_KEY_WEIGHT, INK, v -> enter());
 
         keys.addView(letterRows);
         keys.addView(symbolRows);
@@ -381,7 +391,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) v.removeCallbacks(repeat);
             return false;
         });
-        line.addView(back, ui.cell(1.5f, keyHeight()));
+        line.addView(back, ui.cell(ImeLayout.BACKSPACE_KEY_WEIGHT, keyHeight()));
     }
 
     private void pressLetter(Button key) {
@@ -445,12 +455,19 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void updateKeyboard() {
         letterRows.setVisibility(symbols ? View.GONE : View.VISIBLE);
         symbolRows.setVisibility(symbols ? View.VISIBLE : View.GONE);
-        apostropheKey.setVisibility(chinese() ? View.VISIBLE : View.GONE);
         if (symbols) updateSymbolKeys();
         else updateShift();
         symbolsKey.setText(symbols ? "ABC" : "123");
         langKey.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
         langKey.setText(chinese() ? "中" : "英");
+        boolean showApostrophe = ImeLayout.showApostropheKey(chinese(), symbols);
+        apostropheKey.setVisibility(showApostrophe ? View.VISIBLE : View.GONE);
+        float spaceWeight = ImeLayout.spaceKeyWeight(showApostrophe);
+        var spaceParams = (LinearLayout.LayoutParams) spaceKey.getLayoutParams();
+        if (spaceParams.weight != spaceWeight) {
+            spaceParams.weight = spaceWeight;
+            spaceKey.setLayoutParams(spaceParams);
+        }
         updateControls();
     }
 

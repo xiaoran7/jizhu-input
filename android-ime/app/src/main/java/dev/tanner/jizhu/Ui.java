@@ -124,7 +124,8 @@ final class Ui {
 
     LinearLayout.LayoutParams cell(float weight, int height) {
         var params = new LinearLayout.LayoutParams(0, dp(height), weight);
-        params.setMargins(dp(2), dp(3), dp(2), dp(3));
+        int horizontalMargin = dp(ImeLayout.KEY_HORIZONTAL_MARGIN_DP);
+        params.setMargins(horizontalMargin, dp(3), horizontalMargin, dp(3));
         return params;
     }
 }
