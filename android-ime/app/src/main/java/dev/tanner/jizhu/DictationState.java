@@ -1,5 +1,7 @@
 package dev.tanner.jizhu;
 
+import android.view.View;
+
 final class DictationState {
     enum Visibility {
         VISIBLE,
@@ -73,8 +75,15 @@ final class DictationState {
         return new ViewState(Visibility.GONE, false, Visibility.VISIBLE);
     }
 
+    static boolean hasKnownFieldIdentity(InputPolicy.FieldKey field) {
+        if (field == null) return false;
+        boolean hasFieldId = field.fieldId() != 0 && field.fieldId() != View.NO_ID;
+        boolean hasFieldName = field.fieldName() != null && !field.fieldName().isBlank();
+        return hasFieldId || hasFieldName;
+    }
+
     static boolean isSameKnownField(InputPolicy.FieldKey previousField, InputPolicy.FieldKey currentField) {
-        return previousField != null && previousField.equals(currentField);
+        return hasKnownFieldIdentity(previousField) && previousField.equals(currentField);
     }
 
     static boolean shouldCancelOnStartInput(boolean restarting, boolean direct, boolean sameField) {

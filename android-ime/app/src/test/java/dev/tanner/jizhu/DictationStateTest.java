@@ -1,6 +1,7 @@
 package dev.tanner.jizhu;
 
 import android.text.InputType;
+import android.view.View;
 import android.view.inputmethod.EditorInfo;
 
 import org.junit.Test;
@@ -186,6 +187,43 @@ public class DictationStateTest {
         assertEquals(Visibility.GONE, idle.draftVisibility());
         assertFalse(idle.draftEnabled());
         assertEquals(Visibility.VISIBLE, idle.keysVisibility());
+    }
+
+    @Test public void restartingWithUnidentifiedFieldKeysConservativelyCancelsPendingDraft() {
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+
+        // Two non-null FieldKeys with only packageName (default fieldId=0 or View.NO_ID, null/blank fieldName)
+        // do not prove the same logical editor field and must conservatively cancel on restartInput.
+        InputPolicy.FieldKey[] unidentifiedFields = {
+                new InputPolicy.FieldKey("com.example.host", 0, null),
+                new InputPolicy.FieldKey("com.example.host", View.NO_ID, null),
+                new InputPolicy.FieldKey("com.example.host", 0, ""),
+                new InputPolicy.FieldKey("com.example.host", View.NO_ID, "   ")
+        };
+        for (InputPolicy.FieldKey unidentified : unidentifiedFields) {
+            InputPolicy.FieldKey copy = new InputPolicy.FieldKey(
+                    unidentified.packageName(), unidentified.fieldId(), unidentified.fieldName());
+            assertFalse(DictationState.hasKnownFieldIdentity(unidentified));
+            boolean sameField = DictationState.isSameKnownField(unidentified, copy);
+            assertFalse(sameField);
+            assertTrue(DictationState.shouldCancelOnStartInput(true, normal.directOnly(), sameField));
+            assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                    true, normal.directOnly(), sameField, false, true, false));
+        }
+
+        // Standard EditText with a valid fieldId and null fieldName, or custom editor with a non-blank
+        // fieldName and unset fieldId (0 or View.NO_ID), carries a known field identity.
+        InputPolicy.FieldKey idOnly = new InputPolicy.FieldKey("com.example.host", 42, null);
+        InputPolicy.FieldKey nameOnlyZeroId = new InputPolicy.FieldKey("com.example.host", 0, "compose_box");
+        InputPolicy.FieldKey nameOnlyNoId = new InputPolicy.FieldKey("com.example.host", View.NO_ID, "compose_box");
+        for (InputPolicy.FieldKey identified : new InputPolicy.FieldKey[]{idOnly, nameOnlyZeroId, nameOnlyNoId}) {
+            InputPolicy.FieldKey copy = new InputPolicy.FieldKey(
+                    identified.packageName(), identified.fieldId(), identified.fieldName());
+            assertTrue(DictationState.hasKnownFieldIdentity(identified));
+            boolean sameField = DictationState.isSameKnownField(identified, copy);
+            assertTrue(sameField);
+            assertFalse(DictationState.shouldCancelOnStartInput(true, normal.directOnly(), sameField));
+        }
     }
 
     @Test public void restartingFromNormalToIncognitoSyncsRimeWhilePreservingDraftAndSelection() {
