@@ -21,11 +21,11 @@ final class KeyPreviewPopup implements Ui.KeyPreview {
     private View anchor;
     private final int[] location = new int[2];
 
-    KeyPreviewPopup(Ui ui, View keys, BooleanSupplier passwordField) {
+    KeyPreviewPopup(Ui ui, View keys, int keyHeightDp, BooleanSupplier passwordField) {
         this.passwordField = passwordField;
         this.ui = ui;
         this.keys = keys;
-        text = ui.label("", 28);
+        text = ui.imeLabel("", 28, Math.max(keyHeightDp + 12, 56));
         text.setGravity(Gravity.CENTER);
         text.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         text.setTextColor(INK);
