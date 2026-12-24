@@ -92,31 +92,70 @@ void testExplicitFlushAndHundredCommits() {
     assert(!buffer.hasPending());
 }
 
-void testFailedFlushClearsBuffer() {
+void testFailedFlushRetainsAndRetries() {
     jizhu::LedgerBuffer buffer(4, 1024, 4096);
     int writes = 0;
-    auto failingWriter = [&](std::string_view) {
+    bool shouldFail = true;
+    std::string persisted;
+    auto writer = [&](std::string_view data) {
         ++writes;
-        return false;
+        if (shouldFail) return false;
+        persisted.append(data);
+        return true;
     };
 
     for (int i = 0; i < 3; ++i) {
-        assert(buffer.append("line\n", failingWriter));
+        assert(buffer.append("line" + std::to_string(i) + "\n", writer));
     }
     assert(writes == 0);
-    // 4th line triggers flush, which fails and clears the buffer so memory stays bounded.
-    assert(!buffer.append("line\n", failingWriter));
+    // 4th line triggers flush, which fails transiently: buffered lines are retained for retry.
+    assert(!buffer.append("line3\n", writer));
     assert(writes == 1);
+    assert(buffer.hasPending());
+    assert(buffer.pendingLines() == 4);
+
+    // Once the transient lock clears, the next flush persists all retained lines with zero loss.
+    shouldFail = false;
+    assert(buffer.flush(writer));
+    assert(writes == 2);
     assert(!buffer.hasPending());
     assert(buffer.pendingLines() == 0);
     assert(buffer.pendingBytes() == 0);
+    assert(persisted == "line0\nline1\nline2\nline3\n");
+}
 
-    // Explicit flush failure also clears the buffer.
-    assert(buffer.append("retry\n", failingWriter));
-    assert(!buffer.flush(failingWriter));
+void testPersistentFailureEvictsOldestAtHardCap() {
+    jizhu::LedgerBuffer buffer(16, 24, 24);
+    int writes = 0;
+    bool shouldFail = true;
+    std::string persisted;
+    auto writer = [&](std::string_view data) {
+        ++writes;
+        if (shouldFail) return false;
+        persisted.append(data);
+        return true;
+    };
+
+    // Each line is 6 bytes ("l0000\n"). First 3 lines stay below the 24-byte threshold.
+    assert(buffer.append("l0001\n", writer));
+    assert(buffer.append("l0002\n", writer));
+    assert(buffer.append("l0003\n", writer));
+    assert(writes == 0);
+    // 4th line hits the 24-byte threshold, flush fails transiently, and all 4 lines are retained.
+    assert(!buffer.append("l0004\n", writer));
+    assert(writes == 1);
+    assert(buffer.pendingLines() == 4);
+    assert(buffer.pendingBytes() == 24);
+
+    // 5th line exceeds hard_cap_bytes_: flush is attempted once, fails, and oldest line is evicted.
+    assert(!buffer.append("l0005\n", writer));
     assert(writes == 2);
-    assert(!buffer.hasPending());
-    assert(buffer.pendingBytes() == 0);
+    assert(buffer.pendingLines() == 4);
+    assert(buffer.pendingBytes() == 24);
+
+    shouldFail = false;
+    assert(buffer.flush(writer));
+    assert(persisted == "l0002\nl0003\nl0004\nl0005\n");
 }
 
 void testHardCapEnforced() {
@@ -146,8 +185,9 @@ int main() {
     testLineThresholdBatching();
     testByteThresholdBatching();
     testExplicitFlushAndHundredCommits();
-    testFailedFlushClearsBuffer();
+    testFailedFlushRetainsAndRetries();
+    testPersistentFailureEvictsOldestAtHardCap();
     testHardCapEnforced();
-    std::cout << "LedgerBuffer batching, threshold, flush, and cap tests passed\n";
+    std::cout << "LedgerBuffer batching, threshold, flush, retry, and cap tests passed\n";
     return 0;
 }

@@ -440,8 +440,11 @@ int wmain(int argc, wchar_t** argv) {
     assert(bundle.find("session_completed") != std::string::npos && !std::getline(voices, bundle));
     voices.close();
     waitFor([&] {
-        return fs::exists(sandbox / "Jizhu/Input/input-events.ndjson") &&
-               fs::file_size(sandbox / "Jizhu/Input/input-events.ndjson") > 0;
+        std::ifstream f(sandbox / "Jizhu/Input/input-events.ndjson");
+        std::string line;
+        int lines = 0;
+        while (std::getline(f, line)) ++lines;
+        return lines >= 3;
     });
     std::ifstream events(sandbox / "Jizhu/Input/input-events.ndjson");
     std::string row;
@@ -1249,7 +1252,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(popup().find(L"1 和 ") != std::wstring::npos);
     press(VK_ESCAPE);
     // Buffered ledger writes flush at the 16-commit threshold and on Deactivate();
-    // reactivating within the same process reuses cached history without re-reading disk.
+    // external appends to the ledger are synced incrementally on the next composition.
     ime->Deactivate();
     assert(ime->Activate(&manager, 42) == S_OK);
     keys = manager.sink;
@@ -1274,11 +1277,18 @@ int wmain(int argc, wchar_t** argv) {
     assert(fs::file_size(typing) == afterBatch);
     ime->Deactivate();
     assert(fs::file_size(typing) > afterBatch);
-    assert(fs::remove(typing));
     assert(ime->Activate(&manager, 42) == S_OK);
     keys = manager.sink;
     type("JIZU");
     assert(popup().find(L"纠错 jizhu") != std::wstring::npos && popup().find(L"2 记住") != std::wstring::npos);
+    press(VK_ESCAPE);
+    {
+        std::ofstream external(typing, std::ios::app | std::ios::binary);
+        assert(external.is_open());
+        external << "{\"event_type\":\"candidate_accepted\",\"payload\":{\"input\":\"ceshi\",\"spelling\":\"ceshi\",\"candidate\":\"测试词\"}}\n";
+    }
+    type("CESHI");
+    assert(popup().find(L"测试词") != std::wstring::npos);
     press(VK_ESCAPE);
     shortcut();
     ime->Deactivate();

@@ -43,28 +43,122 @@ std::wstring wide(const std::string& value) {
 
 using Json = nlohmann::json;
 
-static void restore(const Runtime& runtime, History& history) {
-    std::ifstream file(runtime.home / "input-events.ndjson", std::ios::binary);
+static constexpr std::size_t kMaxRestoreBytes = 256 * 1024;
+static constexpr std::size_t kMaxHistoryRestore = 200;
+
+static bool validHistoryEntry(std::string_view spelling, std::string_view text) {
+    return !spelling.empty() && spelling.size() <= 64 && !text.empty() && text.size() <= 256 &&
+           spelling.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") == std::string_view::npos &&
+           text != spelling;
+}
+
+static bool parseSelectionLine(std::string_view line, std::string& spelling, std::string& candidate) {
+    if (line.find("candidate_accepted") == std::string_view::npos) return false;
+    auto event = Json::parse(line.begin(), line.end(), nullptr, false);
+    if (!event.is_object() || event["event_type"] != "candidate_accepted") return false;
+    auto& data = event["payload"];
+    if (!data.is_object() || !data["candidate"].is_string()) return false;
+    auto& code = data.contains("spelling") ? data["spelling"] : data["input"];
+    if (!code.is_string()) return false;
+    spelling = code.get<std::string>();
+    candidate = data["candidate"].get<std::string>();
+    return validHistoryEntry(spelling, candidate);
+}
+
+static void restoreTail(const fs::path& path, History& history) {
+    std::ifstream file(path, std::ios::binary);
     if (!file) return;
     file.seekg(0, std::ios::end);
-    std::string line;
-    if (file.tellg() > 256 * 1024) {
-        file.seekg(-256 * 1024, std::ios::end);
-        std::getline(file, line);
-    } else file.seekg(0);
-    while (std::getline(file, line)) {
-        auto event = Json::parse(line, nullptr, false);
-        if (!event.is_object() || event["event_type"] != "candidate_accepted") continue;
-        auto& data = event["payload"];
-        if (!data.is_object() || !data["candidate"].is_string()) continue;
-        auto& code = data.contains("spelling") ? data["spelling"] : data["input"];
-        if (code.is_string()) history.remember(code, data["candidate"]);
+    const auto end_pos = file.tellg();
+    if (end_pos <= 0) return;
+    std::streamoff start_pos = 0;
+    bool skip_first = false;
+    if (end_pos > static_cast<std::streamoff>(kMaxRestoreBytes)) {
+        start_pos = end_pos - static_cast<std::streamoff>(kMaxRestoreBytes);
+        skip_first = true;
+    }
+    file.seekg(start_pos);
+    std::string chunk(static_cast<std::size_t>(end_pos - start_pos), '\0');
+    file.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    chunk.resize(static_cast<std::size_t>(file.gcount()));
+    std::string_view view(chunk);
+    if (skip_first) {
+        const auto nl = view.find('\n');
+        if (nl == std::string_view::npos) return;
+        view.remove_prefix(nl + 1);
+    }
+    std::vector<std::pair<std::string, std::string>> recent;
+    recent.reserve(kMaxHistoryRestore);
+    std::size_t end = view.size();
+    while (end > 0 && recent.size() < kMaxHistoryRestore) {
+        if (view[end - 1] == '\n') {
+            --end;
+            continue;
+        }
+        const auto nl = view.rfind('\n', end - 1);
+        const std::size_t start = nl == std::string_view::npos ? 0 : nl + 1;
+        std::string_view line = view.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        std::string spelling;
+        std::string candidate;
+        if (parseSelectionLine(line, spelling, candidate)) {
+            recent.emplace_back(std::move(spelling), std::move(candidate));
+        }
+        end = start;
+    }
+    for (auto it = recent.rbegin(); it != recent.rend(); ++it) {
+        history.remember(it->first, it->second);
     }
 }
 
-bool Runtime::writeLedger(std::string_view data) const {
+static void restoreDelta(const fs::path& path, std::uintmax_t offset, History& history) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return;
+    file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    std::string line;
+    std::string spelling;
+    std::string candidate;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (parseSelectionLine(line, spelling, candidate)) {
+            history.remember(spelling, candidate);
+        }
+    }
+}
+
+static bool readFileStamp(const fs::path& path, bool& exists, std::uintmax_t& size, fs::file_time_type& mtime) {
+    std::error_code error;
+    const auto status = fs::status(path, error);
+    if (error || !fs::is_regular_file(status)) {
+        exists = false;
+        size = 0;
+        mtime = {};
+        return false;
+    }
+    const auto file_size = fs::file_size(path, error);
+    if (error) {
+        exists = false;
+        size = 0;
+        mtime = {};
+        return false;
+    }
+    const auto file_mtime = fs::last_write_time(path, error);
+    if (error) {
+        exists = false;
+        size = 0;
+        mtime = {};
+        return false;
+    }
+    exists = true;
+    size = file_size;
+    mtime = file_mtime;
+    return true;
+}
+
+bool Runtime::writeLedgerLocked(std::string_view data) {
     if (data.empty()) return true;
-    auto file = CreateFileW((home / "input-events.ndjson").c_str(), FILE_APPEND_DATA,
+    const auto path = home / "input-events.ndjson";
+    auto file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
@@ -72,25 +166,62 @@ bool Runtime::writeLedger(std::string_view data) const {
                     WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
                     written == static_cast<DWORD>(data.size());
     CloseHandle(file);
+    if (ok && history_loaded_) {
+        const auto expected_size = (history_stamp_.exists ? history_stamp_.size : 0) + data.size();
+        FileStamp after{};
+        readFileStamp(path, after.exists, after.size, after.mtime);
+        if (after.exists && after.size == expected_size) {
+            history_stamp_ = after;
+        } else {
+            history_stamp_ = {};
+        }
+    }
     return ok;
 }
 
-void Runtime::ensureHistoryLocked() {
-    if (history_loaded_) return;
-    restore(*this, history_);
-    history_loaded_ = true;
+void Runtime::ensureHistoryLocked(bool check_disk) {
+    const auto path = home / "input-events.ndjson";
+    if (!history_loaded_) {
+        FileStamp stamp{};
+        readFileStamp(path, stamp.exists, stamp.size, stamp.mtime);
+        if (stamp.exists) restoreTail(path, history_);
+        history_stamp_ = stamp;
+        history_loaded_ = true;
+        history_version_.fetch_add(1, std::memory_order_release);
+        return;
+    }
+    if (!check_disk) return;
+    FileStamp stamp{};
+    readFileStamp(path, stamp.exists, stamp.size, stamp.mtime);
+    if (stamp == history_stamp_) return;
+    if (!stamp.exists) {
+        history_ = {};
+    } else if (history_stamp_.exists && stamp.size > history_stamp_.size &&
+               (stamp.size - history_stamp_.size) <= kMaxRestoreBytes) {
+        restoreDelta(path, history_stamp_.size, history_);
+    } else {
+        history_ = {};
+        restoreTail(path, history_);
+    }
+    history_stamp_ = stamp;
+    history_version_.fetch_add(1, std::memory_order_release);
 }
 
-History Runtime::ensureHistory() {
+bool Runtime::syncHistory(History& target, std::uint64_t& version, bool check_disk) {
     std::lock_guard lock(state_mutex_);
-    ensureHistoryLocked();
-    return history_;
+    ensureHistoryLocked(check_disk);
+    const auto current = history_version_.load(std::memory_order_relaxed);
+    if (version == current) return false;
+    target = history_;
+    version = current;
+    return true;
 }
 
-void Runtime::rememberHistory(const std::string& spelling, const std::string& text) {
+std::uint64_t Runtime::rememberHistory(const std::string& spelling, const std::string& text) {
     std::lock_guard lock(state_mutex_);
-    ensureHistoryLocked();
+    ensureHistoryLocked(false);
     history_.remember(spelling, text);
+    return history_version_.fetch_add(1, std::memory_order_acq_rel) + 1;
 }
 
 bool Runtime::recordSelection(const std::string& input, const Suggestion& choice) {
@@ -112,7 +243,7 @@ bool Runtime::recordSelection(const std::string& input, const Suggestion& choice
     };
     const auto line = event.dump() + '\n';
     std::lock_guard lock(state_mutex_);
-    const bool ok = ledger_.append(line, [&](std::string_view batch) { return writeLedger(batch); });
+    const bool ok = ledger_.append(line, [&](std::string_view batch) { return writeLedgerLocked(batch); });
     if (!ok) {
         OutputDebugStringW(L"Jizhu: could not save selection\n");
     }
@@ -121,7 +252,7 @@ bool Runtime::recordSelection(const std::string& input, const Suggestion& choice
 
 bool Runtime::flushLedger() {
     std::lock_guard lock(state_mutex_);
-    const bool ok = ledger_.flush([&](std::string_view batch) { return writeLedger(batch); });
+    const bool ok = ledger_.flush([&](std::string_view batch) { return writeLedgerLocked(batch); });
     if (!ok) {
         OutputDebugStringW(L"Jizhu: could not save selection\n");
     }
@@ -191,14 +322,16 @@ bool Editor::start() {
     runtime_ = Runtime::acquire();
     if (!runtime_) return false;
     engine_ = std::make_unique<Composer>(runtime_->api, runtime_->spellings);
-    history_loaded_ = false;
+    history_version_ = 0;
     return engine_->ready();
 }
 
-void Editor::ensureHistory() {
-    if (history_loaded_ || !runtime_ || !engine_) return;
-    engine_->history = runtime_->ensureHistory();
-    history_loaded_ = true;
+void Editor::ensureHistory(bool check_disk) {
+    if (!runtime_ || !engine_) return;
+    if (!check_disk && history_version_ != 0 && history_version_ == runtime_->historyVersion()) {
+        return;
+    }
+    runtime_->syncHistory(engine_->history, history_version_, check_disk);
 }
 
 static bool preserves_quotes(WPARAM key) {
@@ -367,7 +500,7 @@ bool Editor::press(WPARAM key) {
         if (key == VK_END) pos = view_.input.size();
         engine_->move(pos);
     } else {
-        ensureHistory();
+        ensureHistory(view_.input.empty());
         int code = int(key);
         if (key == VK_BACK) code = 0xff08;
         else if (key == VK_DELETE) code = 0xffff;
@@ -385,7 +518,10 @@ void Editor::inserted() {
     const auto& choice = engine_->selection();
     if (!source_.empty()) {
         engine_->history.remember(choice.spelling, choice.text);
-        runtime_->rememberHistory(choice.spelling, choice.text);
+        const auto updated = runtime_->rememberHistory(choice.spelling, choice.text);
+        if (history_version_ != 0 && history_version_ + 1 == updated) {
+            history_version_ = updated;
+        }
         runtime_->recordSelection(source_, choice);
         updateFlushTimer();
     }

@@ -23,16 +23,21 @@ public:
     bool append(std::string_view line, Writer&& writer) {
         if (line.empty()) return true;
         bool ok = true;
+        bool flush_failed = false;
         if (line.size() > hard_cap_bytes_) {
             if (!buffer_.empty()) ok = flush(writer);
             return false;
         }
         if (!buffer_.empty() && buffer_.size() + line.size() > hard_cap_bytes_) {
             ok = flush(writer);
+            if (!ok) {
+                flush_failed = true;
+                evictOldestToFit(line.size());
+            }
         }
         buffer_.append(line.data(), line.size());
         ++pending_lines_;
-        if (pending_lines_ >= max_lines_ || buffer_.size() >= max_bytes_) {
+        if (!flush_failed && (pending_lines_ >= max_lines_ || buffer_.size() >= max_bytes_)) {
             ok = flush(writer) && ok;
         }
         return ok;
@@ -42,8 +47,10 @@ public:
     bool flush(Writer&& writer) {
         if (buffer_.empty()) return true;
         const bool ok = writer(std::string_view(buffer_));
-        buffer_.clear();
-        pending_lines_ = 0;
+        if (ok) {
+            buffer_.clear();
+            pending_lines_ = 0;
+        }
         return ok;
     }
 
@@ -52,6 +59,19 @@ public:
     std::size_t pendingBytes() const { return buffer_.size(); }
 
 private:
+    void evictOldestToFit(std::size_t incoming_bytes) {
+        while (!buffer_.empty() && buffer_.size() + incoming_bytes > hard_cap_bytes_) {
+            const auto nl = buffer_.find('\n');
+            if (nl == std::string::npos || nl + 1 >= buffer_.size()) {
+                buffer_.clear();
+                pending_lines_ = 0;
+                return;
+            }
+            buffer_.erase(0, nl + 1);
+            if (pending_lines_ > 0) --pending_lines_;
+        }
+    }
+
     std::size_t max_lines_;
     std::size_t max_bytes_;
     std::size_t hard_cap_bytes_;
