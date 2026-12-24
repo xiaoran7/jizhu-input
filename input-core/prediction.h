@@ -20,6 +20,23 @@ struct Suggestion {
     bool preferred = false;
 };
 
+inline std::string lowerEnglish(std::string word) {
+    for (char& c : word) {
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    }
+    return word;
+}
+
+inline std::string englishCase(std::string_view input, std::string word) {
+    const bool caps = input.size() > 1 && input.find_first_of("abcdefghijklmnopqrstuvwxyz") == input.npos;
+    for (size_t i = 0; i < word.size(); ++i) {
+        if (caps || (i < input.size() && input[i] >= 'A' && input[i] <= 'Z')) {
+            if (word[i] >= 'a' && word[i] <= 'z') word[i] -= 'a' - 'A';
+        }
+    }
+    return word;
+}
+
 inline bool oneEdit(std::string_view a, std::string_view b) {
     if (a.size() > b.size()) std::swap(a, b);
     if (b.size() > a.size() + 1 || a == b) return false;

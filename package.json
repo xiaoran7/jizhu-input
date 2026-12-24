@@ -1,6 +1,6 @@
 {
   "name": "jizhu-input",
-  "version": "0.8.2",
+  "version": "0.9.1",
   "private": true,
   "type": "module",
   "description": "机杼个人输入平台的事件、统计和训练数据核心",
@@ -12,6 +12,6 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
-    "check": "node --check src/db.js && node --check src/server.js && node --check src/time-weight.js"
+    "check": "node --check src/db.js && node --check src/server.js && node --check src/time-weight.js && node --check src/dream.js && node --check src/web/manage.js"
   }
 }

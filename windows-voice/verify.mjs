@@ -19,15 +19,26 @@ const bundles = () => readFileSync(ledger, 'utf8').trimEnd().split('\n').map(lin
 const database = openDatabase(path.join(sandbox, 'server'));
 const token = 'voice-test-' + crypto.randomUUID();
 const service = createInputServer({ database, token });
+const inputToken = 'typing-test-' + crypto.randomUUID();
+const inputService = createInputServer({ database, token: inputToken });
 const run = promisify(execFile);
 let calls = 0;
 let disconnectAt = 0;
 let badReceipt = false;
 let onFirstUpload;
+let habitDevice;
+let inputPosts = 0;
 
 // Exercise real WinHTTP and the production handlers. Lose the connection
 // after accepting the transcript, before acknowledging the correction.
 const endpoint = createServer((request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  if (url.pathname === '/v1/input/habits' || url.pathname === '/v1/input/events') {
+    if (request.method === 'GET') habitDevice = url.searchParams.get('device_id');
+    else inputPosts++;
+    inputService.emit('request', request, response);
+    return;
+  }
   if (++calls === disconnectAt) {
     request.socket.destroy();
   } else if (badReceipt) {
@@ -152,7 +163,9 @@ function startWorker(envOverrides = {}) {
 try {
   const audio = ['--wav', wav];
   const edit = [...audio, '--edit', '机杼，今天下午开会。 "资料" \\'];
-  const local = await voice(audio, '');
+  const local = await voice(audio, '', '', {
+    JIZHU_INPUT_SERVER: server, JIZHU_INPUT_TOKEN: token, JIZHU_INPUT_SYNC: '1', JIZHU_DREAM: '1'
+  });
   assert.match(local.stdout, /^\[partial\] .+/m);
   assert.equal(calls, 0);
   const [onlyHere] = bundles();
@@ -312,14 +325,47 @@ try {
   }
 
   if (tsfHost) {
+    database.prepare('UPDATE dream SET version = 0, habits = ?').run(JSON.stringify([
+      { kind: 'english', spelling: 'jizhutest', text: 'jizhutest' },
+      { kind: 'pinyin', spelling: 'jizhu', text: '机杼云' }
+    ]));
     // The editor must be usable and the DLL unloadable during a retry.
     const start = calls;
     disconnectAt = start + 3;
     const result = await run(path.resolve(tsfHost), [path.resolve(wav), server], {
       cwd: path.dirname(path.resolve(tsfHost)), windowsHide: true, timeout: 60000,
-      env: { ...process.env, JIZHU_API_TOKEN: token }
+      env: { ...process.env, JIZHU_API_TOKEN: token, JIZHU_INPUT_TOKEN: inputToken }
     });
     assert.equal(calls, start + 7);
+    assert.match(habitDevice, /^windows-[a-f0-9-]{36}$/i);
+    assert.equal(inputPosts, 2);
+    const choices = database.prepare('SELECT * FROM input_events ORDER BY occurred_at_ms').all();
+    assert.deepEqual(choices.map(row => [row.device_id, row.language, JSON.parse(row.payload_json).candidate]),
+      [[habitDevice, 'zh-CN', '机杼云'], [habitDevice, 'en-US', 'hello']]);
+    const completion = JSON.parse(choices[1].payload_json);
+    assert.equal(completion.kind, 'english');
+    assert.equal(completion.spelling, 'hello');
+    assert.equal(completion.input, 'hell');
+    database.prepare('UPDATE habit_devices SET enabled = 0 WHERE device_id = ?').run(habitDevice);
+    const event = {
+      event_type: 'candidate_accepted', language: 'en-US', device_id: habitDevice, payload: completion,
+      occurred_at_ms: Date.now(), sync_server: server
+    };
+    const excluded = [
+      { ...event, event_id: 'no-english-permission' },
+      { ...event, event_id: 'other-site', language: 'zh-CN', payload: { kind: 'pinyin' }, sync_server: server + '/other' }
+    ];
+    writeFileSync(path.join(path.dirname(ledger), 'input-events.ndjson'),
+      excluded.map(item => JSON.stringify(item) + '\n').join(''));
+    const disabled = run(program, ['--input-worker', habitDevice], {
+      windowsHide: true, timeout: 10000, encoding: 'utf8',
+      env: { ...process.env, LOCALAPPDATA: sandbox, JIZHU_INPUT_SERVER: server, JIZHU_INPUT_TOKEN: inputToken,
+        JIZHU_DREAM: '1', JIZHU_INPUT_SYNC: '1', JIZHU_ENGLISH_SYNC: '0', JIZHU_API_TOKEN: token }
+    });
+    disabled.child.stdout.once('data', () => disabled.child.stdin.end());
+    assert.deepEqual(JSON.parse((await disabled).stdout), []);
+    assert.equal(inputPosts, 2);
+    console.log('English sync, independent credentials, site isolation, device ID, version-zero and disabled habits passed');
     const rows = database.prepare('SELECT * FROM voice_sessions WHERE app_id = ?').all('composer_test.exe');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].status, 'completed');

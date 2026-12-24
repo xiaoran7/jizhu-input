@@ -24,6 +24,15 @@ final class Rime {
                  String hint, String kind, String spelling) {
         boolean active() { return !input.isEmpty(); }
 
+        boolean recordable(String typed) {
+            if (typed.isEmpty() || commit.isEmpty() || typed.equalsIgnoreCase(commit)) return false;
+            return !kind.equals("english") || commit.matches("[A-Za-z]+");
+        }
+
+        boolean spaceSelectsCandidate(boolean chinese) {
+            return chinese && words.length > 0;
+        }
+
         State editRaw(int key) {
             String raw = input;
             if (key == BACKSPACE) {
@@ -77,6 +86,8 @@ final class Rime {
 
     private static native String open(String shared, String profile, boolean deploy);
     static native boolean clear(boolean english, boolean noLearning);
+    static native void setEnglishMode(boolean english);
+    static native State setHabits(byte[][] triples);
     static native void remember(String spelling, byte[] text);
     static native State step(int key, int selection);
 }

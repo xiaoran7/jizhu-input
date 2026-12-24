@@ -12,13 +12,10 @@ constexpr UINT_PTR kTimer = 1;
 constexpr std::size_t kMaxDraft = 4096;
 
 // Only pass the two child endpoints, even when the host has other inheritable handles.
-bool spawn(const std::filesystem::path& path, HANDLE input, HANDLE output, HANDLE& worker) {
-    worker = nullptr;
-    wchar_t app[MAX_PATH]{};
-    const DWORD length = GetModuleFileNameW(nullptr, app, MAX_PATH);
-    if (!length || length >= MAX_PATH) return false;
-    auto arguments = L"\"" + path.wstring() + L"\" --tsf-worker \"" +
-                     std::filesystem::path(app).filename().wstring() + L"\"";
+bool spawn(const std::filesystem::path& path, const std::wstring& options, HANDLE input, HANDLE output,
+           HANDLE* worker = nullptr) {
+    if (worker) *worker = nullptr;
+    auto arguments = L"\"" + path.wstring() + L"\" " + options;
     STARTUPINFOEXW info{};
     info.StartupInfo.cb = sizeof(info);
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -40,7 +37,34 @@ bool spawn(const std::filesystem::path& path, HANDLE input, HANDLE output, HANDL
     DeleteProcThreadAttributeList(info.lpAttributeList);
     if (ok) {
         CloseHandle(process.hThread);
-        worker = process.hProcess;
+        if (worker) *worker = process.hProcess;
+        else CloseHandle(process.hProcess);
+    }
+    return ok;
+}
+
+bool launchVoiceProcess(const std::wstring& options, HANDLE& commands, HANDLE& replies, HANDLE* worker) {
+    commands = nullptr;
+    replies = nullptr;
+    if (worker) *worker = nullptr;
+    const auto program = module_path().parent_path() / "voice" / "jizhu-voice.exe";
+    if (!program.is_absolute()) return false;
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    HANDLE input = nullptr, output = nullptr;
+    bool ok = CreatePipe(&input, &commands, &security, 65536) &&
+              CreatePipe(&replies, &output, &security, 65536) &&
+              SetHandleInformation(commands, HANDLE_FLAG_INHERIT, 0) &&
+              SetHandleInformation(replies, HANDLE_FLAG_INHERIT, 0) &&
+              spawn(program, options, input, output, worker);
+    if (input) CloseHandle(input);
+    if (output) CloseHandle(output);
+    if (!ok) {
+        if (commands) CloseHandle(commands);
+        if (replies) CloseHandle(replies);
+        if (worker && *worker) CloseHandle(*worker);
+        commands = nullptr;
+        replies = nullptr;
+        if (worker) *worker = nullptr;
     }
     return ok;
 }
@@ -104,19 +128,19 @@ Dictation::~Dictation() {
 
 bool Dictation::launch() {
     closeWorker();
-    const auto program = module_path().parent_path() / "voice" / "jizhu-voice.exe";
-    if (!program.is_absolute()) return false;
-    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    HANDLE input = nullptr, output = nullptr;
-    bool ok = CreatePipe(&input, &commands_, &security, 65536) &&
-              CreatePipe(&replies_, &output, &security, 65536) &&
-              SetHandleInformation(commands_, HANDLE_FLAG_INHERIT, 0) &&
-              SetHandleInformation(replies_, HANDLE_FLAG_INHERIT, 0) &&
-              spawn(program, input, output, worker_);
-    if (input) CloseHandle(input);
-    if (output) CloseHandle(output);
-    if (!ok) closeWorker();
-    return ok;
+    wchar_t app[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, app, MAX_PATH);
+    if (!length || length >= MAX_PATH) return false;
+    const auto options = L"--tsf-worker \"" + std::filesystem::path(app).filename().wstring() + L"\"";
+    if (!launchVoiceProcess(options, commands_, replies_, &worker_)) {
+        closeWorker();
+        return false;
+    }
+    return true;
+}
+
+bool launchVoice(const std::wstring& options, HANDLE& commands, HANDLE& replies) {
+    return launchVoiceProcess(options, commands, replies, nullptr);
 }
 
 bool Dictation::workerAlive() const {
@@ -376,8 +400,8 @@ void Dictation::press(WPARAM key) {
     std::wstring insert;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
-    const bool ascii_letter = caps && !editor_.composing() && key >= 'A' && key <= 'Z';
-    const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing();
+    const bool ascii_letter = caps && !editor_.englishMode() && !editor_.composing() && key >= 'A' && key <= 'Z';
+    const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing() && !editor_.englishMode();
     if (!period && !ascii_letter && editor_.accepts(key)) {
         editor_.press(key);
         insert = wide(editor_.commit());

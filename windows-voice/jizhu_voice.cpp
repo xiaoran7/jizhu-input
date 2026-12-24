@@ -39,11 +39,6 @@ struct Options {
     ULONGLONG idleReleaseMs = kDefaultIdleReleaseMs;
 };
 
-std::wstring serverAddress(std::wstring value) {
-    while (value.ends_with(L'/')) value.pop_back();
-    return value;
-}
-
 std::optional<uint64_t> parsePositiveUint(std::string_view token) {
     if (token.empty()) return std::nullopt;
     uint64_t value = 0;
@@ -500,6 +495,11 @@ int runTsfWorker(const Options& options) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--input-worker") {
+            _setmode(_fileno(stdout), _O_BINARY);
+            inputWorker(argv[2]);
+            return 0;
+        }
         auto options = parse(argc, argv);
         if (options.syncOnly) return syncPending(options.destination, options.background) ? 0 : 1;
         if (options.tsfWorker) return runTsfWorker(options);

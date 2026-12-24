@@ -1,0 +1,14 @@
+server {
+    listen 443 ssl;
+    server_name ime.example.org;
+    ssl_certificate /etc/letsencrypt/live/ime.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/ime.example.org/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:4393;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 75s;
+    }
+}
