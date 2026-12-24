@@ -68,6 +68,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private TextView preeditHint;
     private Rime.State state = Rime.IDLE;
     private String engineVersion;
+    private boolean rimeBlocked;
     private boolean loading = true;
     private boolean destroyed;
     private String session;
@@ -100,12 +101,15 @@ public final class JizhuInputMethodService extends InputMethodService {
             engineVersion = version;
             loading = false;
             if (version != null) {
-                Rime.clear(latin, policy.noLearning());
+                boolean ready = clearRime(latin);
                 // Reuse the visible composition. A field change or cancellation already cleared it.
-                if (chinese() && pending.isEmpty()) {
+                if (ready && chinese() && pending.isEmpty()) {
                     for (char letter : state.input().toCharArray()) state = Rime.step(letter, -1);
+                } else if (!ready && state.active()) {
+                    flushRaw();
                 }
             }
+            if (keys != null) updateKeyboard();
             refresh();
         });
         JizhuEventReporter.get(this).retry();
@@ -148,9 +152,21 @@ public final class JizhuInputMethodService extends InputMethodService {
         super.onFinishInput();
     }
 
+    private boolean clearRime(boolean english) {
+        if (engineVersion == null) {
+            rimeBlocked = false;
+            return false;
+        }
+        boolean ok = Rime.clear(english, policy.noLearning());
+        rimeBlocked = !ok;
+        return ok;
+    }
+
     private void reset() {
         latin = afterDigit = false;
-        if (engineVersion != null) Rime.clear(false, policy.noLearning());
+        boolean wasBlocked = rimeBlocked;
+        clearRime(false);
+        if (wasBlocked != rimeBlocked && keys != null) updateKeyboard();
         clearPreview();
     }
 
@@ -264,7 +280,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         return root;
     }
 
-    private boolean chinese() { return fieldChinese && !policy.directOnly(); }
+    private boolean chinese() { return fieldChinese && !policy.directOnly() && !rimeBlocked; }
 
     private void initKeys() {
         letterRows = ui.column();
@@ -541,7 +557,9 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
         } else if (state.active()) {
             latin = true;
-            if (engineVersion != null) Rime.clear(true, policy.noLearning());
+            boolean wasBlocked = rimeBlocked;
+            clearRime(true);
+            if (wasBlocked != rimeBlocked && keys != null) updateKeyboard();
         } else if (pending.isEmpty()) {
             // Standalone punctuation leaves the existing candidates and language context alone.
             return true;
@@ -858,7 +876,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void updateToolbar() {
-        modeLabel.setText(policy.modeLabel(chinese(), engineVersion != null, loading));
+        modeLabel.setText(policy.modeLabel(
+                fieldChinese && !policy.directOnly(), engineVersion != null, loading, rimeBlocked));
         voiceButton.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
     }
 

@@ -163,6 +163,14 @@ public class InputPolicyTest {
                 EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         assertEquals("英文 · 无痕", incognitoUri.modeLabel(false, true, false));
         assertEquals("简体拼音 · 无痕", incognitoUri.modeLabel(true, true, false));
+
+        // When Rime.clear() fails to switch schema, Chinese mode surfaces a direct-output fallback notice.
+        assertEquals("无痕词库异常 · 直出", incognito.modeLabel(true, true, false, true));
+        assertEquals("英文 · 无痕", incognito.modeLabel(false, true, false, true));
+        assertEquals("无痕词库异常 · 直出", incognitoUri.modeLabel(true, true, false, true));
+        assertEquals("英文 · 无痕", incognitoUri.modeLabel(false, true, false, true));
+        assertEquals("拼音词库异常 · 直出", normal.modeLabel(true, true, false, true));
+        assertEquals("直接输入", direct.modeLabel(true, true, false, true));
     }
 
     @Test public void restartingSameFieldPreservesManualLanguageToggle() {

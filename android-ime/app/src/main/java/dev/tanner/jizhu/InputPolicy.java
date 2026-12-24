@@ -99,7 +99,12 @@ record InputPolicy(Mode mode, boolean noLearning) {
     }
 
     String modeLabel(boolean chinese, boolean engineReady, boolean loading) {
+        return modeLabel(chinese, engineReady, loading, false);
+    }
+
+    String modeLabel(boolean chinese, boolean engineReady, boolean loading, boolean engineBlocked) {
         if (directOnly()) return "直接输入";
+        if (chinese && engineBlocked) return noLearning ? "无痕词库异常 · 直出" : "拼音词库异常 · 直出";
         if (chinese && !engineReady) return loading ? "正在加载拼音词库…" : "拼音词库加载失败";
         String base = chinese ? "简体拼音" : "英文";
         return noLearning ? base + " · 无痕" : base;
