@@ -5,6 +5,15 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from './db.js';
 import { parseTimestamp } from './time-weight.js';
+import { readFileSync } from 'node:fs';
+import { configuredModel, createDream } from './dream.js';
+
+const pages = new Map([
+  ['/', ['index.html', 'text/html']],
+  ['/manage.css', ['manage.css', 'text/css']],
+  ['/manage.js', ['manage.js', 'text/javascript']],
+  ['/moon.svg', ['moon.svg', 'image/svg+xml']]
+]);
 
 const host = process.env.JIZHU_HOST ?? '127.0.0.1';
 const port = Number(process.env.JIZHU_PORT ?? 4393);
@@ -123,14 +132,23 @@ function sendCreated(response, result) {
   sendJson(response, result.created ? 201 : 200, result.event ?? result.session);
 }
 
-export function createInputServer({ database, token = '', listenHost = '127.0.0.1' }) {
+export function createInputServer({ database, token = '', listenHost = '127.0.0.1', summarize }) {
   const expected = token.trim() ? Buffer.from('Bearer ' + token.trim()) : null;
   if (!expected && !['127.0.0.1', '::1', 'localhost'].includes(listenHost)) {
     throw new Error('Set JIZHU_API_TOKEN before listening on a non-loopback address');
   }
-  return http.createServer(async (request, response) => {
+  const dream = createDream(database, summarize);
+  const server = http.createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://localhost');
+      response.setHeader('cache-control', 'no-store');
+      if (request.method === 'GET' && pages.has(url.pathname)) {
+        const [file, type] = pages.get(url.pathname);
+        response.setHeader('content-security-policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        response.setHeader('content-type', type.startsWith('text/') ? type + '; charset=utf-8' : type);
+        response.end(readFileSync(new URL('./web/' + file, import.meta.url)));
+        return;
+      }
       if (request.method === 'GET' && url.pathname === '/health') {
         sendJson(response, 200, { ok: true, service: project.name, version: project.version });
         return;
@@ -149,6 +167,27 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
           response.setHeader('www-authenticate', 'Bearer');
           sendJson(response, 401, { error: 'unauthorized' });
           return;
+        }
+      }
+
+      if (request.method === 'GET' && url.pathname === '/v1/input/habits') {
+        sendJson(response, 200, dream.download(url.searchParams.get('device_id')));
+        return;
+      }
+      if (url.pathname.startsWith('/v1/input/dream')) {
+        if (!expected) {
+          sendJson(response, 403, { error: '请设置 JIZHU_API_TOKEN 后重启机杼服务' });
+          return;
+        }
+        if (request.method === 'GET' && url.pathname === '/v1/input/dream') {
+          sendJson(response, 200, dream.overview());
+          return;
+        }
+        if (request.method === 'POST') {
+          const input = await readJson(request);
+          if (url.pathname === '/v1/input/dream/settings') return sendJson(response, 200, dream.configure(input));
+          if (url.pathname === '/v1/input/dream/remove') return sendJson(response, 200, dream.remove(input));
+          if (url.pathname === '/v1/input/dream/run') return sendJson(response, 200, await dream.run());
         }
       }
 
@@ -188,7 +227,9 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
       }
 
       if (request.method === 'POST' && url.pathname === '/v1/input/events') {
-        sendCreated(response, insertInputEvent(database, await readJson(request)));
+        const result = insertInputEvent(database, await readJson(request));
+        if (result.device_id.trim() && result.device_id.length <= 256) dream.contact(result.device_id);
+        sendCreated(response, result);
         return;
       }
 
@@ -271,13 +312,24 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
       sendJson(response, errorStatus(error), { error: error.message ?? 'internal_error' });
     }
   });
+  if (expected && summarize) {
+    const tick = () => dream.schedule().catch(error => console.error('梦游', error.message));
+    server.once('listening', () => {
+      tick();
+      const timer = setInterval(tick, 60_000);
+      server.once('close', () => clearInterval(timer));
+    });
+  }
+  return server;
 }
 
 const entryUrl = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null;
 
 if (import.meta.url === entryUrl) {
   const database = openDatabase(dataDirectory);
-  const server = createInputServer({ database, token: process.env.JIZHU_API_TOKEN, listenHost: host });
+  const server = createInputServer({
+    database, token: process.env.JIZHU_API_TOKEN, listenHost: host, summarize: configuredModel(process.env)
+  });
   server.listen(port, host, () => {
     console.log(`jizhu-input listening on http://${host}:${port}`);
   });

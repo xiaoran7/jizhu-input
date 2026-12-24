@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { closeDatabase, openDatabase } from '../src/db.js';
+import { closeDatabase, insertInputEvent, openDatabase } from '../src/db.js';
+import { createDream } from '../src/dream.js';
 import { createInputServer } from '../src/server.js';
 
-async function createTestServer(token) {
+async function createTestServer(token, summarize) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-http-'));
   const database = openDatabase(directory);
-  const server = createInputServer({ database, token });
+  const server = createInputServer({ database, token, summarize });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   return {
@@ -45,7 +46,8 @@ test('non-loopback startup and all data routes require the configured credential
   const server = await createTestServer(token);
   t.after(server.close);
   assert.equal((await requestJson(server.baseUrl, '/health')).status, 200);
-  for (const path of ['/v1/input/events', '/v1/input/statistics', '/v1/input/training/samples', '/v1/input/training/selections']) {
+  for (const path of ['/v1/input/events', '/v1/input/statistics', '/v1/input/training/samples', '/v1/input/training/selections',
+    '/v1/input/dream', '/v1/input/habits?device_id=a']) {
     assert.equal((await requestJson(server.baseUrl, path)).status, 401);
   }
   const url = '/v1/input/events';
@@ -90,6 +92,80 @@ async function requestJson(baseUrl, pathname, options = {}) {
   });
   return { status: response.status, body: await response.json() };
 }
+
+test('dream publishes only repeated selections and honors device switches and removals', async t => {
+  const token = crypto.randomUUID();
+  let evidence;
+  let ids = [0, 1];
+  const server = await createTestServer(token, async words => {
+    evidence = words;
+    return { summary: '常用机杼和 programming', ids };
+  });
+  t.after(server.close);
+  const call = (path, data) => requestJson(server.baseUrl, '/v1/input/' + path, {
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    method: data ? 'POST' : 'GET', body: JSON.stringify(data)
+  });
+  assert.equal((await call('dream')).body.automatic, false);
+  assert.equal((await call('dream/run', {})).status, 422);
+  const event = { event_type: 'candidate_accepted', occurred_at_ms: Date.now() - 1000, app_id: 'private' };
+  for (const device_id of ['android', 'windows']) {
+    for (const payload of [
+      { input: 'jizhi', spelling: 'jizhu', candidate: '机杼', kind: 'correction' },
+      { input: 'prog', candidate: 'Programming', kind: 'english' },
+      { input: 'secret', candidate: 'secret', kind: 'english' },
+      { input: 'a', candidate: 'a@example.com', kind: 'english' },
+      { input: 'woaiAI', candidate: '我爱AI', kind: 'mixed' },
+      { input: 'x', candidate: device_id === 'android' ? '新' : '心' }
+    ]) {
+      assert.equal((await call('events', { ...event, device_id, payload })).status, 201);
+    }
+  }
+  const result = await call('dream/run', {});
+  assert.equal(result.status, 200);
+  assert.equal(result.body.devices.length, 2);
+  const chinese = { spelling: 'jizhu', kind: 'pinyin', text: '机杼' };
+  const english = { spelling: 'programming', kind: 'english', text: 'programming' };
+  assert.deepEqual(evidence.sort((a, b) => a.text.localeCompare(b.text, 'en')),
+    [{ ...english, count: 2 }, { ...chinese, count: 2 }]);
+  ids = [7];
+  assert.equal((await call('dream/run', {})).status, 502);
+  const download = async name => (await call('habits?device_id=' + name)).body;
+  assert.equal((await download('windows')).version, 1);
+  await call('dream/settings', { device_id: 'android', enabled: false });
+  assert.deepEqual((await download('android')).habits, []);
+  assert.equal((await download('windows')).habits.length, 2);
+  await call('dream/remove', chinese);
+  assert.deepEqual((await download('windows')).habits, [english]);
+  ids = [0];
+  await call('dream/run', {});
+  assert.deepEqual(evidence, [{ ...english, count: 2 }]);
+  assert.equal((await call('events')).body.events.length, 12);
+});
+
+test('daily summaries honor consent, local 03:00 and the saved attempt across restarts', async t => {
+  const database = openDatabase(fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-daily-')));
+  t.after(() => closeDatabase(database));
+  const start = new Date(2026, 11, 24, 1);
+  const due = new Date(2026, 11, 24, 3);
+  for (let i = 0; i < 2; i++) {
+    insertInputEvent(database, {
+      event_type: 'candidate_accepted', device_id: 'phone', occurred_at_ms: start.getTime() + i,
+      payload: { input: 'hel', candidate: 'help', kind: 'english' }
+    });
+  }
+  const model = async () => ({ summary: '常用 help', ids: [0] });
+  const dream = createDream(database, model);
+  await dream.schedule(due);
+  dream.configure({ enabled: true });
+  await dream.schedule(start);
+  assert.equal(dream.overview().version, 0);
+  await dream.schedule(due);
+  await createDream(database, model).schedule(due);
+  assert.equal(dream.overview().version, 1);
+  await dream.schedule(new Date(2026, 11, 25, 4));
+  assert.equal(dream.overview().version, 2);
+});
 
 test('HTTP API accepts, retries, queries, and weights a complete voice correction', async () => {
   const server = await createTestServer();

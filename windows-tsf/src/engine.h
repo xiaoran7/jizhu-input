@@ -11,12 +11,14 @@
 #include <string_view>
 #include "composer.h"
 #include "ledger_buffer.h"
+#include "../../windows-voice/input_settings.h"
 
 namespace jizhu {
 std::filesystem::path module_path();
 std::string utf8(const std::wstring& value);
 std::wstring wide(const std::string& value);
 std::wstring guid_string(REFGUID guid);
+bool launchVoice(const std::wstring& arguments, HANDLE& commands, HANDLE& replies);
 
 class Runtime {
 public:
@@ -25,6 +27,8 @@ public:
     RimeApi* api = nullptr;
     Spellings spellings;
     std::filesystem::path home;
+    const InputSettings settings;
+    const std::string server = utf8(settings.server);
     std::string app_id;
     std::string device_id;
     std::string model_version;
@@ -65,6 +69,8 @@ public:
     void reset(WPARAM passthrough = 0, bool keep_quotes = false);
     bool accepts(WPARAM key) const;
     bool press(WPARAM key);
+    void toggleLanguage();
+    bool englishMode() const { return engine_->englishMode(); }
     std::function<void(WPARAM)> click;
     std::function<bool()> focused;
     RECT caret{};
@@ -91,6 +97,10 @@ private:
     std::uint64_t history_version_ = 0;
     View view_;
     HWND popup_ = nullptr;
+    HANDLE worker_ = nullptr;
+    HANDLE habits_ = nullptr;
+    std::string updates_;
+    void applyHabits();
     bool pending_english_ = false;
     bool after_digit_ = false;
     bool double_quote_open_ = false;

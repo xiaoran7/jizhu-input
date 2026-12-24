@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Android 输入法新增纯 Java 听写状态辅助类 `DictationState`，在 `onCreateInputView()` 重建输入视图前快照当前听写草稿文本与经边界钳制的选区位置并在新建 `EditText` 后恢复，同时在 `refresh()` 中统一同步 `draft` 可见性/可编辑态与 `keys` 可见性；`onStartInput()` 仅在同一带有效字段标识（`fieldId` 非 `0`/`View.NO_ID` 或 `fieldName` 非空）的 `FieldKey` 非直输重启（`restarting && !policy.directOnly() && sameField`）时保留活跃听写（跨字段、空字段或无字段标识重启时保守清空草稿，避免误提交到其他输入框），策略不变且有听写会话时保留组词，策略变化（如普通模式切入无痕模式）时快照草稿并调用 `reset()`/`clearRime()` 同步 Rime 学习策略且保留草稿与选区，`onFinishInputView(false)` 仅停止活跃录音以防后台继续采集音频并保留未确认的听写草稿，补充 `DictationStateTest` 单元测试。
+- Windows 候选窗将换行提示宽度纳入卡片初始宽度计算（受 `limit` 上限约束）并将提示文本绘制矩形限制在卡片内边距范围内，避免窄屏或高 DPI 下补全与纠错提示溢出圆角边框并在位图边缘截断，同时补充 `popup_layout_test.cpp` 单元测试并接入 `windows-tsf/build.ps1 -Test`。
 - SQLite 为输入事件与语音事件增加覆盖表达式索引及时间列前置的按模型部分覆盖索引，清理前缀冗余的 `idx_input_events_occurred_at` 与 `idx_voice_events_occurred_at` 单列索引，改写统计与 Osmat 概览查询以消除回表、重复 JSON 解析、逐行 `strftime` 与 `daily_input` 分组临时 B-tree（负时间戳保留原有 `strftime` 回退），并补充索引、查询计划与边界等价回归测试。
 - Windows 听写仅对无修饰键的功能键、锁定键（CapsLock/NumLock/ScrollLock）、媒体与浏览器键、截屏/暂停/打印/休眠键及左右 Ctrl/Alt 放行而不取消当前会话（带修饰键的组合如 `Ctrl+F5`、`Alt+F4` 立即取消听写）；改稿阶段支持 `` ` ``、`~`、`{`、`|`、`}` 以及大写锁定下直接输入 ASCII 字母（保留未按 Shift 的 `【`、`、`、`】` 与导航删除键）；语音模型加载期间按 Enter 作为安全空操作不再提前发送 `stop` 导致误报麦克风或模型错误。
 - Windows TSF `Runtime` 加载时缓存 `app_id`、`device_id` 和 `model_version`，将个人历史恢复延迟至首次组词按键并仅逆向解析尾部最近 200 条记录，按账本 `mtime`/`size`（单次 `GetFileAttributesExW`）增量同步跨进程更新并按版本号在同进程多 `Editor` 间同步；选词账本写入改为有界内存缓冲，按 16 条/8 KiB 阈值、候选窗空闲定时器、`Deactivate()` 或 `Runtime` 析构单次刷盘，写入失败时保留待刷批次重试（超出 64 KiB 硬上限时淘汰最旧整行），`Deactivate()` 刷盘后释放 `Runtime` 避免 `rime.dll` 常驻锁文件。
@@ -15,6 +16,12 @@
 - Android 软键盘将分词撇号键移至底行句号右侧（仅在中文字母模式显示，权重 `1.0f`，空格键权重 `3.0f`；在英文、符号页及直接输入字段隐藏并将 `1.0f` 权重释放给空格键至 `4.0f`，保持底行总权重 `10.1f`），第三行仅保留 Shift（`1.5f`）、`zxcvbnm` 与退格（`1.5f`），固定 9 键与 `10.0f` 总权重，消除中英文切换时的横向跳动并恢复标准 QWERTY 错位对齐。
 - Android 软键盘字母、符号、标点、回车、切换键、Shift 与非横滑态空格改为 `ACTION_DOWN` 即时分发并在抬手或取消前维持按压态（组词态未滑动空格及其他按键按下时自动结算并取消 Shift 长按计时以避免双指连打倒置），采用自定义按键子类在按下阶段统一触发 `KEYBOARD_TAP` 触觉与点击音效并保留 TalkBack `performClick()` 路径，隐藏按键层时自动清理活跃按键与可复用无焦点预览弹窗（密码输入自动跳过），退格改用容忍轻微位移的连删状态机，并补充纯 Java 单元测试覆盖首行负坐标、小窗边界与空格/Shift 连打状态机。
 - 修复 HTTP 只读时间范围查询（`from`/`to`）未显式解析整数毫秒时间戳字符串的问题：在保持 ISO 8601 兼容的同时正确解析整数毫秒值（含 `0`、负值与大毫秒时间戳），将空字符串或纯空白视为未提供，并拒绝非安全整数、越界毫秒值及非法日期字符串（返回 HTTP 400）。
+
+## [0.9.1] - 2026-12-24
+
+- Android 与 Windows 新增独立英文模式，支持大小写、补全和纠错，空格保留英文原文。共享词表包含 23,916 个去重词条，扩展数据来源及许可见 [第三方声明](input-core/THIRD_PARTY_NOTICES.txt)。
+- Android 调整双语键盘、长按上标和分类符号面板。无痕模式跳过梦游强化词。Windows 支持空闲时轻按 Shift 切换中英文。
+- 两端可分别授权拼音、英文选词同步和梦游词表拉取。自建管理页支持设备开关、手动与每日总结及移除强化词。服务端通过环境变量接入模型，提供 systemd 和 Nginx 部署模板。
 
 ## [0.8.2] - 2026-12-23
 

@@ -39,7 +39,7 @@ android {
         applicationId 'dev.tanner.jizhu'
         minSdk 26
         targetSdk 37
-        versionCode 10
+        versionCode 12
         versionName product.version
         buildConfigField 'String', 'VOICE_MODEL', groovy.json.JsonOutput.toJson(voice.model)
         buildConfigField 'String', 'VOICE_VERSION', groovy.json.JsonOutput.toJson(voice.version)
@@ -56,6 +56,7 @@ android {
 dependencies {
     implementation "com.alphacephei:vosk-android:${voice.androidSdk}"
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }
 
 tasks.configureEach {
