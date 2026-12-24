@@ -57,13 +57,13 @@ Windows 在普通输入范围内通过 TSF 视图读取选区屏幕位置（包�
 
 ## Windows 语音入口
 
-TSF 激活时通过 `ITfKeystrokeMgr::PreserveKey` 申请 Ctrl+Alt+J。`OnPreservedKey` 检查输入范围和焦点，用 DLL 所在目录下的 `voice\jizhu-voice.exe` 启动独立识别进程。子进程只继承控制和预览两条管道的端点。宿主线程用候选窗定时器读取预览，采集、模型加载和网络操作在子进程内完成。
+TSF 激活时通过 `ITfKeystrokeMgr::PreserveKey` 申请 Ctrl+Alt+J。`OnPreservedKey` 检查输入范围和焦点，用 DLL 所在目录下的 `voice\jizhu-voice.exe --tsf-worker` 启动独立常驻识别进程。子进程只继承控制和预览两条管道的端点，进程内只加载一次 `VoskModel`，每次听写按递增会话 ID 分配轻量 `VoskRecognizer`，并在空闲 3 分钟（可用 `JIZHU_VOICE_IDLE_MS` 覆盖）后自动释放模型退出。取消、失焦或可恢复识别错误后保持子进程热态并忽略过期会话回包；检测到子进程退出或管道中断时在下一次启动自动拉起一次；宿主停用或销毁时发送 `shutdown` 并立即关闭管道，不阻塞 TSF 线程。宿主线程用候选窗定时器读取预览，采集、模型加载和网络操作在子进程内完成。
 
 拼音、听写快捷键和听写按键在同步编辑会话内读取当前选区的 `GUID_PROP_INPUTSCOPE`。查询各步都需返回 `S_OK`，且值须实现 `ITfInputScope`。列表至少有一项，所有项都须为已知的普通非敏感范围。显式 `IS_DEFAULT` 可用。属性缺失、空列表、自定义语法、未知枚举、混合敏感范围都按拒绝处理，下一次检查发现范围失效即取消未确认的输入。
 
 WinMM 按 16 kHz 单声道 PCM16 采集，每帧 100 毫秒。WAV 和麦克风共用 [Vosk Windows x64 0.3.45](https://github.com/alphacep/vosk-api/releases/tag/v0.3.45) 和 [中文小模型](https://alphacephei.com/vosk/models)。预览将已识别片段与最新 `partial` 拼接，停止后取最终 `text`。[nlohmann/json 3.12.0](https://github.com/nlohmann/json/tree/v3.12.0) 负责识别结果、账本和回执的 JSON 读写，许可随程序分发。
 
-改稿时，Rime 候选先写入内存草稿。确认时再次校验 TSF 线程、文档顶部上下文、窗口焦点和输入范围。只有 `InsertTextAtSelection` 和同步编辑会话都成功后才把确认稿交回语音进程。取消、失焦或停用时，关闭管道丢弃未确认草稿。上屏后的补传独立于宿主生命周期。
+改稿时，Rime 候选先写入内存草稿。确认时再次校验 TSF 线程、文档顶部上下文、窗口焦点和输入范围。只有 `InsertTextAtSelection` 和同步编辑会话都成功后才把确认稿交回语音进程。取消、失焦或停用时丢弃未确认草稿。上屏写盘后由独立的 `--sync --background` 进程执行异步补传，不阻塞后续听写，也独立于宿主 DLL 生命周期。
 
 ## Windows 听写补传
 
