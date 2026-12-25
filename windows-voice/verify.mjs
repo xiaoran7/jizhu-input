@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import dependencies from '../input-core/dependencies.json' with { type: 'json' };
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -28,6 +28,7 @@ let calls = 0;
 let disconnectAt = 0;
 let badReceipt = false;
 let onFirstUpload;
+let onInputEventUpload;
 let habitDevice;
 let inputPosts = 0;
 
@@ -37,7 +38,15 @@ const endpoint = createServer((request, response) => {
   const url = new URL(request.url, 'http://localhost');
   if (url.pathname === '/v1/input/habits' || url.pathname === '/v1/input/events') {
     if (request.method === 'GET') habitDevice = url.searchParams.get('device_id');
-    else inputPosts++;
+    else {
+      inputPosts++;
+      if (onInputEventUpload) {
+        const hook = onInputEventUpload;
+        onInputEventUpload = undefined;
+        hook(() => inputService.emit('request', request, response));
+        return;
+      }
+    }
     inputService.emit('request', request, response);
     return;
   }
@@ -529,6 +538,262 @@ try {
     assert.deepEqual(events.map(event => event.event_type), ['final_transcript', 'user_correction', 'session_completed']);
     assert.equal(events[1].corrected_text, '机杼，' + events[0].final_text);
     process.stdout.write(result.stdout);
+  }
+
+  // Verify typing sync byte-offset checkpointing, setting changes, offset fallback, and bad-line pinning.
+  {
+    const typingDevice = 'windows-' + crypto.randomUUID();
+    const typingDir = path.join(sandbox, 'typing-checkpoint');
+    const typingInput = path.join(typingDir, 'Jizhu', 'Input');
+    const typingLedger = path.join(typingInput, 'input-events.ndjson');
+    const typingReceipts = path.join(typingInput, 'input-uploaded.ids');
+    const typingOffsets = path.join(typingInput, 'input-sync-offsets.json');
+    mkdirSync(typingInput, { recursive: true });
+
+    let eventTime = Date.now();
+    const makeTypingEvent = ({ kind = 'pinyin', input = 'jizhu', candidate = '机杼', spelling = 'jizhu',
+      language = kind === 'english' ? 'en-US' : 'zh-CN', syncServer = server, eventType = 'candidate_accepted' } = {}) => ({
+      event_type: eventType,
+      event_id: makeGuid(),
+      device_id: typingDevice,
+      app_id: 'verify-typing.exe',
+      language,
+      occurred_at_ms: ++eventTime,
+      model_id: 'librime',
+      model_version: 'verify-1',
+      payload: { input, candidate, kind, spelling, ranker_version: 4 },
+      ...(syncServer ? { sync_server: syncServer } : {})
+    });
+
+    const runTypingWorker = async (localAppData, { pinyin = true, english = false, url = server } = {}) => {
+      const worker = run(program, ['--input-worker', typingDevice], {
+        windowsHide: true, timeout: 15000, encoding: 'utf8',
+        env: {
+          ...process.env,
+          LOCALAPPDATA: localAppData,
+          JIZHU_INPUT_SERVER: url,
+          JIZHU_INPUT_TOKEN: inputToken,
+          JIZHU_INPUT_SYNC: pinyin ? '1' : '0',
+          JIZHU_ENGLISH_SYNC: english ? '1' : '0',
+          JIZHU_DREAM: '0'
+        }
+      });
+      worker.child.stdin.end();
+      await worker;
+    };
+
+    const keyPinyinOnly = `${server}|pinyin=1&english=0`;
+    const keyBoth = `${server}|pinyin=1&english=1`;
+
+    const py1 = makeTypingEvent({ candidate: '机杼一' });
+    const en1 = makeTypingEvent({ kind: 'english', input: 'hell', candidate: 'hello', spelling: 'hello' });
+    const enSame = makeTypingEvent({ kind: 'english', input: 'same', candidate: 'same', spelling: 'same' });
+    const otherServer = makeTypingEvent({ candidate: '别处', syncServer: server + '/other' });
+    writeFileSync(
+      typingLedger,
+      [py1, en1, enSame, otherServer].map(item => JSON.stringify(item) + '\n').join(''),
+      'utf8'
+    );
+
+    const assertTypingCheckpoint = (file, key, expectedOffset) => {
+      const cp = readOffsets(file)[key];
+      assert.equal(typeof cp, 'object');
+      assert.equal(cp.offset, expectedOffset);
+      assert.equal(typeof cp.volume_serial, 'number');
+      assert.equal(typeof cp.file_index, 'number');
+      assert.equal(typeof cp.creation_time, 'number');
+      if (expectedOffset > 0) {
+        assert.match(cp.head_hash, /^[0-9a-f]{64}$/);
+        assert.match(cp.tail_hash, /^[0-9a-f]{64}$/);
+      }
+      return cp;
+    };
+
+    let beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(typingOffsets, keyPinyinOnly, statSync(typingLedger).size);
+
+    // Steady-state append seeks directly to saved offset and uploads only the newly appended event.
+    const py2 = makeTypingEvent({ candidate: '机杼二' });
+    appendFileSync(typingLedger, JSON.stringify(py2) + '\n', 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(typingOffsets, keyPinyinOnly, statSync(typingLedger).size);
+
+    // Toggling english=0 -> english=1 switches checkpoint key, rescans from byte 0,
+    // skips already-uploaded pinyin events, and uploads prior eligible English events.
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+    const uploadedRows = database.prepare('SELECT event_id FROM input_events WHERE device_id = ? ORDER BY occurred_at_ms')
+      .all(typingDevice);
+    assert.deepEqual(uploadedRows.map(row => row.event_id), [py1.event_id, en1.event_id, py2.event_id]);
+
+    // Oversized offset, mid-line offset, corrupt offset JSON, and ledger truncation all fall back safely.
+    const py3 = makeTypingEvent({ candidate: '越界恢复' });
+    appendFileSync(typingLedger, JSON.stringify(py3) + '\n', 'utf8');
+    writeFileSync(typingOffsets, JSON.stringify({ [keyBoth]: 999999 }) + '\n', 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+
+    const py4 = makeTypingEvent({ candidate: '中段恢复' });
+    appendFileSync(typingLedger, JSON.stringify(py4) + '\n', 'utf8');
+    const cpBeforeMid = readOffsets(typingOffsets)[keyBoth];
+    writeFileSync(typingOffsets, JSON.stringify({ [keyBoth]: { ...cpBeforeMid, offset: 7 } }) + '\n', 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+
+    const py5 = makeTypingEvent({ candidate: '损坏恢复' });
+    appendFileSync(typingLedger, JSON.stringify(py5) + '\n', 'utf8');
+    writeFileSync(typingOffsets, '{corrupt-typing-offsets', 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+
+    const py6 = makeTypingEvent({ candidate: '截断恢复' });
+    writeFileSync(typingLedger, JSON.stringify(py6) + '\n', 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 1);
+    const cpAfterPy6 = assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+
+    // Same-length in-place rewrite (same byte size, '\n' at offset-1, different event_id) must rescan from byte 0.
+    const py7 = makeTypingEvent({ candidate: '同长重写' });
+    const py7Line = JSON.stringify(py7) + '\n';
+    assert.equal(Buffer.byteLength(py7Line, 'utf8'), cpAfterPy6.offset);
+    writeFileSync(typingLedger, py7Line, 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 1);
+    const cpAfterPy7 = assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+    assert.notEqual(cpAfterPy7.tail_hash, cpAfterPy6.tail_hash);
+
+    // Truncate-then-grow past old offset with '\n' still at old offset-1 must deliver both new records.
+    const py8 = makeTypingEvent({ candidate: '截断增长' });
+    const py9 = makeTypingEvent({ candidate: '增长次行' });
+    const py8Line = JSON.stringify(py8) + '\n';
+    const py9Line = JSON.stringify(py9) + '\n';
+    assert.equal(Buffer.byteLength(py8Line, 'utf8'), cpAfterPy7.offset);
+    writeFileSync(typingLedger, py8Line + py9Line, 'utf8');
+    assert.ok(statSync(typingLedger).size > cpAfterPy7.offset);
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 2);
+    const cpAfterGrow = assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+
+    // File identity mismatch (e.g. backup restore with different file_index) falls back to byte 0 and deduplicates.
+    const py10 = makeTypingEvent({ candidate: '身份校验' });
+    appendFileSync(typingLedger, JSON.stringify(py10) + '\n', 'utf8');
+    writeFileSync(
+      typingOffsets,
+      JSON.stringify({ [keyBoth]: { ...cpAfterGrow, file_index: cpAfterGrow.file_index + 1 } }) + '\n',
+      'utf8'
+    );
+    beforePosts = inputPosts;
+    await runTypingWorker(typingDir, { pinyin: true, english: true });
+    assert.equal(inputPosts - beforePosts, 1);
+    const cpAfterIdentity = assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
+    assert.equal(cpAfterIdentity.file_index, cpAfterGrow.file_index);
+
+    const typingReceiptLines = readFileSync(typingReceipts, 'utf8').trimEnd().split(/\r?\n/);
+    assert.equal(typingReceiptLines.filter(id => id === py1.event_id).length, 1);
+    assert.equal(typingReceiptLines.filter(id => id === py7.event_id).length, 1);
+    assert.equal(typingReceiptLines.filter(id => id === py8.event_id).length, 1);
+    assert.equal(typingReceiptLines.filter(id => id === py9.event_id).length, 1);
+    assert.equal(typingReceiptLines.filter(id => id === py10.event_id).length, 1);
+
+    // Malformed line pins input-sync-offsets.json before the bad line while later valid events deliver once.
+    const pinTypingDir = path.join(sandbox, 'typing-pin');
+    const pinTypingInput = path.join(pinTypingDir, 'Jizhu', 'Input');
+    const pinTypingLedger = path.join(pinTypingInput, 'input-events.ndjson');
+    const pinTypingOffsets = path.join(pinTypingInput, 'input-sync-offsets.json');
+    mkdirSync(pinTypingInput, { recursive: true });
+    const tp1 = makeTypingEvent({ candidate: '坏行前' });
+    const tp2 = makeTypingEvent({ candidate: '坏行后' });
+    const tp1Line = JSON.stringify(tp1) + '\n';
+    const tpPinOffset = Buffer.byteLength(tp1Line, 'utf8');
+    writeFileSync(pinTypingLedger, tp1Line + '{broken-typing-json\n' + JSON.stringify(tp2) + '\n', 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(pinTypingDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 2);
+    assertTypingCheckpoint(pinTypingOffsets, keyPinyinOnly, tpPinOffset);
+
+    const tp3 = makeTypingEvent({ candidate: '坏行后新增' });
+    appendFileSync(pinTypingLedger, JSON.stringify(tp3) + '\n', 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(pinTypingDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(pinTypingOffsets, keyPinyinOnly, tpPinOffset);
+
+    // Suspended upload + same-length in-place overwrite must not advance checkpoint with B's hash + A's offset;
+    // after resuming, the next pass must rescan via receipts and still deliver B (both from offset 0 and offset > 0).
+    const inFlightDir = path.join(sandbox, 'typing-inflight');
+    const inFlightInput = path.join(inFlightDir, 'Jizhu', 'Input');
+    const inFlightLedger = path.join(inFlightInput, 'input-events.ndjson');
+    const inFlightReceipts = path.join(inFlightInput, 'input-uploaded.ids');
+    const inFlightOffsets = path.join(inFlightInput, 'input-sync-offsets.json');
+    mkdirSync(inFlightInput, { recursive: true });
+    const evA = makeTypingEvent({ candidate: '在途旧词' });
+    const evB = makeTypingEvent({ candidate: '在途新词' });
+    const evALine = JSON.stringify(evA) + '\n';
+    const evBLine = JSON.stringify(evB) + '\n';
+    assert.equal(Buffer.byteLength(evBLine, 'utf8'), Buffer.byteLength(evALine, 'utf8'));
+    writeFileSync(inFlightLedger, evALine, 'utf8');
+    let rewriteDone = false;
+    onInputEventUpload = resume => {
+      writeFileSync(inFlightLedger, evBLine, 'utf8');
+      rewriteDone = true;
+      resume();
+    };
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(rewriteDone, true);
+    assert.equal(inputPosts - beforePosts, 1);
+    assert.equal(existsSync(inFlightOffsets) ? readOffsets(inFlightOffsets)[keyPinyinOnly] : undefined, undefined);
+
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(inFlightOffsets, keyPinyinOnly, statSync(inFlightLedger).size);
+
+    // Also test in-flight overwrite when starting from a non-zero valid checkpoint.
+    const evC = makeTypingEvent({ candidate: '在途续旧' });
+    const evD = makeTypingEvent({ candidate: '在途续新' });
+    const evCLine = JSON.stringify(evC) + '\n';
+    const evDLine = JSON.stringify(evD) + '\n';
+    assert.equal(Buffer.byteLength(evDLine, 'utf8'), Buffer.byteLength(evCLine, 'utf8'));
+    appendFileSync(inFlightLedger, evCLine, 'utf8');
+    rewriteDone = false;
+    onInputEventUpload = resume => {
+      writeFileSync(inFlightLedger, evBLine + evDLine, 'utf8');
+      rewriteDone = true;
+      resume();
+    };
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(rewriteDone, true);
+    assert.equal(inputPosts - beforePosts, 1);
+    assert.equal(readOffsets(inFlightOffsets)[keyPinyinOnly], undefined);
+
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(inFlightOffsets, keyPinyinOnly, statSync(inFlightLedger).size);
+    const inFlightReceiptLines = readFileSync(inFlightReceipts, 'utf8').trimEnd().split(/\r?\n/);
+    for (const ev of [evA, evB, evC, evD]) {
+      assert.equal(inFlightReceiptLines.filter(id => id === ev.event_id).length, 1);
+      const row = database.prepare('SELECT event_id FROM input_events WHERE event_id = ?').get(ev.event_id);
+      assert.equal(row?.event_id, ev.event_id);
+    }
+    console.log('Typing checkpoint persistence, setting toggle rescan, identity/boundary fallback, in-flight overwrite and bad-line pinning passed');
   }
 } finally {
   await new Promise(resolve => endpoint.close(resolve));

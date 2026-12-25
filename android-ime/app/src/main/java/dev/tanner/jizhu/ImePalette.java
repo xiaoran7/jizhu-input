@@ -217,6 +217,9 @@ final class ImePalette {
     }
 
     static ImePalette from(Context context) {
+        if (context == null || context.getResources() == null || context.getResources().getConfiguration() == null) {
+            return LIGHT;
+        }
         return fromUiMode(context.getResources().getConfiguration().uiMode);
     }
 

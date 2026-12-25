@@ -1,5 +1,7 @@
 package dev.tanner.jizhu;
 
+import java.util.function.BooleanSupplier;
+
 final class KeyTouch {
     static final long BACKSPACE_INITIAL_DELAY_MS = 300L;
     static final long BACKSPACE_REPEAT_INTERVAL_MS = 65L;
@@ -218,6 +220,75 @@ final class KeyTouch {
         }
     }
 
+    static final class HintedKeyState {
+        private boolean active;
+        private boolean pending;
+        private int generation;
+
+        boolean onDown() {
+            if (active) return false;
+            active = true;
+            pending = true;
+            generation++;
+            return true;
+        }
+
+        boolean onMove(float x, float y, int width, int height, int driftSlop) {
+            if (!active || !pending) return false;
+            if (isWithinDrift(x, y, width, height, driftSlop)) return false;
+            pending = false;
+            generation++;
+            return true;
+        }
+
+        boolean onLongPressTimeout(int expectedGeneration) {
+            if (!active || !pending || expectedGeneration != generation) return false;
+            pending = false;
+            generation++;
+            return true;
+        }
+
+        boolean onSettle() {
+            if (!active || !pending) return false;
+            pending = false;
+            generation++;
+            return true;
+        }
+
+        boolean onUp() {
+            if (!active) return false;
+            boolean fireTap = pending;
+            active = false;
+            pending = false;
+            generation++;
+            return fireTap;
+        }
+
+        boolean onCancel() {
+            if (!active && !pending) return false;
+            active = false;
+            pending = false;
+            generation++;
+            return true;
+        }
+
+        int generation() {
+            return generation;
+        }
+
+        boolean isActive() {
+            return active;
+        }
+
+        boolean isPending() {
+            return pending;
+        }
+
+        boolean shouldRunClick() {
+            return !active;
+        }
+    }
+
     enum SpaceDownAction { NONE, DISPATCH_NOW, START_SLIDE }
 
     static final class SpaceKeyState {
@@ -232,6 +303,12 @@ final class KeyTouch {
             }
             mode = Mode.SLIDING;
             return SpaceDownAction.START_SLIDE;
+        }
+
+        SpaceDownAction onDown(Runnable settleBeforeDown, BooleanSupplier canSlide) {
+            if (mode != Mode.IDLE) return SpaceDownAction.NONE;
+            if (settleBeforeDown != null) settleBeforeDown.run();
+            return onDown(canSlide.getAsBoolean());
         }
 
         boolean isSlideActive() {

@@ -112,7 +112,8 @@ export function createDream(database, summarize) {
     return overview();
   }
 
-  function remove({ spelling, text }) {
+  function remove({ spelling, text } = {}) {
+    if (running) fail(409, '正在总结，请稍后刷新');
     const current = JSON.parse(state().habits);
     const remaining = current.filter(item => item.spelling !== spelling || item.text !== text);
     if (current.length === remaining.length) fail(404, '强化词已移除');
@@ -128,7 +129,39 @@ export function createDream(database, summarize) {
     return overview();
   }
 
-  async function run(now = Date.now()) {
+  function restore(input) {
+    if (running) fail(409, '正在总结，请稍后刷新');
+    const { spelling, text, kind, count } = input ?? {};
+    if (typeof spelling !== 'string' || !/^[a-z]{1,64}$/.test(spelling) || typeof text !== 'string' || !text.trim()) {
+      fail(400, '强化词格式无效');
+    }
+    const resolvedKind = kind === undefined
+      ? (/^[a-z]{2,32}$/.test(text) ? 'english' : 'pinyin')
+      : kind;
+    if (resolvedKind !== 'english' && resolvedKind !== 'pinyin') fail(400, '强化词类型无效');
+    if (resolvedKind === 'english' ? !/^[a-z]{2,32}$/.test(text) : !/^\p{Script=Han}{1,16}$/u.test(text)) {
+      fail(400, '强化词格式无效');
+    }
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const deleted = database.prepare('DELETE FROM removed_habits WHERE spelling = ? AND candidate = ?').run(spelling, text);
+      if (!deleted.changes) fail(404, '找不到已移除的强化词');
+      const current = JSON.parse(state().habits);
+      if (!current.some(item => item.spelling === spelling && item.text === text)) {
+        const entry = { spelling, text, kind: resolvedKind };
+        if (Number.isInteger(count) && count > 0) entry.count = count;
+        current.push(entry);
+      }
+      database.prepare('UPDATE dream SET habits = ?, version = version + 1').run(JSON.stringify(current));
+      database.exec('COMMIT');
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+    return overview();
+  }
+
+  function prepareRun(now = Date.now()) {
     if (!summarize) fail(503, '请先在服务端配置梦游模型');
     if (running) fail(409, '正在总结，请稍后刷新');
     const words = evidence(database, now);
@@ -140,21 +173,44 @@ export function createDream(database, summarize) {
     }
     running = true;
     const { version } = state();
+    return { words, version };
+  }
+
+  async function finishRun(words, version) {
     try {
       const result = await summarize(words);
       const habits = selectedWords(words, result);
       const saved = database.prepare(`
         UPDATE dream SET generated_ms = ?, summary = ?, habits = ?, version = version + 1 WHERE version = ?
       `).run(Date.now(), result.summary.trim(), JSON.stringify(habits), version);
-      if (!saved.changes) fail(409, '期间设置已变更，请重新总结');
+      if (!saved.changes) {
+        const message = '期间设置已变更，请重新总结';
+        database.prepare('UPDATE dream SET error = ?').run(message);
+        fail(409, message);
+      }
     } catch (error) {
       if (error.statusCode === 409) throw error;
       const message = '模型调用失败或结果无效，请检查梦游模型配置';
-      database.prepare('UPDATE dream SET error = ?').run(message);
+      try {
+        database.prepare('UPDATE dream SET error = ?').run(message);
+      } catch {
+        // Ignore write errors if database was closed during shutdown.
+      }
       fail(502, message);
     } finally {
       running = false;
     }
+  }
+
+  function start(now = Date.now()) {
+    const { words, version } = prepareRun(now);
+    finishRun(words, version).catch(() => {});
+    return overview();
+  }
+
+  async function run(now = Date.now()) {
+    const { words, version } = prepareRun(now);
+    await finishRun(words, version);
     return overview();
   }
 
@@ -166,5 +222,5 @@ export function createDream(database, summarize) {
     }
   }
 
-  return { overview, contact, download, configure, remove, run, schedule };
+  return { overview, contact, download, configure, remove, restore, start, run, schedule };
 }
