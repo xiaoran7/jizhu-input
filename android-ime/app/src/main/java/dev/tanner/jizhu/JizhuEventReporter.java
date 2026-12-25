@@ -37,6 +37,42 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     private final UploadRetry uploads = new UploadRetry(Executors.newSingleThreadScheduledExecutor(), this::sendNext);
     private final Handler main = new Handler(Looper.getMainLooper());
     private final String deviceId;
+    static final class ConfigException extends IllegalArgumentException {
+        enum Field { ADDRESS, TOKEN }
+        final Field field;
+
+        ConfigException(Field field, String message) {
+            super(message);
+            this.field = field;
+        }
+    }
+
+    record SyncStatus(State state, int httpCode, String reason, int pendingCount) {
+        enum State { DISABLED, IDLE, RETRYING, PAUSED_AUTH, PAUSED_ERROR }
+    }
+
+    record VerificationResult(State state, int httpCode) {
+        enum State { VERIFIED, AUTH_ERROR, REQUEST_ERROR, UNREACHABLE }
+    }
+
+    private static final class HttpStatusException extends IllegalArgumentException {
+        final int code;
+
+        HttpStatusException(int code) {
+            super("HTTP " + code);
+            this.code = code;
+        }
+    }
+
+    private static final class TransientHttpException extends IOException {
+        final int code;
+
+        TransientHttpException(int code) {
+            super("HTTP " + code);
+            this.code = code;
+        }
+    }
+
     record Settings(String address, String token, boolean enabled, boolean voice, boolean english, boolean dream) {
         boolean uploadsEnabled() { return enabled || voice || english; }
 
@@ -45,9 +81,11 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
     private volatile Settings settings;
+    private volatile SyncStatus syncStatus;
     private final Context context;
     private DreamHabits.Refresh habits = new DreamHabits.Refresh();
     private Consumer<DreamHabits> habitListener;
+    private Consumer<SyncStatus> syncStatusListener;
 
     static synchronized JizhuEventReporter get(Context context) {
         if (instance == null) instance = new JizhuEventReporter(context.getApplicationContext());
@@ -61,6 +99,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         settings = new Settings(preferences.getString("server_url", ""), preferences.getString("api_token", ""),
                 preferences.getBoolean("share_selections", false), preferences.getBoolean("share_voice", false),
                 preferences.getBoolean("share_english", false), preferences.getBoolean("dream", false));
+        syncStatus = new SyncStatus(settings.uploadsEnabled() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED, 0, "", 0);
         deviceId = preferences.getString("device_id", UUID.randomUUID().toString());
         preferences.edit().putString("device_id", deviceId).apply();
     }
@@ -78,31 +117,59 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
 
     Settings settings() { return settings; }
 
+    static boolean isLoopbackHost(String host) {
+        return "127.0.0.1".equals(host)
+                || "localhost".equalsIgnoreCase(host)
+                || "[::1]".equals(host)
+                || "::1".equals(host);
+    }
+
     static String normalize(String address) {
-        String value = address.trim();
+        String value = address == null ? "" : address.trim();
         if (value.isEmpty()) return "";
-        URI uri = URI.create(value);
-        boolean local = "127.0.0.1".equals(uri.getHost()) || "localhost".equalsIgnoreCase(uri.getHost());
+        final URI uri;
+        try {
+            uri = URI.create(value);
+        } catch (IllegalArgumentException error) {
+            throw new ConfigException(ConfigException.Field.ADDRESS, "Invalid service address");
+        }
+        boolean local = isLoopbackHost(uri.getHost());
         if (uri.getHost() == null || uri.getUserInfo() != null || uri.getRawQuery() != null
                 || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535
                 || !("https".equalsIgnoreCase(uri.getScheme())
                 || (local && "http".equalsIgnoreCase(uri.getScheme())))) {
-            throw new IllegalArgumentException("Invalid service address");
+            throw new ConfigException(ConfigException.Field.ADDRESS, "Invalid service address");
         }
         return value.replaceFirst("/+$", "");
     }
 
-    void configure(String address, String token, boolean enable, boolean voice, boolean english, boolean dream) {
+    static Settings validate(String address, String token, boolean enable, boolean voice, boolean english, boolean dream) {
         String normalized = normalize(address);
+        String trimmedToken = token == null ? "" : token.trim();
+        var updated = new Settings(normalized, trimmedToken, enable, voice, english, dream);
+        if (updated.uploadsEnabled() || dream) {
+            if (normalized.isEmpty()) {
+                throw new ConfigException(ConfigException.Field.ADDRESS, "Missing service address");
+            }
+            if (!isLoopbackHost(URI.create(normalized).getHost()) && trimmedToken.isEmpty()) {
+                throw new ConfigException(ConfigException.Field.TOKEN, "API token required for remote service");
+            }
+        }
+        return updated;
+    }
+
+    void configure(String address, String token, boolean enable, boolean voice, boolean english, boolean dream) {
         var previous = settings;
-        var updated = new Settings(normalized, token.trim(), enable, voice, english, dream);
-        if ((updated.uploadsEnabled() || dream) && normalized.isEmpty()) throw new IllegalArgumentException("Missing service address");
+        var updated = validate(address, token, enable, voice, english, dream);
         settings = updated;
-        preferences.edit().putString("server_url", normalized).putString("api_token", token.trim())
+        preferences.edit().putString("server_url", updated.address()).putString("api_token", updated.token())
                 .putBoolean("share_selections", enable).putBoolean("share_voice", voice)
                 .putBoolean("share_english", english).putBoolean("dream", dream).apply();
+        if (!updated.uploadsEnabled()) {
+            publishSyncStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0));
+        }
         uploads.reconfigure();
-        if (dream != previous.dream() || !normalized.equals(previous.address()) || !updated.token().equals(previous.token())) {
+        if (dream != previous.dream() || !updated.address().equals(previous.address()) || !updated.token().equals(previous.token())) {
             habits = new DreamHabits.Refresh();
             if (habitListener != null) habitListener.accept(habits.snapshot);
         }
@@ -112,6 +179,55 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     void setHabitListener(Consumer<DreamHabits> listener) {
         habitListener = listener;
         if (listener != null) listener.accept(habits.snapshot);
+    }
+
+    SyncStatus syncStatus() { return syncStatus; }
+
+    void setSyncStatusListener(Consumer<SyncStatus> listener) {
+        syncStatusListener = listener;
+        if (listener != null) listener.accept(syncStatus);
+    }
+
+    private void publishSyncStatus(SyncStatus next) {
+        syncStatus = next;
+        main.post(() -> {
+            if (syncStatusListener != null) syncStatusListener.accept(next);
+        });
+    }
+
+    static SyncStatus statusForUploadFailure(int httpCode, String fallbackReason, int pendingCount) {
+        int safePending = Math.max(0, pendingCount);
+        if (httpCode == 401 || httpCode == 403) {
+            return new SyncStatus(SyncStatus.State.PAUSED_AUTH, httpCode, "认证失败，请检查访问令牌", safePending);
+        }
+        String reason = fallbackReason == null || fallbackReason.isEmpty() ? "服务端拒绝上传，请检查配置" : fallbackReason;
+        return new SyncStatus(SyncStatus.State.PAUSED_ERROR, httpCode, reason, safePending);
+    }
+
+    static VerificationResult probeConnection(Settings current, String deviceId) {
+        HttpURLConnection connection = null;
+        try {
+            connection = connect(current, "/habits?device_id=" + deviceId);
+            connection.setRequestMethod("GET");
+            int code = connection.getResponseCode();
+            if (code == 200) return new VerificationResult(VerificationResult.State.VERIFIED, 200);
+            if (code == 401 || code == 403) return new VerificationResult(VerificationResult.State.AUTH_ERROR, code);
+            if (UploadRetry.transientStatus(code)) return new VerificationResult(VerificationResult.State.UNREACHABLE, code);
+            return new VerificationResult(VerificationResult.State.REQUEST_ERROR, code);
+        } catch (IOException | IllegalArgumentException error) {
+            return new VerificationResult(VerificationResult.State.UNREACHABLE, 0);
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    void verifyConnection(Settings target, Consumer<VerificationResult> callback) {
+        new Thread(() -> {
+            var result = probeConnection(target, deviceId);
+            main.post(() -> {
+                if (settings == target && callback != null) callback.accept(result);
+            });
+        }, "jizhu-verify").start();
     }
 
     void refreshHabits() {
@@ -260,13 +376,69 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         if (settings.uploadsEnabled()) uploads.request();
     }
 
-    private Result sendNext() {
+    void retryNow() {
+        if (settings.uploadsEnabled()) uploads.reconfigure();
+    }
+
+    void refreshSyncStatus() {
         Settings current = settings;
-        if (!current.uploadsEnabled()) return Result.IDLE;
+        if (!current.uploadsEnabled()) {
+            publishSyncStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0));
+            return;
+        }
+        storage.execute(() -> {
+            if (settings != current) return;
+            int pending = countPendingSafe(current);
+            SyncStatus prev = syncStatus;
+            if (prev.state() == SyncStatus.State.PAUSED_AUTH || prev.state() == SyncStatus.State.PAUSED_ERROR) {
+                if (pending == 0) {
+                    publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0));
+                } else {
+                    publishSyncStatus(new SyncStatus(prev.state(), prev.httpCode(), prev.reason(), pending));
+                }
+            } else if (prev.state() == SyncStatus.State.RETRYING) {
+                if (pending == 0) {
+                    publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0));
+                } else {
+                    publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, prev.httpCode(), prev.reason(), pending));
+                }
+            } else {
+                publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", pending));
+            }
+        });
+    }
+
+    private static String pendingTypeClause(Settings current) {
         String typeClause = "";
         if (!current.enabled()) typeClause += "AND (voice=1 OR english=1) ";
         if (!current.voice()) typeClause += "AND voice=0 ";
         if (!current.english()) typeClause += "AND english=0 ";
+        return typeClause;
+    }
+
+    private int countPending(SQLiteDatabase db, Settings current) {
+        if (!current.uploadsEnabled() || current.address().isEmpty()) return 0;
+        try (var cursor = db.rawQuery("SELECT COUNT(*) FROM events WHERE destination=? "
+                + pendingTypeClause(current), new String[]{current.address()})) {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        }
+    }
+
+    private int countPendingSafe(Settings current) {
+        try {
+            return countPending(getReadableDatabase(), current);
+        } catch (SQLiteException error) {
+            return 0;
+        }
+    }
+
+    private Result sendNext() {
+        Settings current = settings;
+        if (!current.uploadsEnabled()) {
+            publishSyncStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0));
+            return Result.IDLE;
+        }
+        String typeClause = pendingTypeClause(current);
         try {
             SQLiteDatabase db = getWritableDatabase();
             String id;
@@ -274,7 +446,10 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             boolean voice;
             try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
                     + typeClause + "ORDER BY occurred, rowid LIMIT 1", new String[]{current.address()})) {
-                if (!cursor.moveToFirst()) return Result.IDLE;
+                if (!cursor.moveToFirst()) {
+                    publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0));
+                    return Result.IDLE;
+                }
                 id = cursor.getString(0);
                 body = cursor.getString(1);
                 voice = cursor.getInt(2) != 0;
@@ -290,12 +465,25 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
                 }
             } else post(current, "/events", new JSONObject(body), "event_id");
             db.execSQL("UPDATE events SET destination=NULL WHERE id=?", new Object[]{id});
+            publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", countPending(db, current)));
             return Result.SENT;
+        } catch (TransientHttpException error) {
+            Log.w("Jizhu", "Retrying upload: HTTP " + error.code);
+            publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, error.code, "服务端暂时不可用，将自动重试",
+                    countPendingSafe(current)));
+            return Result.RETRY;
         } catch (IOException error) {
             Log.w("Jizhu", "Retrying upload: " + error.getClass().getSimpleName());
+            publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, 0, "网络连接异常，将自动重试",
+                    countPendingSafe(current)));
             return Result.RETRY;
+        } catch (HttpStatusException error) {
+            Log.w("Jizhu", "Upload paused: HTTP " + error.code);
+            publishSyncStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", countPendingSafe(current)));
+            return Result.STOP;
         } catch (JSONException | SQLiteException | IllegalArgumentException error) {
             Log.w("Jizhu", "Upload paused: " + error.getClass().getSimpleName());
+            publishSyncStatus(statusForUploadFailure(0, "本地数据或服务回执异常", countPendingSafe(current)));
             return Result.STOP;
         }
     }
@@ -322,8 +510,8 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
                 stream.write(bytes);
             }
             int code = connection.getResponseCode();
-            if (UploadRetry.transientStatus(code)) throw new IOException("HTTP " + code);
-            if (code != 200 && code != 201) throw new IllegalArgumentException("HTTP " + code);
+            if (UploadRetry.transientStatus(code)) throw new TransientHttpException(code);
+            if (code != 200 && code != 201) throw new HttpStatusException(code);
             try (var reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
                 String result = reader.readLine();
                 if (result == null || !body.getString(key).equals(new JSONObject(result).optString(key))) {

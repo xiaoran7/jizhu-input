@@ -847,7 +847,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void startVoice() {
         if (policy.directOnly() || recording != null) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            startActivity(new Intent(this, MainActivity.class)
+                    .putExtra(MainActivity.EXTRA_MIC_RECOVERY, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             android.widget.Toast.makeText(this, "请先允许使用麦克风", android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
