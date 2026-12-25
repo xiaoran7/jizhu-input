@@ -55,7 +55,47 @@ UINT queryPopupDpi(HMONITOR monitor, HWND field, HWND popup) {
     return resolveDpi(fieldDpi, monitorDpi, popupDpi, perMonitorAware);
 }
 
-void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color border = Color(0u)) {
+Color toGdiplusColor(PopupColor color) {
+    return Color(color.a, color.r, color.g, color.b);
+}
+
+PopupTheme queryPopupTheme() {
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    const bool highContrast =
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) != FALSE &&
+        (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    PopupThemeQuery query{};
+    query.highContrast = highContrast;
+    if (highContrast) {
+        query.highContrastColors = {
+            static_cast<std::uint32_t>(GetSysColor(COLOR_WINDOW)),
+            static_cast<std::uint32_t>(GetSysColor(COLOR_WINDOWTEXT)),
+            static_cast<std::uint32_t>(GetSysColor(COLOR_WINDOWFRAME)),
+            static_cast<std::uint32_t>(GetSysColor(COLOR_HIGHLIGHT)),
+            static_cast<std::uint32_t>(GetSysColor(COLOR_HIGHLIGHTTEXT)),
+            static_cast<std::uint32_t>(GetSysColor(COLOR_GRAYTEXT)),
+            static_cast<std::uint32_t>(GetSysColor(COLOR_HOTLIGHT)),
+        };
+        return resolvePopupTheme(query);
+    }
+    DWORD appsUseLightTheme = 1;
+    DWORD size = sizeof(appsUseLightTheme);
+    const LSTATUS status = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &appsUseLightTheme,
+        &size);
+    query.hasAppsUseLightTheme = (status == ERROR_SUCCESS && size == sizeof(DWORD));
+    query.appsUseLightTheme = (appsUseLightTheme != 0);
+    return resolvePopupTheme(query);
+}
+
+void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color border = Color(0u),
+             REAL borderWidth = 1.0f) {
     GraphicsPath path;
     const REAL d = 2 * radius;
     path.AddArc(box.X, box.Y, d, d, 180, 90);
@@ -66,7 +106,7 @@ void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color borde
     SolidBrush brush(fill);
     graphics.FillPath(&brush, &path);
     if (border.GetA()) {
-        Pen pen(border);
+        Pen pen(border, borderWidth);
         graphics.DrawPath(&pen, &path);
     }
 }
@@ -77,9 +117,9 @@ struct Choice {
 };
 
 void drawCaret(Graphics& graphics, const std::wstring& text, size_t caretIndex, const Font& font,
-               const RectF& bounds, const StringFormat& format) {
+               const RectF& bounds, const StringFormat& format, const PopupTheme& theme) {
     if (caretIndex == std::wstring::npos) return;
-    Pen caret(Color(192, 124, 26), 1.6f);
+    Pen caret(toGdiplusColor(theme.caret), 1.6f);
     if (text.empty()) {
         graphics.DrawLine(&caret, bounds.X, bounds.Y + 3, bounds.X, bounds.GetBottom() - 2);
         return;
@@ -107,14 +147,15 @@ void drawCaret(Graphics& graphics, const std::wstring& text, size_t caretIndex, 
 }
 
 void drawInput(Graphics& graphics, const std::wstring& preedit, size_t caretIndex, const Font& font,
-               const RectF& bounds, const StringFormat& format, const SolidBrush& ink) {
+               const RectF& bounds, const StringFormat& format, const SolidBrush& ink, const PopupTheme& theme) {
     if (preedit.empty()) return;
     graphics.DrawString(preedit.c_str(), -1, &font, bounds, &format, &ink);
-    drawCaret(graphics, preedit, caretIndex == std::wstring::npos ? preedit.size() : caretIndex, font, bounds, format);
+    drawCaret(graphics, preedit, caretIndex == std::wstring::npos ? preedit.size() : caretIndex, font, bounds, format,
+              theme);
 }
 
 HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring& hint, const View& view, WPARAM hover,
-               float scale, int limit, SIZE& size, std::wstring& label,
+               float scale, int limit, const PopupTheme& theme, SIZE& size, std::wstring& label,
                std::vector<std::pair<RECT, WPARAM>>& targets) {
     auto target = [&](RectF box, WPARAM key) {
         targets.push_back({{LONG((box.X + shadow) * scale), LONG((box.Y + shadow) * scale),
@@ -222,16 +263,21 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
     graphics.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
     graphics.ScaleTransform(scale, scale);
     graphics.TranslateTransform(shadow, shadow);
-    for (int blur = 7; blur >= 1; --blur) {
-        rounded(graphics, RectF(-blur, 2 - blur, width + 2 * blur, height + 2 * blur),
-                12 + blur, Color(9 - blur, 54, 38, 24));
+    if (theme.drawShadow) {
+        for (int blur = 7; blur >= 1; --blur) {
+            rounded(graphics, RectF(-blur, 2 - blur, width + 2 * blur, height + 2 * blur),
+                    12 + blur, Color(9 - blur, theme.shadowColor.r, theme.shadowColor.g, theme.shadowColor.b));
+        }
     }
-    rounded(graphics, RectF(0, 0, REAL(width), REAL(height)), 12, Color(255, 253, 249), Color(226, 218, 206));
-    SolidBrush ink(Color(47, 39, 36)), muted(Color(126, 114, 103)), accent(Color(133, 82, 19));
+    rounded(graphics, RectF(0, 0, REAL(width), REAL(height)), 12, toGdiplusColor(theme.cardFill),
+            toGdiplusColor(theme.cardBorder), theme.drawShadow ? 1.0f : 2.0f);
+    SolidBrush ink(toGdiplusColor(theme.ink)), muted(toGdiplusColor(theme.muted)), accent(toGdiplusColor(theme.accent));
+    SolidBrush selectedInk(toGdiplusColor(theme.selectedInk)), selectedDigit(toGdiplusColor(theme.selectedDigit));
+    SolidBrush hoverInk(toGdiplusColor(theme.hoverInk)), hoverDigit(toGdiplusColor(theme.hoverDigit));
     if (hasTitle) {
         RectF titleBox(padding, titleY, available, heading.cy);
         if (!title.empty()) graphics.DrawString(title.c_str(), -1, &body, titleBox, &format, &ink);
-        drawCaret(graphics, title, titleCaret, body, titleBox, format);
+        drawCaret(graphics, title, titleCaret, body, titleBox, format, theme);
     }
     if (!hint.empty()) graphics.DrawString(hint.c_str(), -1, &small,
         RectF(padding, hintY, available, help.cy), &format, &muted);
@@ -242,15 +288,18 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
         graphics.DrawString(note.c_str(), -1, &small, RectF(noteX, noteY, noteWidth, noteSize.cy + 1),
                             &format, &accent);
     }
-    drawInput(graphics, preedit, caret, pinyin, RectF(padding, inputY, inputWidth, input.cy), format, ink);
+    drawInput(graphics, preedit, caret, pinyin, RectF(padding, inputY, inputWidth, input.cy), format, ink, theme);
     if (paging) {
         auto arrow = [&](int x, int direction, bool enabled) {
-            Pen pen(enabled ? Color(108, 91, 75) : Color(212, 204, 194), 1.6f);
             int center = inputY + 11;
             WPARAM key = direction < 0 ? VK_PRIOR : VK_NEXT;
             RectF hit(x + direction * 2 - 13, center - 13, 26, 26);
             if (enabled) target(hit, key);
-            if (enabled && key == hover) rounded(graphics, hit, 7, Color(251, 238, 214));
+            const bool isHovered = enabled && key == hover;
+            if (isHovered) rounded(graphics, hit, 7, toGdiplusColor(theme.hoverFill));
+            const PopupColor arrowColor =
+                !enabled ? theme.arrowDisabled : (isHovered ? theme.arrowHover : theme.arrowEnabled);
+            Pen pen(toGdiplusColor(arrowColor), 1.6f);
             const Point points[] = {{x, center - 4}, {x + 4 * direction, center}, {x, center + 4}};
             graphics.DrawLines(&pen, points, 3);
         };
@@ -264,13 +313,14 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
         target(box, VK_NUMPAD1 + i);
         bool selected = i == view.highlighted;
         bool hovered = hover == VK_NUMPAD1 + i;
-        if (selected) rounded(graphics, box, 8, Color(255, 228, 167));
-        else if (hovered) rounded(graphics, box, 8, Color(251, 238, 214));
+        if (selected) rounded(graphics, box, 8, toGdiplusColor(theme.selectedFill));
+        else if (hovered) rounded(graphics, box, 8, toGdiplusColor(theme.hoverFill));
         RectF digit(box.X + inset, box.Y, digitWidth, rowHeight);
         graphics.DrawString(std::to_wstring(i + 1).c_str(), -1, &number, digit, &format,
-                            selected || hovered ? &accent : &muted);
+                            selected ? &selectedDigit : (hovered ? &hoverDigit : &muted));
         RectF text(digit.GetRight(), box.Y, box.Width - 2 * inset - digitWidth, rowHeight);
-        graphics.DrawString(word.c_str(), -1, &body, text, &format, &ink);
+        graphics.DrawString(word.c_str(), -1, &body, text, &format,
+                            selected ? &selectedInk : (hovered ? &hoverInk : &ink));
     }
     HBITMAP bitmap = nullptr;
     frame.GetHBITMAP(Color(0u), &bitmap);
@@ -329,7 +379,15 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
                  !EqualRect(&beforeScreen, &editor->screen)) editor->display();
         return 0;
     }
-    if (message == WM_NCDESTROY) editor->popup_ = nullptr;
+    if (message == WM_NCDESTROY) {
+        editor->popup_ = nullptr;
+        editor->theme_dirty_ = true;
+    }
+    if (message == WM_SETTINGCHANGE || message == WM_THEMECHANGED || message == WM_SYSCOLORCHANGE) {
+        editor->theme_dirty_ = true;
+        if (IsWindowVisible(window)) editor->draw(false);
+        return DefSubclassProc(window, message, w, l);
+    }
     if (message == WM_CAPTURECHANGED) editor->pressed_ = 0;
     if (message == WM_MOUSEWHEEL && IsWindowVisible(window) && editor->composing()) {
         if (!editor->focused()) {
@@ -421,6 +479,11 @@ void Editor::display(const std::wstring& status, const std::wstring& hint, std::
     if (popup_ && status.empty() && caret == std::wstring::npos) SetTimer(popup_, focusTimer, 150, nullptr);
 }
 
+void Editor::refreshTheme() {
+    theme_ = queryPopupTheme();
+    theme_dirty_ = false;
+}
+
 void Editor::draw(bool raise) {
     // A browser or custom editor can expose a TSF caret without a Win32 caret.
     HWND field = GetFocus();
@@ -478,6 +541,7 @@ void Editor::draw(bool raise) {
         Gdiplus::GdiplusStartupInput startup;
         if (Gdiplus::GdiplusStartup(&graphics_, &startup, nullptr) != Gdiplus::Ok) return;
     }
+    const bool wasVisible = popup_ && IsWindowVisible(popup_);
     if (!popup_) {
         popup_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                                  L"STATIC", L"", WS_POPUP | SS_NOPREFIX | SS_NOTIFY, anchor.x, anchor.y, 0, 0,
@@ -488,17 +552,20 @@ void Editor::draw(bool raise) {
             popup_ = nullptr;
             return;
         }
+        theme_dirty_ = true;
     }
+    if (theme_dirty_ || !wasVisible) refreshTheme();
     const float scale = dpiScale(queryPopupDpi(monitorHandle, field, popup_));
     const int limit = popupLayoutLimit(work, scale, shadow);
     std::wstring label;
     SIZE size{};
     auto renderPopup = [&](WPARAM hover) {
         targets_.clear();
-        auto frame = text_.empty()
-                         ? render(status_, status_caret_, hint_, view_, hover, scale, limit, size, label, targets_)
-                         : render(wide(text_), std::wstring::npos, L"上屏失败    空格重试    Esc 取消", {}, 0, scale,
-                                  limit, size, label, targets_);
+        auto frame =
+            text_.empty()
+                ? render(status_, status_caret_, hint_, view_, hover, scale, limit, theme_, size, label, targets_)
+                : render(wide(text_), std::wstring::npos, L"上屏失败    空格重试    Esc 取消", {}, 0, scale, limit,
+                         theme_, size, label, targets_);
         size.cx = std::min(size.cx, area.right - area.left);
         size.cy = std::min(size.cy, area.bottom - area.top);
         return frame;
