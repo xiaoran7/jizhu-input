@@ -57,6 +57,23 @@ let pollInFlight = false;
 let activeRequests = 0;
 let activeStatusText = '';
 let sessionEpoch = 0;
+let sessionController = typeof AbortController === 'function' ? new AbortController() : null;
+
+function advanceSessionEpoch() {
+  sessionEpoch++;
+  if (sessionController) {
+    sessionController.abort();
+    sessionController = new AbortController();
+  }
+  pollInFlight = false;
+}
+
+function resetPersistentControls() {
+  for (const control of [connect, refresh, auto, undoBtn]) {
+    control.disabled = false;
+    control.removeAttribute('aria-busy');
+  }
+}
 
 function connected(ready) {
   login.hidden = ready;
@@ -88,9 +105,10 @@ function startPolling() {
   if (pollTimer !== null) return;
   pollTimer = setInterval(() => {
     if (!token || pollInFlight) return;
+    const pollEpoch = sessionEpoch;
     pollInFlight = true;
     request('', undefined, { silent: true }).finally(() => {
-      pollInFlight = false;
+      if (pollEpoch === sessionEpoch) pollInFlight = false;
     });
   }, POLL_INTERVAL_MS);
 }
@@ -118,7 +136,7 @@ function renderUndoBanner(data) {
 }
 
 function logout() {
-  sessionEpoch++;
+  advanceSessionEpoch();
   stopPolling();
   token = '';
   lastData = null;
@@ -126,6 +144,7 @@ function logout() {
   activeStatusText = '';
   removeSession(TOKEN_KEY);
   clearPendingUndo();
+  resetPersistentControls();
   login.reset();
   message.textContent = '';
   updateStatus();
@@ -225,6 +244,7 @@ function formatError(response, data) {
 async function request(path = '', body, options = {}) {
   const { control = null, toggle = null, statusText = '', silent = false, removedWord = null, restored = false } = options;
   const epoch = sessionEpoch;
+  const signal = sessionController?.signal;
   if (control) {
     control.disabled = true;
     control.setAttribute('aria-busy', 'true');
@@ -238,6 +258,7 @@ async function request(path = '', body, options = {}) {
   try {
     const headers = { authorization: 'Bearer ' + token };
     const init = { method: body !== undefined ? 'POST' : 'GET', headers };
+    if (signal) init.signal = signal;
     if (body !== undefined) {
       headers['content-type'] = 'application/json';
       init.body = JSON.stringify(body);
@@ -259,6 +280,7 @@ async function request(path = '', body, options = {}) {
         data = null;
       }
     }
+    if (epoch !== sessionEpoch) return;
     if (response.ok && data) {
       if (removedWord) {
         pendingUndo = {
@@ -300,8 +322,11 @@ async function request(path = '', body, options = {}) {
 
 login.onsubmit = event => {
   event.preventDefault();
-  sessionEpoch++;
+  advanceSessionEpoch();
   stopPolling();
+  activeRequests = 0;
+  activeStatusText = '';
+  resetPersistentControls();
   token = find('#token').value.trim();
   login.reset();
   request('', undefined, { control: connect, statusText: '正在连接…' });
