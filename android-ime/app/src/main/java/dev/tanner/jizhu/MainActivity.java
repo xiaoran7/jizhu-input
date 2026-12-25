@@ -329,7 +329,11 @@ public final class MainActivity extends Activity {
         switch (result.state()) {
             case VERIFIED -> showSaveFeedback("已保存，连接与令牌验证通过", SUCCESS_GREEN);
             case AUTH_ERROR -> showSaveFeedback("已保存，但认证失败（HTTP " + result.httpCode() + "），请检查访问令牌", ERROR_RED);
-            case REQUEST_ERROR -> showSaveFeedback("已保存，但服务返回异常（HTTP " + result.httpCode() + "），请检查服务地址", ERROR_RED);
+            case REQUEST_ERROR -> showSaveFeedback(
+                    result.httpCode() == 200
+                            ? "已保存，但该地址返回的不是机杼服务响应（HTTP 200），请检查服务地址"
+                            : "已保存，但服务返回异常（HTTP " + result.httpCode() + "），请检查服务地址",
+                    ERROR_RED);
             case UNREACHABLE -> showSaveFeedback(
                     result.httpCode() > 0
                             ? "已离线保存，服务端暂时不可用（HTTP " + result.httpCode() + "），稍后将自动重试"

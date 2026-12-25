@@ -16,7 +16,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -204,16 +206,64 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         return new SyncStatus(SyncStatus.State.PAUSED_ERROR, httpCode, reason, safePending);
     }
 
-    static VerificationResult probeConnection(Settings current, String deviceId) {
+    private static final int MAX_PROBE_BODY_BYTES = 16384;
+
+    static boolean isJsonContentType(String contentType) {
+        if (contentType == null) return false;
+        int semicolon = contentType.indexOf(';');
+        String essence = (semicolon >= 0 ? contentType.substring(0, semicolon) : contentType).trim();
+        return "application/json".equalsIgnoreCase(essence);
+    }
+
+    static boolean isValidManifestPayload(String body) {
+        if (body == null || body.isEmpty()) return false;
+        try {
+            JSONObject payload = new JSONObject(body);
+            Object protocol = payload.opt("protocol");
+            Object service = payload.opt("service");
+            Object version = payload.opt("version");
+            Object endpoints = payload.opt("endpoints");
+            return protocol instanceof String protocolStr && "jizhu-input.osmat.v1".equals(protocolStr)
+                    && service instanceof String serviceStr && "jizhu-input".equals(serviceStr)
+                    && version instanceof String versionStr && !versionStr.trim().isEmpty()
+                    && endpoints instanceof JSONObject;
+        } catch (JSONException error) {
+            return false;
+        }
+    }
+
+    private static String readBoundedBody(InputStream stream, int maxBytes) throws IOException {
+        var out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[2048];
+        int read;
+        while ((read = stream.read(buffer)) != -1) {
+            if (out.size() + read > maxBytes) return null;
+            out.write(buffer, 0, read);
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    static VerificationResult probeConnection(Settings current) {
         HttpURLConnection connection = null;
         try {
-            connection = connect(current, "/habits?device_id=" + deviceId);
+            connection = connectApi(current, "/v1/osmat/manifest");
             connection.setRequestMethod("GET");
+            connection.setRequestProperty("Accept", "application/json");
             int code = connection.getResponseCode();
-            if (code == 200) return new VerificationResult(VerificationResult.State.VERIFIED, 200);
             if (code == 401 || code == 403) return new VerificationResult(VerificationResult.State.AUTH_ERROR, code);
             if (UploadRetry.transientStatus(code)) return new VerificationResult(VerificationResult.State.UNREACHABLE, code);
-            return new VerificationResult(VerificationResult.State.REQUEST_ERROR, code);
+            if (code != 200) return new VerificationResult(VerificationResult.State.REQUEST_ERROR, code);
+            if (!isJsonContentType(connection.getContentType())) {
+                return new VerificationResult(VerificationResult.State.REQUEST_ERROR, 200);
+            }
+            String body;
+            try (InputStream stream = connection.getInputStream()) {
+                body = readBoundedBody(stream, MAX_PROBE_BODY_BYTES);
+            }
+            if (!isValidManifestPayload(body)) {
+                return new VerificationResult(VerificationResult.State.REQUEST_ERROR, 200);
+            }
+            return new VerificationResult(VerificationResult.State.VERIFIED, 200);
         } catch (IOException | IllegalArgumentException error) {
             return new VerificationResult(VerificationResult.State.UNREACHABLE, 0);
         } finally {
@@ -223,7 +273,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
 
     void verifyConnection(Settings target, Consumer<VerificationResult> callback) {
         new Thread(() -> {
-            var result = probeConnection(target, deviceId);
+            var result = probeConnection(target);
             main.post(() -> {
                 if (settings == target && callback != null) callback.accept(result);
             });
@@ -489,7 +539,11 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     static HttpURLConnection connect(Settings current, String path) throws IOException {
-        var connection = (HttpURLConnection) URI.create(current.address() + "/v1/input" + path).toURL().openConnection();
+        return connectApi(current, "/v1/input" + path);
+    }
+
+    private static HttpURLConnection connectApi(Settings current, String apiPath) throws IOException {
+        var connection = (HttpURLConnection) URI.create(current.address() + apiPath).toURL().openConnection();
         connection.setConnectTimeout(4000);
         connection.setReadTimeout(4000);
         connection.setInstanceFollowRedirects(false);

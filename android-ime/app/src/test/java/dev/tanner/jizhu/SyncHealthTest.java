@@ -83,8 +83,12 @@ public class SyncHealthTest {
         assertFalse(negativePending.reason().isEmpty());
     }
 
-    private static JizhuEventReporter.VerificationResult probeWithStatus(int httpStatus, String token,
-                                                                         StringBuilder capturedHeaders) throws Exception {
+    private static final String VALID_MANIFEST = "{\"protocol\":\"jizhu-input.osmat.v1\","
+            + "\"service\":\"jizhu-input\",\"version\":\"0.9.1\",\"endpoints\":{\"overview\":\"GET /v1/osmat/overview\"}}";
+
+    private static JizhuEventReporter.VerificationResult probeWithResponse(int httpStatus, String contentType,
+                                                                           String body, String token,
+                                                                           StringBuilder capturedHeaders) throws Exception {
         try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             var request = new FutureTask<>(() -> {
                 try (var socket = server.accept()) {
@@ -93,22 +97,29 @@ public class SyncHealthTest {
                     var headers = new StringBuilder();
                     String line;
                     while ((line = reader.readLine()) != null && !line.isEmpty()) headers.append(line).append('\n');
-                    String body = httpStatus == 200 ? "{\"version\":0,\"habits\":[]}" : "{\"error\":\"fail\"}";
+                    byte[] payload = body.getBytes(StandardCharsets.UTF_8);
                     String response = "HTTP/1.1 " + httpStatus + " Status\r\n"
-                            + "Content-Type: application/json\r\n"
-                            + "Content-Length: " + body.length() + "\r\n"
-                            + "Connection: close\r\n\r\n" + body;
-                    socket.getOutputStream().write(response.getBytes(StandardCharsets.UTF_8));
+                            + (contentType != null ? "Content-Type: " + contentType + "\r\n" : "")
+                            + "Content-Length: " + payload.length + "\r\n"
+                            + "Connection: close\r\n\r\n";
+                    socket.getOutputStream().write(response.getBytes(StandardCharsets.US_ASCII));
+                    socket.getOutputStream().write(payload);
                     return headers.toString();
                 }
             });
             new Thread(request).start();
             var settings = new JizhuEventReporter.Settings("http://127.0.0.1:" + server.getLocalPort(),
                     token, true, false, false, false);
-            var result = JizhuEventReporter.probeConnection(settings, "dev-123");
+            var result = JizhuEventReporter.probeConnection(settings);
             capturedHeaders.append(request.get(5, TimeUnit.SECONDS));
             return result;
         }
+    }
+
+    private static JizhuEventReporter.VerificationResult probeWithStatus(int httpStatus, String token,
+                                                                         StringBuilder capturedHeaders) throws Exception {
+        String body = httpStatus == 200 ? VALID_MANIFEST : "{\"error\":\"fail\"}";
+        return probeWithResponse(httpStatus, "application/json; charset=utf-8", body, token, capturedHeaders);
     }
 
     @Test public void probeConnectionDistinguishesVerifiedAuthErrorRequestErrorAndUnreachable() throws Exception {
@@ -116,7 +127,7 @@ public class SyncHealthTest {
         var verified = probeWithStatus(200, "secret-token", headers);
         assertEquals(JizhuEventReporter.VerificationResult.State.VERIFIED, verified.state());
         assertEquals(200, verified.httpCode());
-        assertTrue(headers.toString().startsWith("GET /v1/input/habits?device_id=dev-123 HTTP/"));
+        assertTrue(headers.toString().startsWith("GET /v1/osmat/manifest HTTP/"));
         assertTrue(headers.toString().contains("Authorization: Bearer secret-token"));
 
         var unauthorized = probeWithStatus(401, "wrong-token", new StringBuilder());
@@ -141,9 +152,56 @@ public class SyncHealthTest {
             closedPort = server.getLocalPort();
         }
         var offline = JizhuEventReporter.probeConnection(
-                new JizhuEventReporter.Settings("http://127.0.0.1:" + closedPort, "token", true, false, false, false),
-                "dev-123");
+                new JizhuEventReporter.Settings("http://127.0.0.1:" + closedPort, "token", true, false, false, false));
         assertEquals(JizhuEventReporter.VerificationResult.State.UNREACHABLE, offline.state());
         assertEquals(0, offline.httpCode());
+    }
+
+    @Test public void probeConnectionRejectsHttp200NonProtocolResponsesAsRequestError() throws Exception {
+        // Reverse-proxy SPA fallback or login page returning HTTP 200 HTML must not verify.
+        var html200 = probeWithResponse(200, "text/html; charset=utf-8",
+                "<!doctype html><html><body>Login</body></html>", "invalid-token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, html200.state());
+        assertEquals(200, html200.httpCode());
+
+        // Missing Content-Type even with valid JSON body must not verify.
+        var missingType = probeWithResponse(200, null, VALID_MANIFEST, "token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, missingType.state());
+        assertEquals(200, missingType.httpCode());
+
+        // HTTP 200 JSON from another service or wrong schema must not verify.
+        var wrongJson = probeWithResponse(200, "application/json",
+                "{\"ok\":true,\"service\":\"other\"}", "token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, wrongJson.state());
+        assertEquals(200, wrongJson.httpCode());
+
+        // Wrong protocol version or non-object endpoints must not verify.
+        var wrongProtocol = probeWithResponse(200, "application/json",
+                "{\"protocol\":\"other.v1\",\"service\":\"jizhu-input\",\"version\":\"0.9.1\",\"endpoints\":{}}",
+                "token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, wrongProtocol.state());
+        assertEquals(200, wrongProtocol.httpCode());
+
+        var badEndpoints = probeWithResponse(200, "application/json",
+                "{\"protocol\":\"jizhu-input.osmat.v1\",\"service\":\"jizhu-input\",\"version\":\"0.9.1\",\"endpoints\":[]}",
+                "token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, badEndpoints.state());
+        assertEquals(200, badEndpoints.httpCode());
+
+        // Malformed JSON or JSON array with application/json Content-Type must not verify.
+        var malformedJson = probeWithResponse(200, "application/json", "{not-json", "token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, malformedJson.state());
+        assertEquals(200, malformedJson.httpCode());
+
+        var jsonArray = probeWithResponse(200, "application/json", "[]", "token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, jsonArray.state());
+        assertEquals(200, jsonArray.httpCode());
+
+        // Oversized HTTP 200 JSON exceeding the probe size bound must not verify.
+        String oversized = "{\"protocol\":\"jizhu-input.osmat.v1\",\"service\":\"jizhu-input\",\"version\":\"0.9.1\","
+                + "\"endpoints\":{},\"pad\":\"" + "a".repeat(20000) + "\"}";
+        var tooLarge = probeWithResponse(200, "application/json", oversized, "token", new StringBuilder());
+        assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, tooLarge.state());
+        assertEquals(200, tooLarge.httpCode());
     }
 }
