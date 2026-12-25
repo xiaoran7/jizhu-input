@@ -30,6 +30,26 @@ struct Selection {
     bool operator==(const Selection&) const = default;
 };
 
+bool is_mouse_cancel_message(WPARAM message) {
+    switch (message) {
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
+        case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
+        case WM_NCLBUTTONDOWN: case WM_NCLBUTTONUP: case WM_NCLBUTTONDBLCLK:
+        case WM_NCRBUTTONDOWN: case WM_NCRBUTTONUP: case WM_NCRBUTTONDBLCLK:
+        case WM_NCMBUTTONDOWN: case WM_NCMBUTTONUP: case WM_NCMBUTTONDBLCLK:
+        case WM_NCXBUTTONDOWN: case WM_NCXBUTTONUP: case WM_NCXBUTTONDBLCLK:
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+class JizhuInputProcessor;
+thread_local JizhuInputProcessor* g_shift_mouse_owner = nullptr;
+
 bool input_allowed(ITfContext* context, TfEditCookie cookie, RECT* caret, Selection* position = nullptr,
                    RECT* screen = nullptr, bool* caret_clipped = nullptr) {
     ITfReadOnlyProperty* property = nullptr;
@@ -185,11 +205,13 @@ public:
         client_id_ = client_id;
         keystrokes_ = keystrokes;
         editor->focused = [this, thread_manager] {
+            selection_fresh_ = false;
             if (!context_ || GetFocus() != field_ || !jizhu::focusedContext(thread_manager, context_)) return false;
             if (dictation_ && dictation_->active()) return true;
             HRESULT result = edit(context_, TF_ES_READ, [this](TfEditCookie cookie) {
                 return check_selection(cookie, &editor_->caret, &editor_->screen, &editor_->caret_clipped) ? S_OK : S_FALSE;
             });
+            selection_fresh_ = result == S_OK;
             // The host may already hold a lock during a layout notification.
             return result == S_OK || result == TF_E_SYNCHRONOUS;
         };
@@ -246,7 +268,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext* context, REFGUID id, WINBOOL* eaten) override {
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
-        shift_tap_ = false;
+        clear_shift_tap();
         if (!context || id != GUID_JIZHU_DICTATION || !dictation_) return S_OK;
         change_context(context);
         const HRESULT allowed = edit(context, TF_ES_READ, [this, context](TfEditCookie cookie) {
@@ -262,9 +284,44 @@ public:
     }
 
 private:
+    static LRESULT CALLBACK shift_mouse_hook(int code, WPARAM message, LPARAM info) {
+        HHOOK hook = nullptr;
+        if (auto* owner = g_shift_mouse_owner) {
+            hook = owner->shift_mouse_hook_;
+            if (code >= 0 && is_mouse_cancel_message(message)) {
+                owner->shift_tap_ = false;
+            }
+        }
+        return CallNextHookEx(hook, code, message, info);
+    }
+
+    void arm_shift_mouse_hook() {
+        if (g_shift_mouse_owner && g_shift_mouse_owner != this) {
+            g_shift_mouse_owner->unhook_shift_mouse();
+        }
+        if (shift_mouse_hook_) return;
+        g_shift_mouse_owner = this;
+        shift_mouse_hook_ = SetWindowsHookExW(WH_MOUSE, shift_mouse_hook, nullptr, GetCurrentThreadId());
+        if (!shift_mouse_hook_) g_shift_mouse_owner = nullptr;
+    }
+
+    void unhook_shift_mouse() {
+        if (shift_mouse_hook_) {
+            UnhookWindowsHookEx(shift_mouse_hook_);
+            shift_mouse_hook_ = nullptr;
+        }
+        if (g_shift_mouse_owner == this) g_shift_mouse_owner = nullptr;
+    }
+
+    void clear_shift_tap() {
+        shift_tap_ = false;
+        unhook_shift_mouse();
+    }
+
     void change_context(ITfContext* next) {
         if (next == context_ && next && field_ == GetFocus()) return;
-        shift_tap_ = false;
+        clear_shift_tap();
+        shift_selection_ = {};
         field_ = GetFocus();
         if (dictation_) dictation_->cancel();
         if (editor_) editor_->reset();
@@ -343,36 +400,54 @@ private:
         *eaten = FALSE;
         if (!editor_) return S_OK;
         const bool shift = key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT;
-        if (release && (!shift || !shift_tap_)) return S_OK;
+        if (release && (!shift || !shift_tap_)) {
+            if (shift) unhook_shift_mouse();
+            return S_OK;
+        }
         change_context(context);
         if (!context) return S_OK;
-        if (!shift) shift_tap_ = false;
+        if (!shift) clear_shift_tap();
         const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
         const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
         if (shift) {
             const bool composing = editor_->preediting();
-            if (ctrl || other_modifier || (!composing && (editor_->composing() || (dictation_ && dictation_->active())))) {
-                shift_tap_ = false;
+            const bool mouse_button = (GetKeyState(VK_LBUTTON) | GetKeyState(VK_RBUTTON) |
+                                       GetKeyState(VK_MBUTTON) | GetKeyState(VK_XBUTTON1) |
+                                       GetKeyState(VK_XBUTTON2)) & 0x8000;
+            if (ctrl || other_modifier || mouse_button ||
+                (!composing && (editor_->composing() || (dictation_ && dictation_->active())))) {
+                clear_shift_tap();
                 return S_OK;
             }
             if (!editor_->focused()) {
                 change_context(nullptr);
                 return S_OK;
             }
+            if (!composing && !selection_fresh_) {
+                clear_shift_tap();
+                return S_OK;
+            }
             if (!release) {
                 if (!test) {
-                    shift_tap_ = !(flags & (1L << 30)) && !shift_tap_;
-                    shift_composing_ = composing;
-                    shift_started_ = GetTickCount64();
+                    if (!(flags & (1L << 30)) && !shift_tap_) {
+                        shift_tap_ = true;
+                        shift_composing_ = composing;
+                        shift_started_ = GetTickCount64();
+                        shift_selection_ = selection_;
+                        arm_shift_mouse_hook();
+                    } else {
+                        clear_shift_tap();
+                    }
                 }
                 *eaten = TRUE;
                 return S_OK;
             }
-            if (!shift_tap_ || composing != shift_composing_ || (!composing && GetTickCount64() - shift_started_ > 500)) {
-                shift_tap_ = false;
+            if (!shift_tap_ || composing != shift_composing_ ||
+                (!composing && (selection_ != shift_selection_ || GetTickCount64() - shift_started_ > 500))) {
+                clear_shift_tap();
                 return S_OK;
             }
-            if (!test) shift_tap_ = false;
+            if (!test) clear_shift_tap();
             if (!composing) {
                 if (!test) editor_->toggleLanguage();
                 *eaten = TRUE;
@@ -444,7 +519,10 @@ private:
     bool shift_tap_ = false;
     bool shift_composing_ = false;
     ULONGLONG shift_started_ = 0;
+    HHOOK shift_mouse_hook_ = nullptr;
+    Selection shift_selection_;
     Selection selection_;
+    bool selection_fresh_ = false;
     ITfContext* context_ = nullptr;
     TfClientId client_id_{};
     std::unique_ptr<jizhu::Editor> editor_;
