@@ -12,8 +12,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.IntConsumer;
 
-import static dev.tanner.jizhu.Ui.MUTED;
-
 final class CandidateStrip {
     private final Ui ui;
     private final boolean landscape;
@@ -43,7 +41,7 @@ final class CandidateStrip {
         preeditScroll.setHorizontalScrollBarEnabled(false);
         preeditScroll.setFillViewport(true);
         preedit = ui.imeLabel("", 14, preeditHeightDp);
-        preedit.setTextColor(MUTED);
+        preedit.setTextColor(ui.palette.muted);
         preedit.setSingleLine();
         preeditScroll.addView(preedit, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -54,7 +52,7 @@ final class CandidateStrip {
         preeditScroll.addOnLayoutChangeListener(relayout);
         preeditBar.addView(preeditScroll, new LinearLayout.LayoutParams(0, -1, 1));
         preeditHint = ui.imeLabel("", 12, preeditHeightDp);
-        preeditHint.setTextColor(MUTED);
+        preeditHint.setTextColor(ui.palette.muted);
         preeditHint.setSingleLine();
         preeditHint.setEllipsize(TextUtils.TruncateAt.END);
         preeditHint.setMaxWidth(ui.dp(150));
