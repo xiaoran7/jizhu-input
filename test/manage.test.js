@@ -400,3 +400,146 @@ test('401 on connect and logout during in-flight refresh reset persistent contro
   await flushMicrotasks();
   assert.equal(harness.elements.get('#login').hidden, false);
 });
+
+test('out-of-order refresh GET (version 1) resolving after remove (version 2) does not revert snapshot or clear pendingUndo', async () => {
+  const staleRefresh = deferred();
+  const requests = [];
+  const word = { spelling: 'ceshi', text: '测试', kind: 'pinyin', count: 6 };
+
+  const harness = createManageHarness({
+    fetchImpl(url, init) {
+      requests.push({ url, method: init.method, signal: init.signal, body: init.body });
+      if (requests.length === 1) {
+        return Promise.resolve(jsonResponse(makeSnapshot('v1', { version: 1, habits: [word] })));
+      }
+      if (requests.length === 2) {
+        // Stale refresh GET that will resolve after /remove succeeds.
+        return staleRefresh.promise;
+      }
+      if (url === '/v1/input/dream/remove') {
+        return Promise.resolve(jsonResponse(makeSnapshot('v2', { version: 2, habits: [] })));
+      }
+      if (url === '/v1/input/dream/restore') {
+        return Promise.resolve(jsonResponse(makeSnapshot('v3', { version: 3, habits: [word] })));
+      }
+      throw new Error('Unexpected fetch: ' + url);
+    }
+  });
+
+  harness.submitLogin('token-a');
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '测试');
+
+  // Start a manual refresh GET (version 1) and keep it pending.
+  harness.clickRefresh();
+  const refreshBtn = harness.elements.get('#refresh');
+  assert.equal(refreshBtn.disabled, true);
+
+  // Before the refresh finishes, remove the habit (returns version 2, habits: []).
+  const removeButton = harness.elements.get('#habits').children[0].cells[3].children[0];
+  removeButton.onclick();
+  await flushMicrotasks();
+
+  assert.equal(requests[1].signal.aborted, true);
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.match(harness.elements.get('#undo-text').textContent, /测试/);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Release the older GET snapshot (version 1, still containing the removed word).
+  staleRefresh.resolve(jsonResponse(makeSnapshot('v1', { version: 1, habits: [word] })));
+  await flushMicrotasks();
+
+  // Snapshot must remain at version 2 and undo banner / sessionStorage must stay intact.
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+  assert.equal(refreshBtn.disabled, false);
+  assert.equal(refreshBtn.getAttribute('aria-busy'), null);
+
+  // Undo button must still be able to restore the removed word.
+  harness.elements.get('#undo-btn').onclick();
+  await flushMicrotasks();
+  assert.equal(requests[3].url, '/v1/input/dream/restore');
+  assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '测试');
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
+});
+
+test('out-of-order poll GET resolving after remove and stale-version GET are ignored, while newer-version restore clears undo', async () => {
+  const stalePollBody = deferred();
+  const word = { spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 4 };
+  let callIndex = 0;
+
+  const harness = createManageHarness({
+    fetchImpl(url) {
+      callIndex++;
+      if (callIndex === 1) {
+        return Promise.resolve(jsonResponse(makeSnapshot('run', { version: 1, running: true, habits: [word] })));
+      }
+      if (callIndex === 2) {
+        // Poll GET whose response body is delayed until after /remove completes.
+        return Promise.resolve(jsonResponse(null, { jsonPromise: stalePollBody.promise }));
+      }
+      if (callIndex === 3) {
+        // Manual refresh finishes with running: false so remove button is enabled.
+        return Promise.resolve(jsonResponse(makeSnapshot('ready', { version: 1, running: false, habits: [word] })));
+      }
+      if (url === '/v1/input/dream/remove') {
+        return Promise.resolve(jsonResponse(makeSnapshot('removed', { version: 2, running: false, habits: [] })));
+      }
+      if (callIndex === 5) {
+        // Even a subsequent GET returning a stale lower version (e.g. proxy cache) must be rejected.
+        return Promise.resolve(jsonResponse(makeSnapshot('cached', { version: 1, running: false, habits: [word] })));
+      }
+      if (callIndex === 6) {
+        // A genuinely newer version (version 3) containing the word clears pendingUndo.
+        return Promise.resolve(jsonResponse(makeSnapshot('restored', { version: 3, running: false, habits: [word] })));
+      }
+      throw new Error('Unexpected fetch call #' + callIndex + ': ' + url);
+    }
+  });
+
+  harness.submitLogin('token-a');
+  await flushMicrotasks();
+  assert.equal(harness.timers.size, 1);
+
+  // Trigger poll timer -> starts GET #2 with delayed JSON body.
+  const [pollTimer] = [...harness.timers];
+  pollTimer.fn();
+  await flushMicrotasks();
+
+  // Manual refresh returns running: false -> remove button becomes enabled.
+  harness.clickRefresh();
+  await flushMicrotasks();
+
+  const removeButton = harness.elements.get('#habits').children[0].cells[3].children[0];
+  assert.equal(removeButton.disabled, false);
+  removeButton.onclick();
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Release delayed poll body (version 1, still containing the removed word).
+  stalePollBody.resolve(makeSnapshot('stale-poll', { version: 1, running: false, habits: [word] }));
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Subsequent GET returning stale version 1 is also rejected.
+  harness.clickRefresh();
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Subsequent GET returning newer version 3 with the restored word legitimately clears undo.
+  harness.clickRefresh();
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '机杼');
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
+});

@@ -57,7 +57,18 @@ let pollInFlight = false;
 let activeRequests = 0;
 let activeStatusText = '';
 let sessionEpoch = 0;
+let requestSeq = 0;
+let minReadSeq = 0;
+let activeMutations = 0;
 let sessionController = typeof AbortController === 'function' ? new AbortController() : null;
+let readController = typeof AbortController === 'function' ? new AbortController() : null;
+
+function abortInFlightReads() {
+  if (readController) {
+    readController.abort();
+    readController = new AbortController();
+  }
+}
 
 function advanceSessionEpoch() {
   sessionEpoch++;
@@ -65,7 +76,19 @@ function advanceSessionEpoch() {
     sessionController.abort();
     sessionController = new AbortController();
   }
+  abortInFlightReads();
   pollInFlight = false;
+  activeMutations = 0;
+  minReadSeq = ++requestSeq;
+}
+
+function isStaleVersion(data) {
+  return Boolean(
+    lastData &&
+    Number.isInteger(lastData.version) &&
+    Number.isInteger(data?.version) &&
+    data.version < lastData.version
+  );
 }
 
 function resetPersistentControls() {
@@ -104,7 +127,7 @@ function stopPolling() {
 function startPolling() {
   if (pollTimer !== null) return;
   pollTimer = setInterval(() => {
-    if (!token || pollInFlight) return;
+    if (!token || pollInFlight || activeMutations > 0) return;
     const pollEpoch = sessionEpoch;
     pollInFlight = true;
     request('', undefined, { silent: true }).finally(() => {
@@ -243,8 +266,14 @@ function formatError(response, data) {
 
 async function request(path = '', body, options = {}) {
   const { control = null, toggle = null, statusText = '', silent = false, removedWord = null, restored = false } = options;
+  const isMutation = body !== undefined;
   const epoch = sessionEpoch;
-  const signal = sessionController?.signal;
+  if (isMutation) {
+    abortInFlightReads();
+    activeMutations++;
+  }
+  const seq = ++requestSeq;
+  const signal = isMutation ? sessionController?.signal : readController?.signal;
   if (control) {
     control.disabled = true;
     control.setAttribute('aria-busy', 'true');
@@ -257,9 +286,9 @@ async function request(path = '', body, options = {}) {
   }
   try {
     const headers = { authorization: 'Bearer ' + token };
-    const init = { method: body !== undefined ? 'POST' : 'GET', headers };
+    const init = { method: isMutation ? 'POST' : 'GET', headers };
     if (signal) init.signal = signal;
-    if (body !== undefined) {
+    if (isMutation) {
       headers['content-type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
@@ -270,6 +299,7 @@ async function request(path = '', body, options = {}) {
       message.textContent = '令牌无效，请重新输入。';
       return;
     }
+    if (!isMutation && (signal?.aborted || seq < minReadSeq)) return;
     const contentType = response.headers.get('content-type') || '';
     const isJson = contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json';
     let data = null;
@@ -281,29 +311,43 @@ async function request(path = '', body, options = {}) {
       }
     }
     if (epoch !== sessionEpoch) return;
+    if (!isMutation && (signal?.aborted || seq < minReadSeq)) return;
     if (response.ok && data) {
-      if (removedWord) {
-        pendingUndo = {
-          spelling: removedWord.spelling,
-          text: removedWord.text,
-          kind: removedWord.kind,
-          count: removedWord.count
-        };
-        writeSession(UNDO_KEY, JSON.stringify(pendingUndo));
-      } else if (restored) {
-        clearPendingUndo();
+      if (isMutation) {
+        minReadSeq = ++requestSeq;
+        if (removedWord) {
+          pendingUndo = {
+            spelling: removedWord.spelling,
+            text: removedWord.text,
+            kind: removedWord.kind,
+            count: removedWord.count
+          };
+          writeSession(UNDO_KEY, JSON.stringify(pendingUndo));
+        } else if (restored) {
+          clearPendingUndo();
+        }
+        if (isStaleVersion(data)) {
+          renderUndoBanner(lastData);
+        } else {
+          render(data);
+        }
+      } else {
+        if (isStaleVersion(data)) return;
+        minReadSeq = Math.max(minReadSeq, seq);
+        render(data);
       }
-      render(data);
     } else {
       if (toggle) toggle.checked = !toggle.checked;
       message.textContent = formatError(response, data);
     }
   } catch {
     if (epoch !== sessionEpoch) return;
+    if (!isMutation && (signal?.aborted || seq < minReadSeq)) return;
     if (toggle) toggle.checked = !toggle.checked;
     message.textContent = '连接失败，请刷新核对状态。';
   } finally {
     if (epoch === sessionEpoch) {
+      if (isMutation) activeMutations = Math.max(0, activeMutations - 1);
       if (control) {
         control.removeAttribute('aria-busy');
         if (control === run) syncRunButton(lastData);
@@ -324,6 +368,7 @@ login.onsubmit = event => {
   event.preventDefault();
   advanceSessionEpoch();
   stopPolling();
+  lastData = null;
   activeRequests = 0;
   activeStatusText = '';
   resetPersistentControls();
