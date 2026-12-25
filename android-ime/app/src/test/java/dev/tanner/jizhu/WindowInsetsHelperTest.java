@@ -226,45 +226,61 @@ public class WindowInsetsHelperTest {
         return new WindowInsetsHelper.Edges(left, top, right, bottom);
     }
 
-    @Test public void lightNavigationBarDispatchesBySdkAndReportsDeferredAttachment() {
+    @Test public void navigationBarAppearanceDispatchesLightAndDarkBySdkAndReportsDeferredAttachment() {
         AtomicInteger modernCalls = new AtomicInteger();
         AtomicInteger legacyCalls = new AtomicInteger();
+        boolean[] lastLight = new boolean[1];
 
-        WindowInsetsHelper.LightNavigationBarTarget attachedTarget = new WindowInsetsHelper.LightNavigationBarTarget() {
-            @Override public boolean applyModern() {
+        WindowInsetsHelper.NavigationBarAppearanceTarget attachedTarget =
+                new WindowInsetsHelper.NavigationBarAppearanceTarget() {
+            @Override public boolean applyModern(boolean light) {
                 modernCalls.incrementAndGet();
+                lastLight[0] = light;
                 return true;
             }
 
-            @Override public void applyLegacy() {
+            @Override public void applyLegacy(boolean light) {
                 legacyCalls.incrementAndGet();
+                lastLight[0] = light;
             }
         };
 
-        assertTrue(WindowInsetsHelper.applyLightNavigationBar(30, attachedTarget));
-        assertTrue(WindowInsetsHelper.applyLightNavigationBar(35, attachedTarget));
-        assertEquals(2, modernCalls.get());
+        assertTrue(WindowInsetsHelper.applyNavigationBarAppearance(30, attachedTarget, true));
+        assertTrue(lastLight[0]);
+        assertTrue(WindowInsetsHelper.applyNavigationBarAppearance(35, attachedTarget, false));
+        assertFalse(lastLight[0]);
+        assertTrue(WindowInsetsHelper.applyNavigationBarAppearance(37, attachedTarget, true));
+        assertTrue(lastLight[0]);
+        assertEquals(3, modernCalls.get());
         assertEquals(0, legacyCalls.get());
 
-        assertTrue(WindowInsetsHelper.applyLightNavigationBar(26, attachedTarget));
-        assertTrue(WindowInsetsHelper.applyLightNavigationBar(29, attachedTarget));
-        assertEquals(2, modernCalls.get());
+        assertTrue(WindowInsetsHelper.applyNavigationBarAppearance(26, attachedTarget, true));
+        assertTrue(lastLight[0]);
+        assertTrue(WindowInsetsHelper.applyNavigationBarAppearance(29, attachedTarget, false));
+        assertFalse(lastLight[0]);
+        assertEquals(3, modernCalls.get());
         assertEquals(2, legacyCalls.get());
 
-        WindowInsetsHelper.LightNavigationBarTarget detachedTarget = new WindowInsetsHelper.LightNavigationBarTarget() {
-            @Override public boolean applyModern() {
+        WindowInsetsHelper.NavigationBarAppearanceTarget detachedTarget =
+                new WindowInsetsHelper.NavigationBarAppearanceTarget() {
+            @Override public boolean applyModern(boolean light) {
                 modernCalls.incrementAndGet();
+                lastLight[0] = light;
                 return false;
             }
 
-            @Override public void applyLegacy() {
+            @Override public void applyLegacy(boolean light) {
                 fail("Legacy flag must not be called on API 30+");
             }
         };
 
-        assertFalse(WindowInsetsHelper.applyLightNavigationBar(30, detachedTarget));
-        assertEquals(3, modernCalls.get());
-        assertFalse(WindowInsetsHelper.applyLightNavigationBar(30, null));
+        assertFalse(WindowInsetsHelper.applyNavigationBarAppearance(30, detachedTarget, true));
+        assertTrue(lastLight[0]);
+        assertFalse(WindowInsetsHelper.applyNavigationBarAppearance(37, detachedTarget, false));
+        assertFalse(lastLight[0]);
+        assertEquals(5, modernCalls.get());
+        assertFalse(WindowInsetsHelper.applyNavigationBarAppearance(30, null, true));
+        assertFalse(WindowInsetsHelper.applyNavigationBarAppearance(30, null, false));
     }
 
     @Test public void legacySystemBarColorsOnlyApplyBelowApi35() {

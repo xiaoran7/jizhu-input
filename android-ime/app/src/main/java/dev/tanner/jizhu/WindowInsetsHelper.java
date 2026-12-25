@@ -34,9 +34,9 @@ final class WindowInsetsHelper {
         Edges displayCutout();
     }
 
-    interface LightNavigationBarTarget {
-        boolean applyModern();
-        void applyLegacy();
+    interface NavigationBarAppearanceTarget {
+        boolean applyModern(boolean light);
+        void applyLegacy(boolean light);
     }
 
     private WindowInsetsHelper() {}
@@ -99,22 +99,22 @@ final class WindowInsetsHelper {
         return new Edges(left, 0, right, bottom);
     }
 
-    static void applyLightNavigationBar(View root, Window window) {
+    static void applyNavigationBarAppearance(View root, Window window, boolean light) {
         if (root == null) return;
-        boolean applied = applyLightNavigationBar(Build.VERSION.SDK_INT, new LightNavigationBarTarget() {
-            @Override public boolean applyModern() {
-                return Api30.applyLightNavigationBar(root, window);
+        boolean applied = applyNavigationBarAppearance(Build.VERSION.SDK_INT, new NavigationBarAppearanceTarget() {
+            @Override public boolean applyModern(boolean isLight) {
+                return Api30.applyNavigationBarAppearance(root, window, isLight);
             }
 
-            @Override public void applyLegacy() {
-                applyLegacyLightNavigationBar(root);
+            @Override public void applyLegacy(boolean isLight) {
+                applyLegacyNavigationBarAppearance(root, isLight);
             }
-        });
+        }, light);
         if (!applied && Build.VERSION.SDK_INT >= API_WINDOW_INSETS_TYPE) {
             root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                 @Override public void onViewAttachedToWindow(View v) {
                     v.removeOnAttachStateChangeListener(this);
-                    Api30.applyLightNavigationBar(v, window);
+                    Api30.applyNavigationBarAppearance(v, window, light);
                 }
 
                 @Override public void onViewDetachedFromWindow(View v) {}
@@ -122,12 +122,12 @@ final class WindowInsetsHelper {
         }
     }
 
-    static boolean applyLightNavigationBar(int sdkInt, LightNavigationBarTarget target) {
+    static boolean applyNavigationBarAppearance(int sdkInt, NavigationBarAppearanceTarget target, boolean light) {
         if (target == null) return false;
         if (sdkInt >= API_WINDOW_INSETS_TYPE) {
-            return target.applyModern();
+            return target.applyModern(light);
         }
-        target.applyLegacy();
+        target.applyLegacy(light);
         return true;
     }
 
@@ -150,8 +150,11 @@ final class WindowInsetsHelper {
     }
 
     @SuppressWarnings("deprecation")
-    private static void applyLegacyLightNavigationBar(View root) {
-        root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+    private static void applyLegacyNavigationBarAppearance(View root, boolean light) {
+        int flags = root.getSystemUiVisibility();
+        if (light) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        else flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        root.setSystemUiVisibility(flags);
     }
 
     @SuppressWarnings("deprecation")
@@ -188,14 +191,14 @@ final class WindowInsetsHelper {
             return new Edges(edges.left, 0, edges.right, edges.bottom);
         }
 
-        private static boolean applyLightNavigationBar(View root, Window window) {
+        private static boolean applyNavigationBarAppearance(View root, Window window, boolean light) {
             WindowInsetsController controller = root.getWindowInsetsController();
             if (controller == null && window != null) {
                 controller = window.getInsetsController();
             }
             if (controller == null) return false;
             controller.setSystemBarsAppearance(
-                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    light ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
                     WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
             return true;
         }
