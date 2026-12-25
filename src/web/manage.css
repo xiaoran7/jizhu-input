@@ -5,6 +5,8 @@
   color: #3d251c;
   font: 21px/1.5 Georgia, "Noto Serif SC", "Songti SC", SimSun, serif;
   --rule: #c6b4a4;
+  --control-border: #8a7868;
+  --switch-off: #87796d;
   --accent: #865d24;
   scrollbar-gutter: stable;
 }
@@ -47,7 +49,7 @@ input[role=switch] {
   width: 48px;
   height: 26px;
   border-radius: 24px;
-  background: #c9bfb6;
+  background: var(--switch-off);
   padding: 3px;
   vertical-align: middle;
 }
@@ -59,10 +61,10 @@ input[role=switch]::before {
   border-radius: 50%;
   background: white;
 }
-input[role=switch]:checked { background: #b38c50 }
+input[role=switch]:checked { background: var(--accent) }
 input[role=switch]:checked::before { transform: translateX(22px) }
 form { margin-top: 32px }
-#token { width: min(45%, 380px); padding: 7px; border-radius: 6px; border: 1px solid var(--rule) }
+#token { width: min(45%, 380px); padding: 7px; border-radius: 6px; border: 1px solid var(--control-border); background: #ffffff }
 #message { color: #963e25; font-size: .9em }
 #message:empty { display: none }
 #status { color: #715746; font-size: .9em; margin: 12px 8px 0 }
@@ -156,4 +158,9 @@ td button { color: var(--accent) }
   td button { padding: 8px 10px }
   table:first-of-type :is(td, th):last-child { width: 25% }
   table:first-of-type th:nth-child(3) { width: 17% }
+}
+@media (forced-colors: active) {
+  input[role=switch] { border: 1px solid ButtonText; padding: 2px }
+  input[role=switch]::before { background: ButtonText; forced-color-adjust: none }
+  input[role=switch]:checked::before { background: SelectedItem }
 }

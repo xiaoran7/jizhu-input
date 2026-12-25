@@ -1015,3 +1015,153 @@ test('read-only GET endpoints parse integer millisecond and ISO 8601 from/to que
     }
   }
 });
+
+function parseCssBlocks(css) {
+  const rules = [];
+  const media = new Map();
+  let index = 0;
+
+  function skipSpace() {
+    while (index < css.length) {
+      if (/\s/.test(css[index])) {
+        index += 1;
+      } else if (css.startsWith('/*', index)) {
+        const end = css.indexOf('*/', index + 2);
+        index = end === -1 ? css.length : end + 2;
+      } else {
+        break;
+      }
+    }
+  }
+
+  function readBlock() {
+    let depth = 1;
+    const start = index;
+    while (index < css.length && depth > 0) {
+      if (css[index] === '{') depth += 1;
+      else if (css[index] === '}') depth -= 1;
+      index += 1;
+    }
+    return css.slice(start, index - 1);
+  }
+
+  function parseDeclarations(body) {
+    const declarations = new Map();
+    for (const part of body.split(';')) {
+      const colon = part.indexOf(':');
+      if (colon === -1) continue;
+      const property = part.slice(0, colon).trim().toLowerCase();
+      const value = part.slice(colon + 1).trim();
+      if (property && value) declarations.set(property, value);
+    }
+    return declarations;
+  }
+
+  while (index < css.length) {
+    skipSpace();
+    if (index >= css.length) break;
+    const brace = css.indexOf('{', index);
+    if (brace === -1) break;
+    const prelude = css.slice(index, brace).trim();
+    index = brace + 1;
+    const body = readBlock();
+    if (prelude.startsWith('@media')) {
+      const condition = prelude.slice('@media'.length).trim();
+      media.set(condition, parseCssBlocks(body).rules);
+    } else {
+      rules.push({ selector: prelude, declarations: parseDeclarations(body) });
+    }
+  }
+
+  return { rules, media };
+}
+
+function resolveCssValue(value, tokens) {
+  if (!value) return value;
+  return value.replace(/var\(\s*(--[a-z0-9-]+)\s*\)/gi, (_, name) => {
+    assert.ok(tokens.has(name), `CSS token ${name} must be defined in :root`);
+    return tokens.get(name);
+  });
+}
+
+function contrastRatio(firstColor, secondColor) {
+  const named = new Map([['white', '#ffffff'], ['black', '#000000']]);
+  const toRgb = color => {
+    const normalized = (named.get(color.toLowerCase()) ?? color).trim().toLowerCase();
+    assert.match(normalized, /^#[0-9a-f]{6}$/, `expected 6-digit hex color, got ${color}`);
+    return [0, 2, 4].map(offset => parseInt(normalized.slice(1 + offset, 3 + offset), 16) / 255);
+  };
+  const luminance = color => {
+    const [r, g, b] = toRgb(color).map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const l1 = luminance(firstColor);
+  const l2 = luminance(secondColor);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+test('manage.css meets WCAG 2.2 SC 1.4.11 contrast for switches, token input, focus outlines, and forced-colors', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+
+  const response = await fetch(`${server.baseUrl}/manage.css`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/css\b/i);
+  const css = await response.text();
+
+  const parsed = parseCssBlocks(css);
+  const findRule = (rules, selector) => {
+    const rule = rules.find(entry => entry.selector === selector);
+    assert.ok(rule, `expected CSS rule for selector "${selector}"`);
+    return rule.declarations;
+  };
+
+  const root = findRule(parsed.rules, ':root');
+  const tokens = new Map([...root.entries()].filter(([key]) => key.startsWith('--')));
+  assert.equal(tokens.get('--rule'), '#c6b4a4');
+  assert.equal(tokens.get('--control-border'), '#8a7868');
+  assert.equal(tokens.get('--switch-off'), '#87796d');
+  assert.equal(tokens.get('--accent'), '#865d24');
+
+  const pageBg = resolveCssValue(root.get('background'), tokens);
+  const textColor = resolveCssValue(root.get('color'), tokens);
+
+  const switchRule = findRule(parsed.rules, 'input[role=switch]');
+  const switchThumbRule = findRule(parsed.rules, 'input[role=switch]::before');
+  const switchCheckedRule = findRule(parsed.rules, 'input[role=switch]:checked');
+  assert.equal(switchRule.get('background'), 'var(--switch-off)');
+  assert.equal(switchCheckedRule.get('background'), 'var(--accent)');
+
+  const switchOffBg = resolveCssValue(switchRule.get('background'), tokens);
+  const switchOnBg = resolveCssValue(switchCheckedRule.get('background'), tokens);
+  const switchThumbBg = resolveCssValue(switchThumbRule.get('background'), tokens);
+
+  assert.ok(contrastRatio(switchOffBg, pageBg) >= 3, 'unchecked switch track vs page background must be >= 3:1');
+  assert.ok(contrastRatio(switchOffBg, switchThumbBg) >= 3, 'unchecked switch track vs thumb must be >= 3:1');
+  assert.ok(contrastRatio(switchOnBg, pageBg) >= 3, 'checked switch track vs page background must be >= 3:1');
+  assert.ok(contrastRatio(switchOnBg, switchThumbBg) >= 3, 'checked switch track vs thumb must be >= 3:1');
+
+  const tokenRule = findRule(parsed.rules, '#token');
+  assert.equal(tokenRule.get('border'), '1px solid var(--control-border)');
+  assert.equal(tokenRule.get('background'), '#ffffff');
+  const tokenBorderColor = resolveCssValue(tokenRule.get('border').split(/\s+/).at(-1), tokens);
+  const tokenBg = resolveCssValue(tokenRule.get('background'), tokens);
+
+  assert.ok(contrastRatio(tokenBorderColor, pageBg) >= 3, '#token border vs page background must be >= 3:1');
+  assert.ok(contrastRatio(tokenBorderColor, tokenBg) >= 3, '#token border vs input fill must be >= 3:1');
+  assert.ok(contrastRatio(textColor, tokenBg) >= 4.5, '#token text vs input fill must be >= 4.5:1');
+
+  const focusRule = findRule(parsed.rules, 'input:focus-visible, button:focus-visible');
+  assert.equal(focusRule.get('outline'), '2px solid var(--accent)');
+  const focusColor = resolveCssValue(focusRule.get('outline').split(/\s+/).at(-1), tokens);
+  assert.ok(contrastRatio(focusColor, pageBg) >= 3, 'focus outline vs page background must be >= 3:1');
+
+  const forcedColorsRules = parsed.media.get('(forced-colors: active)');
+  assert.ok(forcedColorsRules, 'expected @media (forced-colors: active) fallback block');
+  const fcSwitch = findRule(forcedColorsRules, 'input[role=switch]');
+  const fcThumb = findRule(forcedColorsRules, 'input[role=switch]::before');
+  const fcThumbChecked = findRule(forcedColorsRules, 'input[role=switch]:checked::before');
+  assert.equal(fcSwitch.get('border'), '1px solid ButtonText');
+  assert.equal(fcThumb.get('background'), 'ButtonText');
+  assert.equal(fcThumbChecked.get('background'), 'SelectedItem');
+});
