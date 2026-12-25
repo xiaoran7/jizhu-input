@@ -792,6 +792,47 @@ int wmain(int argc, wchar_t** argv) {
     click(35, 65);
     assert(popup().empty() && first.contents() == beforeMove);
     SendMessage(first.field, EM_SETSEL, beforeMove.size(), beforeMove.size());
+    type("SHIJIE");
+    SendMessage(first.field, EM_SETSEL, 0, 0);
+    type("NIHAO");
+    assert(popup().find(L"1 你好 ") != std::wstring::npos && first.contents() == beforeMove);
+    press(VK_SPACE);
+    assert(popup().empty() && first.contents() == L"你好" + beforeMove);
+    SendMessage(first.field, EM_SETSEL, first.contents().size(), first.contents().size());
+    type("SHIJIE");
+    SendMessage(first.field, EM_SETSEL, 0, 0);
+    press(VK_OEM_COMMA);
+    assert(popup().empty() && first.contents() == L"，你好" + beforeMove);
+    const auto afterMove = first.contents();
+    for (WPARAM key : {VK_SPACE, VK_BACK, VK_RETURN, WPARAM('1')}) {
+        SendMessage(first.field, EM_SETSEL, afterMove.size(), afterMove.size());
+        type("SHIJIE");
+        SendMessage(first.field, EM_SETSEL, 0, 0);
+        press(key, false);
+        assert(popup().empty() && first.contents() == afterMove);
+    }
+    SendMessage(first.field, EM_SETSEL, afterMove.size(), afterMove.size());
+    type("SHIJIE");
+    first.reject = true;
+    press(VK_SPACE);
+    assert(popup().find(L"空格重试") != std::wstring::npos);
+    first.reject = false;
+    SendMessage(first.field, EM_SETSEL, 0, 0);
+    type("NIHAO");
+    assert(popup().find(L"1 你好 ") != std::wstring::npos && first.contents() == afterMove);
+    press(VK_SPACE);
+    assert(popup().empty() && first.contents() == L"你好" + afterMove);
+    const auto afterPendingMove = first.contents();
+    SendMessage(first.field, EM_SETSEL, afterPendingMove.size(), afterPendingMove.size());
+    type("SHIJIE");
+    first.reject = true;
+    press(VK_SPACE);
+    assert(popup().find(L"空格重试") != std::wstring::npos);
+    first.reject = false;
+    SendMessage(first.field, EM_SETSEL, 0, 0);
+    press(VK_SPACE, false);
+    assert(popup().empty() && first.contents() == afterPendingMove);
+    SendMessage(first.field, EM_SETSEL, afterPendingMove.size(), afterPendingMove.size());
     waitFor([&] {
         std::ifstream f(sandbox / "Jizhu/Input/input-events.ndjson");
         std::string line;
