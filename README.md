@@ -1,5 +1,16 @@
 # 机杼输入 Jizhu Input
 
+**Offline Chinese Pinyin input method (IME) for Android and Windows, with English autocomplete, speech-to-text, and optional self-hosted personalization.**
+
+- Shared [Rime](https://github.com/rime/librime) input core for Android IME and Windows TSF: sentence composition, mixed Chinese/English typing, candidate ranking, and spelling correction.
+- Offline Mandarin dictation with [Vosk](https://github.com/alphacep/vosk-api), editable transcription, and explicit confirmation before inserting text.
+- Local-first learning; selection and dictation synchronization are opt-in. A self-hosted Node.js 24+ / SQLite service provides device management, input statistics, training samples and personalized candidate ranking ("Dreaming").
+- MIT-licensed source by Tanner; third-party dictionaries and libraries retain their original licenses.
+
+**Build from source:** [Android](#android) · [Windows TSF](#windows) · [Self-hosted server](#启动) · [Architecture](docs/ARCHITECTURE.md) · [Osmat integration](docs/OSMAT_INTEGRATION.md)
+
+## 中文说明
+
 机杼是面向 Android 和 Windows 的个人输入法。两端共用离线拼音和英文候选。可以在自建站管理设备，让"梦游"从已授权同步的选词里提炼习惯，调整两端候选顺序。
 
 ## v0.9.1
