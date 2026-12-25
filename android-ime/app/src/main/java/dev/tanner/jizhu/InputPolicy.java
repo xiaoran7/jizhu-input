@@ -10,6 +10,17 @@ record InputPolicy(Mode mode, boolean noLearning) {
         DIRECT_ONLY
     }
 
+    enum NumericVariant {
+        NONE,
+        NUMBER,
+        NUMBER_DECIMAL,
+        NUMBER_SIGNED,
+        NUMBER_SIGNED_DECIMAL,
+        PIN,
+        PHONE,
+        DATETIME
+    }
+
     record FieldKey(String packageName, int fieldId, String fieldName) {
         static FieldKey of(EditorInfo info) {
             if (info == null) return null;
@@ -66,11 +77,30 @@ record InputPolicy(Mode mode, boolean noLearning) {
         return new InputPolicy(mode, noLearning);
     }
 
-    static boolean isNumericClass(int inputType) {
+    static NumericVariant numericVariant(int inputType) {
         int kind = inputType & InputType.TYPE_MASK_CLASS;
-        return kind == InputType.TYPE_CLASS_NUMBER
-                || kind == InputType.TYPE_CLASS_PHONE
-                || kind == InputType.TYPE_CLASS_DATETIME;
+        return switch (kind) {
+            case InputType.TYPE_CLASS_NUMBER -> {
+                int variation = inputType & InputType.TYPE_MASK_VARIATION;
+                if (variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) {
+                    yield NumericVariant.PIN;
+                }
+                int flags = inputType & InputType.TYPE_MASK_FLAGS;
+                boolean decimal = (flags & InputType.TYPE_NUMBER_FLAG_DECIMAL) != 0;
+                boolean signed = (flags & InputType.TYPE_NUMBER_FLAG_SIGNED) != 0;
+                if (signed && decimal) yield NumericVariant.NUMBER_SIGNED_DECIMAL;
+                if (decimal) yield NumericVariant.NUMBER_DECIMAL;
+                if (signed) yield NumericVariant.NUMBER_SIGNED;
+                yield NumericVariant.NUMBER;
+            }
+            case InputType.TYPE_CLASS_PHONE -> NumericVariant.PHONE;
+            case InputType.TYPE_CLASS_DATETIME -> NumericVariant.DATETIME;
+            default -> NumericVariant.NONE;
+        };
+    }
+
+    static boolean isNumericClass(int inputType) {
+        return numericVariant(inputType) != NumericVariant.NONE;
     }
 
     boolean directOnly() {

@@ -140,6 +140,64 @@ public class InputPolicyTest {
         assertFalse(InputPolicy.isNumericClass(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
     }
 
+    @Test public void numericVariantClassifiesAllNumericFlagsAndVariations() {
+        assertEquals(InputPolicy.NumericVariant.NUMBER,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER));
+        assertEquals(InputPolicy.NumericVariant.NUMBER,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_NORMAL));
+        assertEquals(InputPolicy.NumericVariant.NUMBER_DECIMAL,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL));
+        assertEquals(InputPolicy.NumericVariant.NUMBER_SIGNED,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED));
+        assertEquals(InputPolicy.NumericVariant.NUMBER_SIGNED_DECIMAL,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER
+                        | InputType.TYPE_NUMBER_FLAG_SIGNED
+                        | InputType.TYPE_NUMBER_FLAG_DECIMAL));
+        assertEquals(InputPolicy.NumericVariant.PIN,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD));
+        assertEquals(InputPolicy.NumericVariant.PIN,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER
+                        | InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                        | InputType.TYPE_NUMBER_FLAG_DECIMAL
+                        | InputType.TYPE_NUMBER_FLAG_SIGNED));
+        assertEquals(InputPolicy.NumericVariant.PHONE,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_PHONE));
+        assertEquals(InputPolicy.NumericVariant.DATETIME,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_DATETIME));
+        assertEquals(InputPolicy.NumericVariant.DATETIME,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE));
+        assertEquals(InputPolicy.NumericVariant.DATETIME,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(InputType.TYPE_NULL));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_TEXT));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(0x00000005));
+
+        int[] samples = {
+                InputType.TYPE_NULL,
+                InputType.TYPE_CLASS_TEXT,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                InputType.TYPE_CLASS_NUMBER,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+                InputType.TYPE_CLASS_PHONE,
+                InputType.TYPE_CLASS_DATETIME,
+                InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME,
+                0x00000005
+        };
+        for (int sample : samples) {
+            assertEquals("inputType=" + sample,
+                    InputPolicy.numericVariant(sample) != InputPolicy.NumericVariant.NONE,
+                    InputPolicy.isNumericClass(sample));
+        }
+    }
+
     @Test public void modeLabelDistinguishesDirectChineseEnglishAndPrivateNoLearning() {
         InputPolicy direct = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
         assertEquals("直接输入", direct.modeLabel(false, true, false));
