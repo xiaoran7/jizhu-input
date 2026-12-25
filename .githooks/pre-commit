@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+if [ -z "$(git diff --cached --name-only --diff-filter=ACMR)" ]; then
+  exit 0
+fi
+
+if ! command -v node >/dev/null 2>&1; then
+  printf 'pre-commit: error: required command "node" not found in PATH\n' >&2
+  exit 1
+fi
+
+node scripts/check-syntax.mjs --staged
+node scripts/check-hygiene.mjs --staged

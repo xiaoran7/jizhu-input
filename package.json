@@ -12,6 +12,8 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
-    "check": "node --check src/db.js && node --check src/server.js && node --check src/time-weight.js && node --check src/dream.js && node --check src/web/manage.js && node --check test/db.test.js && node --check test/input-core.test.js && node --check test/server.test.js && node --check test/time-weight.test.js && node --check input-core/prepare.mjs && node --check windows-voice/verify.mjs"
+    "check": "node scripts/check-syntax.mjs",
+    "check:hygiene": "node scripts/check-hygiene.mjs",
+    "hooks:install": "git config core.hooksPath .githooks"
   }
 }

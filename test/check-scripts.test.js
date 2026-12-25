@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SYNTAX_SCRIPT = path.join(REPO_ROOT, 'scripts', 'check-syntax.mjs');
+const HYGIENE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'check-hygiene.mjs');
+
+function runScript(scriptPath, args, cwd = REPO_ROOT) {
+  return spawnSync(process.execPath, [scriptPath, ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+}
+
+function withTempDir(fn) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'jizhu-check-test-'));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('check-syntax.mjs discovers nested .js/.mjs files, skips excluded dirs, and fails on syntax errors', () => {
+  withTempDir((dir) => {
+    mkdirSync(path.join(dir, 'src'), { recursive: true });
+    mkdirSync(path.join(dir, 'build'), { recursive: true });
+    mkdirSync(path.join(dir, 'node_modules', 'pkg'), { recursive: true });
+    mkdirSync(path.join(dir, '.deps'), { recursive: true });
+
+    writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n', 'utf8');
+    writeFileSync(path.join(dir, 'src', 'ok.js'), 'export const value = 1;\n', 'utf8');
+    writeFileSync(path.join(dir, 'src', 'ok.mjs'), 'export default 2;\n', 'utf8');
+    // Broken JS inside excluded directories must be ignored.
+    writeFileSync(path.join(dir, 'build', 'broken.js'), 'const x = (;\n', 'utf8');
+    writeFileSync(path.join(dir, 'node_modules', 'pkg', 'broken.mjs'), 'const y = (;\n', 'utf8');
+    writeFileSync(path.join(dir, '.deps', 'broken.js'), 'const z = (;\n', 'utf8');
+
+    const okResult = runScript(SYNTAX_SCRIPT, ['--root', dir]);
+    assert.equal(okResult.status, 0, okResult.stderr);
+    assert.match(okResult.stdout, /checked 2 file\(s\) OK/);
+
+    writeFileSync(path.join(dir, 'src', 'bad.mjs'), 'export const broken = (;\n', 'utf8');
+    const badResult = runScript(SYNTAX_SCRIPT, ['--root', dir]);
+    assert.notEqual(badResult.status, 0);
+    assert.match(badResult.stderr, /bad\.mjs/);
+  });
+});
+
+test('check-hygiene.mjs allows UTF-8 LF text and CRLF .bat files, and rejects CRLF, invalid UTF-8, and fullwidth Markdown quotes', () => {
+  withTempDir((dir) => {
+    writeFileSync(path.join(dir, 'README.md'), '# Title\n\n使用"半角双引号"。\n', 'utf8');
+    writeFileSync(path.join(dir, 'script.bat'), '@echo off\r\necho hello\r\n', 'utf8');
+    writeFileSync(path.join(dir, 'asset.jar'), Buffer.from([0x50, 0x4b, 0xff, 0xfe, 0x0d, 0x0a]));
+
+    const okResult = runScript(HYGIENE_SCRIPT, ['--root', dir]);
+    assert.equal(okResult.status, 0, okResult.stderr);
+
+    // Non-.bat CRLF fails.
+    writeFileSync(path.join(dir, 'note.txt'), 'line1\r\nline2\r\n', 'utf8');
+    const crlfResult = runScript(HYGIENE_SCRIPT, ['--root', dir]);
+    assert.notEqual(crlfResult.status, 0);
+    assert.match(crlfResult.stderr, /note\.txt:1: non-LF line ending/);
+    rmSync(path.join(dir, 'note.txt'));
+
+    // Invalid UTF-8 fails.
+    writeFileSync(path.join(dir, 'bad-utf8.txt'), Buffer.from([0x68, 0x69, 0xff, 0xfe, 0x0a]));
+    const utf8Result = runScript(HYGIENE_SCRIPT, ['--root', dir]);
+    assert.notEqual(utf8Result.status, 0);
+    assert.match(utf8Result.stderr, /bad-utf8\.txt: invalid UTF-8/);
+    rmSync(path.join(dir, 'bad-utf8.txt'));
+
+    // Full-width double quotes in Markdown fail.
+    writeFileSync(path.join(dir, 'doc.md'), '这里有\u201c中文全角双引号\u201d。\n', 'utf8');
+    const quoteResult = runScript(HYGIENE_SCRIPT, ['--root', dir]);
+    assert.notEqual(quoteResult.status, 0);
+    assert.match(quoteResult.stderr, /doc\.md:1: use half-width double quotes/);
+  });
+});
+
+test('check-syntax.mjs --staged and check-hygiene.mjs --staged inspect staged blobs', () => {
+  withTempDir((dir) => {
+    execFileSync('git', ['init'], { cwd: dir });
+    writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n', 'utf8');
+    writeFileSync(path.join(dir, 'app.js'), 'export const a = 1;\n', 'utf8');
+    writeFileSync(path.join(dir, 'win.bat'), '@echo off\r\n', 'utf8');
+    execFileSync('git', ['add', 'package.json', 'app.js', 'win.bat'], { cwd: dir });
+
+    assert.equal(runScript(SYNTAX_SCRIPT, ['--staged'], dir).status, 0);
+    assert.equal(runScript(HYGIENE_SCRIPT, ['--staged'], dir).status, 0);
+
+    // Stage a syntax error in app.js, then fix working tree without re-staging: --staged must still fail.
+    writeFileSync(path.join(dir, 'app.js'), 'export const a = (;\n', 'utf8');
+    execFileSync('git', ['add', 'app.js'], { cwd: dir });
+    writeFileSync(path.join(dir, 'app.js'), 'export const a = 2;\n', 'utf8');
+    const stagedSyntaxFail = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
+    assert.notEqual(stagedSyntaxFail.status, 0);
+
+    // Re-stage valid JS, stage CRLF text file: hygiene --staged must fail.
+    execFileSync('git', ['add', 'app.js'], { cwd: dir });
+    writeFileSync(path.join(dir, 'bad.txt'), 'a\r\nb\r\n', 'utf8');
+    execFileSync('git', ['add', 'bad.txt'], { cwd: dir });
+    const stagedHygieneFail = runScript(HYGIENE_SCRIPT, ['--staged'], dir);
+    assert.notEqual(stagedHygieneFail.status, 0);
+  });
+});

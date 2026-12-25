@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 新增零依赖 `.githooks/pre-commit` 钩子与 `npm run hooks:install`（`git config core.hooksPath .githooks`），以动态扫描脚本 `scripts/check-syntax.mjs`（`npm run check`）替代 `package.json` 中硬编码的 11 个文件路径，新增文本与 Markdown 卫生检查脚本 `scripts/check-hygiene.mjs`（`npm run check:hygiene`，校验 UTF-8、非 `.bat` 纯 LF 换行与 Markdown 半角双引号）并接入 `.github/workflows/ci.yml`；新增根 `.editorconfig`，为 `windows-tsf/build.ps1` 全部 7 条 `g++` 命令及 `android-ime/app/src/main/cpp/CMakeLists.txt` 启用 `-Wall -Wextra`，同步更新 `AGENTS.md` 并补充检查脚本单元测试。
 - README 新增英文项目简介、平台与离线输入能力说明及构建入口索引，保留现有中文操作说明、架构和第三方署名。
 - 新增 `.github/workflows/ci.yml` Node 24 GitHub Actions 工作流（在 `pull_request` 与 `main` 分支 `push` 时运行 `node-ci` 作业，固定 Action 完整提交 SHA、配置只读 `contents: read` 权限与并发取消策略）；扩展 `package.json` 中的 `npm run check` 以检查 `src/`、`test/`、`input-core/prepare.mjs` 和 `windows-voice/verify.mjs` 下的全部 `.js`/`.mjs` 文件，并在 `AGENTS.md` 补充本地 Node 24 验证命令（`npm run check` 与 `npm test`）。
 - Android 输入法新增包内私有 `WindowInsetsHelper`，按运行时 SDK 级别分流窗口边距与系统栏外观：`MainActivity` 在 API 30+ 通过 `WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()` 读取四边边距（避免 Android 15+ 强制 edge-to-edge 下横屏侧边挖孔遮挡设置页内容），`JizhuInputMethodService` 在 API 30+ 改用 `WindowInsetsController.setSystemBarsAppearance`（视图未挂载时回退至 IME 窗口控制器或一次性挂载监听）替代无条件 `setSystemUiVisibility`，所有 `getSystemWindowInset*()` 与旧系统栏着色调用均收敛至对应旧版 API 分支并移出 `values/themes.xml` 中已废弃的 `android:statusBarColor`/`android:navigationBarColor`，同时补充 `WindowInsetsHelperTest` 单元测试。

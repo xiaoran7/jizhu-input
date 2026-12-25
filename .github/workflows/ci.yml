@@ -32,5 +32,8 @@ jobs:
       - name: Check JavaScript syntax
         run: npm run check
 
+      - name: Check text and Markdown hygiene
+        run: npm run check:hygiene
+
       - name: Run Node test suite
         run: npm test
