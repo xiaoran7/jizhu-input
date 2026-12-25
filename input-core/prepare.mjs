@@ -8,6 +8,7 @@ import project from '../package.json' with { type: 'json' };
 import dependencies from './dependencies.json' with { type: 'json' };
 
 const SORTED_ENGLISH_TABLES = new Set(['englishWords', 'contextWords', 'adaptiveWords']);
+const COMMON_ENGLISH_CUTOFF = 5000;
 
 // Keep frequency order within each bucket. Split long C++ literals at build time.
 function renderBuckets(name, words, position) {
@@ -21,8 +22,17 @@ function renderBuckets(name, words, position) {
   return 'inline constexpr std::string_view ' + name + '[] = {\n' + entries.join(',\n') + '\n};';
 }
 
+function renderCommonBounds(name, words, common) {
+  const buckets = Array.from({ length: 26 }, () => []);
+  for (const word of words) {
+    if (common.has(word)) buckets[word.charCodeAt(0) - 97].push(word);
+  }
+  const lengths = buckets.map(bucket => bucket.join(' ').length);
+  return 'inline constexpr std::size_t ' + name + '[26] = {' + lengths.join(', ') + '};';
+}
+
 export function renderEnglishHeader(data = english) {
-  const lines = ['#pragma once', '#include <string_view>', 'namespace jizhu {'];
+  const lines = ['#pragma once', '#include <cstddef>', '#include <string_view>', 'namespace jizhu {'];
   // Preserve suggestion priority without adding ambiguous words to mixed pinyin.
   const { standaloneWords = [], ...tables } = data;
   tables.englishCompletions = [...new Set([...data.englishWords, ...data.contextWords, ...standaloneWords])];
@@ -39,9 +49,12 @@ export function renderEnglishHeader(data = english) {
     .join(', ');
   lines.push('inline constexpr std::string_view embeddedEnglishWords[] = {' + embedded + '};');
   const priority = new Set(tables.englishCompletions);
-  const daily = readFileSync(new URL('./wordfreq-en.txt', import.meta.url), 'utf8')
-    .trim().split(/\r?\n/).filter(word => !priority.has(word));
+  const wordfreq = readFileSync(new URL('./wordfreq-en.txt', import.meta.url), 'utf8')
+    .trim().split(/\r?\n/);
+  const common = new Set(wordfreq.slice(0, COMMON_ENGLISH_CUTOFF));
+  const daily = wordfreq.filter(word => !priority.has(word));
   lines.push(renderBuckets('englishByFirst', daily, 0));
+  lines.push(renderCommonBounds('englishCommonByFirst', daily, common));
   lines.push(renderBuckets('englishByLast', daily, -1));
   lines.push('}', '');
   return lines.join('\n');

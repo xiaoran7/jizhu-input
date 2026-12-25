@@ -583,6 +583,7 @@ void testEnglishCaseAndMode() {
     assert(jizhu::englishCase("I", "i'm") == "I'm");
 
     // Cross-platform Composer English mode regression tests via FakeRime.
+void testComposerEnglishRanking() {
     jizhu::Spellings spellings;
     FakeRime::reset();
     RimeApi api = FakeRime::makeApi();
@@ -636,6 +637,83 @@ void testEnglishCaseAndMode() {
 
     view = type("he");
     assert(view.candidates.size() >= 2 && view.candidates[0] == "he" && view.candidates[1] == "HelpDesk");
+        for (char c : letters) assert(composer.key(c));
+        return composer.view();
+    };
+
+    // Common-tier exact prefix completions rank ahead of 1-edit typo corrections in slot 2.
+    for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"stat", "state"},
+             {"mar", "market"},
+             {"form", "former"},
+             {"cand", "candidate"},
+             {"Stat", "State"},
+             {"CAND", "CANDIDATE"},
+             {"Breakf", "Breakfast"}}) {
+        auto v = type(input);
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[0] == input);
+        assert(v.candidates[1] == expected);
+        assert(v.hint == std::string("2 补全 ") + expected);
+    }
+
+    // Rare-prefix typos keep priority 1-edit corrections in slot 2 ahead of tail-tier prefix words.
+    for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"teh", "the"},
+             {"WROLD", "WORLD"},
+             {"helo", "hello"},
+             {"restuarant", "restaurant"},
+             {"delivry", "delivery"},
+             {"xreakfast", "breakfast"},
+             {"APPOINTMNET", "APPOINTMENT"}}) {
+        auto v = type(input);
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[0] == input);
+        assert(v.candidates[1] == expected);
+        assert(v.hint == std::string("2 纠错 ") + expected);
+    }
+
+    // Tail-tier exact prefix matches still appear after priority typo corrections.
+    {
+        auto v = type("teh");
+        assert(std::find(v.candidates.begin(), v.candidates.end(), "tehran") != v.candidates.end());
+        auto tailOnly = type("tehr");
+        assert(tailOnly.candidates.size() >= 2);
+        assert(tailOnly.candidates[1] == "tehran");
+        assert(tailOnly.hint == "2 补全 tehran");
+    }
+
+    // Apostrophe inputs preserve priority completions and corrections without out-of-bounds scans.
+    {
+        auto v = type("don'");
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[1] == "don't");
+        assert(v.hint == "2 补全 don't");
+        auto typo = type("don'x");
+        assert(typo.candidates.size() >= 2);
+        assert(typo.candidates[1] == "don't");
+        assert(typo.hint == "2 纠错 don't");
+    }
+
+    // Personal English habits stay ahead of dictionary candidates and respect setNoLearning(true).
+    composer.setHabits({{"StatHub", "english", "stathub"}});
+    {
+        auto v = type("stat");
+        assert(v.candidates.size() >= 3);
+        assert(v.candidates[1] == "StatHub");
+        assert(v.candidates[2] == "state");
+        assert(v.hint == "2 补全 StatHub");
+    }
+    assert(composer.setNoLearning(true));
+    {
+        auto v = type("stat");
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[1] == "state");
+        assert(v.hint == "2 补全 state");
+        assert(std::find(v.candidates.begin(), v.candidates.end(), "StatHub") == v.candidates.end());
+    }
+    assert(composer.setNoLearning(false));
+    composer.setHabits({});
 }
 
 #ifdef _WIN32
@@ -742,6 +820,7 @@ int main(int argc, char** argv) {
     testSpellingsCorrection();
     testComposerNoLearning();
     testEnglishCaseAndMode();
+    testComposerEnglishRanking();
 #ifdef _WIN32
     testComposer(std::filesystem::absolute(argv[0]).parent_path());
 #endif
