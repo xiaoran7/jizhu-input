@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复梦游管理页（`src/web/index.html`、`src/web/manage.css`、`src/web/manage.js`）的键盘焦点丢失与状态消息无障碍问题：在 `request()` 中以请求防重 `pending` 守卫和当前区域 `aria-busy="true"` 替代 `document.body.inert`，补充按元素 ID、设备 `data-device-id` 与强化词行索引的焦点捕获/恢复（含表格重建、末行移除回退至前一行或 `#habits-heading`、`#run` 禁用回退以及 401 登录失败时为 `#token` 设置 `aria-invalid="true"` 和 `aria-describedby="message"` 并在输入/重提/退出时清除）；以 `.sr-only` 视觉隐藏样式替代 `#message:empty { display: none }` 以保持 `role="status"` 实时区域常驻无障碍树并在移除强化词和开关失败时播报状态；为表格列头补充 `scope="col"` 并将空操作列头改为 `<span class="sr-only">操作</span>`。
 - README 新增英文项目简介、平台与离线输入能力说明及构建入口索引，保留现有中文操作说明、架构和第三方署名。
 - 新增 `.github/workflows/ci.yml` Node 24 GitHub Actions 工作流（在 `pull_request` 与 `main` 分支 `push` 时运行 `node-ci` 作业，固定 Action 完整提交 SHA、配置只读 `contents: read` 权限与并发取消策略）；扩展 `package.json` 中的 `npm run check` 以检查 `src/`、`test/`、`input-core/prepare.mjs` 和 `windows-voice/verify.mjs` 下的全部 `.js`/`.mjs` 文件，并在 `AGENTS.md` 补充本地 Node 24 验证命令（`npm run check` 与 `npm test`）。
 - Android 输入法新增包内私有 `WindowInsetsHelper`，按运行时 SDK 级别分流窗口边距与系统栏外观：`MainActivity` 在 API 30+ 通过 `WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()` 读取四边边距（避免 Android 15+ 强制 edge-to-edge 下横屏侧边挖孔遮挡设置页内容），`JizhuInputMethodService` 在 API 30+ 改用 `WindowInsetsController.setSystemBarsAppearance`（视图未挂载时回退至 IME 窗口控制器或一次性挂载监听）替代无条件 `setSystemUiVisibility`，所有 `getSystemWindowInset*()` 与旧系统栏着色调用均收敛至对应旧版 API 分支并移出 `values/themes.xml` 中已废弃的 `android:statusBarColor`/`android:navigationBarColor`，同时补充 `WindowInsetsHelperTest` 单元测试。

@@ -1,22 +1,71 @@
 const find = selector => document.querySelector(selector);
 const login = find('#login');
+const tokenInput = find('#token');
+const dashboard = find('#dashboard');
 const auto = find('#auto');
 const run = find('#run');
 const message = find('#message');
 let token = '';
+let pending = false;
 
 function connected(ready) {
   login.hidden = ready;
   for (const selector of ['nav', '#actions', '#dashboard']) find(selector).hidden = !ready;
 }
 
+function setTokenError(invalid) {
+  if (invalid) {
+    tokenInput.setAttribute('aria-invalid', 'true');
+    tokenInput.setAttribute('aria-describedby', 'message');
+  } else {
+    tokenInput.removeAttribute('aria-invalid');
+    tokenInput.removeAttribute('aria-describedby');
+  }
+}
+
+function canFocus(element) {
+  return !!element && element.isConnected && !element.disabled && !element.closest('[hidden]');
+}
+
+function captureFocus() {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return null;
+  if (active.dataset?.deviceId !== undefined) return { type: 'device', deviceId: active.dataset.deviceId };
+  if (active.dataset?.habitIndex !== undefined) return { type: 'habit', index: Number(active.dataset.habitIndex) };
+  if (active.id) return { type: 'id', id: active.id };
+  return null;
+}
+
+function restoreFocus(target, force = false) {
+  const active = document.activeElement;
+  if (!force && active && active !== document.body && active !== document.documentElement && canFocus(active)) return;
+  let candidate = null;
+  if (target?.type === 'device') {
+    candidate = [...find('#devices').querySelectorAll('input[role="switch"]')]
+      .find(input => input.dataset.deviceId === target.deviceId) || find('#devices-heading');
+  } else if (target?.type === 'habit') {
+    const buttons = [...find('#habits').querySelectorAll('button[data-habit-index]')];
+    candidate = buttons.length ? buttons[Math.min(target.index, buttons.length - 1)] : find('#habits-heading');
+  } else if (target?.type === 'id') {
+    candidate = find('#' + target.id);
+    if (target.id === 'run' && !canFocus(candidate)) {
+      candidate = canFocus(auto) ? auto : find('#refresh');
+    }
+  }
+  if (!canFocus(candidate)) {
+    candidate = login.hidden ? find('#refresh') : tokenInput;
+  }
+  if (canFocus(candidate)) candidate.focus();
+}
+
 function logout() {
   token = '';
   login.reset();
+  setTokenError(false);
   message.textContent = '';
   connected(false);
   for (const selector of ['#summary', '#date', '#devices', '#habits']) find(selector).replaceChildren();
-  find('#token').focus();
+  tokenInput.focus();
 }
 
 function date(ms) {
@@ -47,13 +96,13 @@ function rows(selector, items, columns, empty, cells) {
     cell.colSpan = columns;
     cell.textContent = empty;
   }
-  for (const item of items) {
+  items.forEach((item, index) => {
     const row = body.insertRow();
-    for (const value of cells(item)) row.insertCell().append(value);
-  }
+    for (const value of cells(item, index)) row.insertCell().append(value);
+  });
 }
 
-function render(data) {
+function render(data, removed = null) {
   connected(true);
   auto.checked = data.automatic;
   auto.disabled = !data.configured && !data.automatic;
@@ -61,10 +110,10 @@ function render(data) {
   run.textContent = data.running ? '正在总结…' : '立即总结';
   find('#summary').textContent = data.summary || 'AI 会从近 30 天重复确认的中英文词中挑选强化词。';
   find('#date').textContent = data.generated_ms ? date(data.generated_ms) : '';
-  message.textContent = data.configured ? data.error : '请在服务端设置 JIZHU_DREAM_URL 和 JIZHU_DREAM_MODEL。';
-  rows('#habits', data.habits, 4, '总结后，强化词会在设备下次同步时生效。', word => {
+  rows('#habits', data.habits, 4, '总结后，强化词会在设备下次同步时生效。', (word, index) => {
     const remove = document.createElement('button');
     remove.textContent = '移除';
+    remove.dataset.habitIndex = String(index);
     remove.setAttribute('aria-label', '移除 ' + word.text);
     remove.onclick = () => request('/remove', { spelling: word.spelling, text: word.text });
     return [word.spelling, word.text, word.count, remove];
@@ -72,19 +121,34 @@ function render(data) {
   rows('#devices', data.devices, 3, '在手机或 Windows 中填写本站地址和令牌，开启选词同步或梦游。', device => {
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
+    toggle.dataset.deviceId = device.device_id;
     toggle.setAttribute('role', 'switch');
     toggle.setAttribute('aria-label', device.device_id + ' 接收强化词');
     toggle.checked = !!device.enabled;
     toggle.onchange = () => request('/settings', { device_id: device.device_id, enabled: toggle.checked }, toggle);
     return [deviceLabel(device.device_id), date(device.last_seen_ms), toggle];
   });
+  if (removed) return '已移除强化词 ' + removed.text + '。';
+  return data.configured ? (data.error || '') : '请在服务端设置 JIZHU_DREAM_URL 和 JIZHU_DREAM_MODEL。';
 }
 
 async function request(path = '', body, toggle) {
+  if (pending) {
+    if (toggle) toggle.checked = !toggle.checked;
+    return;
+  }
+  const wasDisconnected = !login.hidden;
+  const focusTarget = captureFocus();
   const busy = path === '/run';
-  document.body.inert = true;
+  const section = login.hidden ? dashboard : login;
+  pending = true;
+  section.setAttribute('aria-busy', 'true');
   if (busy) run.textContent = '正在总结…';
   message.textContent = '';
+  let statusMessage = '';
+  let nextFocus = focusTarget;
+  let forceFocus = false;
+  let rendered = false;
   try {
     const response = await fetch('/v1/input/dream' + path, {
       method: body ? 'POST' : 'GET',
@@ -93,27 +157,41 @@ async function request(path = '', body, toggle) {
     });
     if (response.status === 401) {
       logout();
-      message.textContent = '令牌无效，请重新输入。';
+      setTokenError(true);
+      nextFocus = { type: 'id', id: 'token' };
+      forceFocus = true;
+      statusMessage = '令牌无效，请重新输入。';
       return;
     }
     const data = await response.json();
-    if (response.ok) render(data);
-    else {
+    if (response.ok) {
+      rendered = true;
+      statusMessage = render(data, path === '/remove' ? body : null);
+      if (wasDisconnected) {
+        nextFocus = { type: 'id', id: 'refresh' };
+        forceFocus = true;
+      }
+    } else {
       if (toggle) toggle.checked = !toggle.checked;
-      message.textContent = data.error;
+      statusMessage = data.error || (toggle ? '开关更新失败，已恢复原状态。' : '操作失败，请重试。');
     }
   } catch {
     if (toggle) toggle.checked = !toggle.checked;
-    message.textContent = '连接失败，请刷新核对状态。';
+    statusMessage = '连接失败，请刷新核对状态。';
   } finally {
-    if (busy) run.textContent = '立即总结';
-    document.body.inert = false;
+    if (busy && !rendered) run.textContent = '立即总结';
+    section.removeAttribute('aria-busy');
+    pending = false;
+    restoreFocus(nextFocus, forceFocus);
+    message.textContent = statusMessage;
   }
 }
 
+tokenInput.oninput = () => setTokenError(false);
 login.onsubmit = event => {
   event.preventDefault();
-  token = find('#token').value.trim();
+  setTokenError(false);
+  token = tokenInput.value.trim();
   login.reset();
   request();
 };
