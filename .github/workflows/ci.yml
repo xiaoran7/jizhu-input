@@ -264,7 +264,16 @@ jobs:
 
       - name: Build and test Windows TSF
         shell: pwsh
-        run: ./windows-tsf/build.ps1 -Test -TestWav windows-voice/test/fixture.wav
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'win-tsf-ci.log'
+          try {
+            ./windows-tsf/build.ps1 -Test -TestWav windows-voice/test/fixture.wav *>&1 | Tee-Object -FilePath $log
+          } catch {
+            $_ | Out-String | Add-Content -Path $log
+            $tail = (Get-Content -Path $log -Tail 30) -join '%0A'
+            Write-Output "::error::$tail"
+            throw
+          }
 
       - name: Build and test Windows voice
         shell: pwsh
