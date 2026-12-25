@@ -2,7 +2,6 @@
 
 #include <commctrl.h>
 #include <algorithm>
-#include <charconv>
 #include <string_view>
 #include <vector>
 
@@ -67,41 +66,6 @@ bool launchVoiceProcess(const std::wstring& options, HANDLE& commands, HANDLE& r
         if (worker) *worker = nullptr;
     }
     return ok;
-}
-
-bool parseSessionId(std::string_view token, uint64_t& out) {
-    if (token.empty()) return false;
-    uint64_t value = 0;
-    const auto* begin = token.data();
-    const auto* end = begin + token.size();
-    auto [ptr, ec] = std::from_chars(begin, end, value);
-    if (ec != std::errc{} || ptr != end || value == 0) return false;
-    out = value;
-    return true;
-}
-
-struct WorkerReply {
-    std::string_view verb;
-    uint64_t id = 0;
-    std::string_view payload;
-    bool fatal = false;
-};
-
-bool parseReply(std::string_view line, WorkerReply& out) {
-    if (line.starts_with("jizhu-windows-voice:") || line.starts_with("fatal ")) {
-        out = {line, 0, {}, true};
-        return true;
-    }
-    const auto sp1 = line.find(' ');
-    if (sp1 == std::string_view::npos) return false;
-    const auto verb = line.substr(0, sp1);
-    const auto rest = line.substr(sp1 + 1);
-    const auto sp2 = rest.find(' ');
-    const auto idToken = sp2 == std::string_view::npos ? rest : rest.substr(0, sp2);
-    uint64_t id = 0;
-    if (!parseSessionId(idToken, id)) return false;
-    out = {verb, id, sp2 == std::string_view::npos ? std::string_view{} : rest.substr(sp2 + 1), false};
-    return true;
 }
 
 std::size_t previous(const std::wstring& text, std::size_t position) {
@@ -293,71 +257,43 @@ void Dictation::poll() {
         return;
     }
     buffer_.append(bytes, read);
-    std::size_t end;
-    while ((end = buffer_.find('\n')) != std::string::npos) {
-        auto line = buffer_.substr(0, end);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        buffer_.erase(0, end + 1);
-        WorkerReply reply;
-        if (!parseReply(line, reply)) continue;
-        if (reply.fatal) {
-            error(L"听写失败，请检查麦克风、模型和同步设置", true);
-            return;
-        }
-        if (reply.id != session_) continue;
-        if (phase_ == Phase::saving) {
-            if (reply.verb == "saved") finishUtterance(false);
-            else error(L"文字已上屏，听写记录保存失败", false);
-            return;
-        } else if (reply.verb == "ready") {
-            if (phase_ == Phase::loading) {
-                phase_ = Phase::recording;
-                reusedWorker_ = false;
-            }
-        } else if (reply.verb == "partial" || reply.verb == "final") {
-            draft_ = wide(std::string(reply.payload));
+    const bool shouldDisplay = processDictationBuffer(
+        buffer_, phase_, session_, reusedWorker_,
+        [this](std::string_view payload, bool) {
+            draft_ = wide(std::string(payload));
             if (draft_.size() > kMaxDraft) {
                 if (!send("cancel " + std::to_string(session_) + "\n")) closeWorker();
                 error(L"听写过长，请分段重说", false);
-                return;
+                return false;
             }
             cursor_ = draft_.size();
-            if (reply.verb == "final") phase_ = Phase::editing;
-        } else if (reply.verb == "error") {
-            if (reply.payload.find("empty recognition result") != std::string_view::npos) {
-                error(L"没有听清，请重新听写", false);
-            } else {
-                error(L"听写失败，请检查麦克风、模型和同步设置", false);
+            return true;
+        },
+        [this]() { finishUtterance(false); },
+        [this](DictationErrorKind kind) {
+            switch (kind) {
+                case DictationErrorKind::fatal:
+                    error(L"听写失败，请检查麦克风、模型和同步设置", true);
+                    break;
+                case DictationErrorKind::saveFailed:
+                    error(L"文字已上屏，听写记录保存失败", false);
+                    break;
+                case DictationErrorKind::emptyRecognition:
+                    error(L"没有听清，请重新听写", false);
+                    break;
+                case DictationErrorKind::workerFailed:
+                    error(L"听写失败，请检查麦克风、模型和同步设置", false);
+                    break;
             }
-            return;
-        }
-    }
-    display();
+        });
+    if (shouldDisplay) display();
 }
 
 void Dictation::display() {
-    if (phase_ == Phase::loading) {
-        editor_.display(L"正在加载语音模型", L"Esc 取消");
-        return;
-    }
-    std::size_t begin = cursor_ > 50 ? cursor_ - 50 : 0;
-    if (begin && IS_LOW_SURROGATE(draft_[begin])) ++begin;
-    std::wstring text = begin ? L"…" : L"";
-    text += draft_.substr(begin, cursor_ - begin);
-    if (phase_ == Phase::editing) {
-        const std::size_t caret = text.size();
-        auto end = std::min(cursor_ + 50, draft_.size());
-        if (end < draft_.size() && IS_LOW_SURROGATE(draft_[end])) ++end;
-        text += draft_.substr(cursor_, end - cursor_);
-        if (end < draft_.size()) text += L"…";
-        editor_.display(text, retry_ ? L"上屏失败    Enter 重试    Esc 取消"
-                                    : L"← → 改稿    Enter 上屏    Esc 取消",
-                        caret);
-    } else {
-        if (text.empty()) text = L"正在听…";
-        editor_.display(text, phase_ == Phase::stopping ? L"正在识别…    Esc 取消"
-                                                       : L"Enter 说完了    Esc 取消");
-    }
+    if (!dictationPhaseVisible(phase_)) return;
+    const auto view = buildDictationDisplay(phase_, draft_, cursor_, retry_);
+    if (!view.visible) return;
+    editor_.display(view.status, view.hint, view.caret);
 }
 
 bool Dictation::accepts(WPARAM key) const {
