@@ -102,7 +102,7 @@ function createStagedIndexContext(rootDir) {
 function collectStagedJsFiles(rootDir, indexContext) {
   const output = execFileSync(
     'git',
-    ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRD'],
+    ['diff', '--cached', '--no-renames', '--name-only', '-z', '--diff-filter=ACMRD'],
     { cwd: rootDir }
   );
   const stagedPaths = output

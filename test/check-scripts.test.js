@@ -179,5 +179,28 @@ test('check-syntax.mjs --staged resolves package.json from index and re-checks t
     const pkgDeleteFail = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
     assert.notEqual(pkgDeleteFail.status, 0, 'staged deletion of nested package.json must re-check unmodified .js under it');
     assert.match(pkgDeleteFail.stderr, /cjs-sub\/helper\.js/);
+
+    // Case 4: Restore cjs-sub/package.json, then rename it to cjs-sub/renamed.json (git mv).
+    // Even with rename detection (R100), --staged must treat the old package.json path as changed
+    // and re-check unmodified cjs-sub/helper.js, which now inherits root type=module and fails.
+    execFileSync('git', ['reset', '--hard', 'HEAD'], { cwd: dir });
+    execFileSync('git', ['mv', 'cjs-sub/package.json', 'cjs-sub/renamed.json'], { cwd: dir });
+    const pkgRenameFail = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
+    assert.notEqual(pkgRenameFail.status, 0, 'staged rename of nested package.json must re-check unmodified .js under old dir');
+    assert.match(pkgRenameFail.stderr, /cjs-sub\/helper\.js/);
+
+    // Case 5: Move cjs-sub/package.json into esm-sub/package.json (git mv across directories).
+    // Both cjs-sub/helper.js (lost commonjs) and esm-sub/mod.js (gained commonjs) must be re-checked and fail.
+    execFileSync('git', ['reset', '--hard', 'HEAD'], { cwd: dir });
+    mkdirSync(path.join(dir, 'esm-sub'), { recursive: true });
+    writeFileSync(path.join(dir, 'esm-sub', 'mod.js'), 'export const value = 1;\n', 'utf8');
+    execFileSync('git', ['add', 'esm-sub/mod.js'], { cwd: dir });
+    execFileSync('git', ['commit', '-m', 'Add ESM subdirectory'], { cwd: dir });
+
+    execFileSync('git', ['mv', 'cjs-sub/package.json', 'esm-sub/package.json'], { cwd: dir });
+    const pkgMoveFail = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
+    assert.notEqual(pkgMoveFail.status, 0, 'staged move of package.json must re-check unmodified .js under both old and new dirs');
+    assert.match(pkgMoveFail.stderr, /cjs-sub\/helper\.js/);
+    assert.match(pkgMoveFail.stderr, /esm-sub\/mod\.js/);
   });
 });
