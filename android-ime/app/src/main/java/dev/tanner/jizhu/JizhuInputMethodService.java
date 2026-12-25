@@ -82,11 +82,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     private InputPolicy.FieldKey activeField;
     private boolean fieldChinese = true;
     private boolean passwordField;
-    private InputPolicy.NumericVariant numericVariant = InputPolicy.NumericVariant.NONE;
+    private InputPolicy.LayerState layer = InputPolicy.LayerState.DEFAULT;
     private InputPolicy.NumericVariant builtNumericVariant;
-    private boolean numericPad;
-    private boolean symbols;
-    private boolean moreSymbols;
     private boolean chineseSymbols;
     private boolean shift;
     private boolean locked;
@@ -148,12 +145,11 @@ public final class JizhuInputMethodService extends InputMethodService {
         activeField = nextField;
         boolean sameField = DictationState.isSameKnownField(previousField, nextField);
         boolean policyChanged = !nextPolicy.equals(previousPolicy);
-        numericVariant = InputPolicy.numericVariant(inputType);
+        layer = InputPolicy.LayerState.startInput(inputType);
         passwordField = policy.directOnly() && KeyTouch.isPasswordInputType(inputType);
         session = UUID.randomUUID().toString();
         selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
-        showingPanel = shift = locked = moreSymbols = symbols = false;
-        numericPad = numericVariant != InputPolicy.NumericVariant.NONE;
+        showingPanel = shift = locked = false;
         cancelKeyInteractions();
         if (DictationState.shouldCancelOnStartInput(restarting, policy.directOnly(), sameField)) {
             cancelVoice();
@@ -381,7 +377,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             if (row == 2) {
                 moreSymbolsKey = addTouchDownKey(line, "#+=", ImeLayout.SHIFT_KEY_WEIGHT, ACTION, false,
                         symbolRowResetters, v -> {
-                    moreSymbols = !moreSymbols;
+                    layer = layer.toggleMoreSymbols();
                     updateSymbolKeys();
                 });
             }
@@ -524,9 +520,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void exitNumericPad() {
-        numericPad = false;
-        symbols = false;
-        moreSymbols = false;
+        layer = layer.exitNumericPad();
         shift = locked;
         updateKeyboard();
         refresh();
@@ -548,7 +542,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (policy.directOnly() || !flushRaw()) return;
         fieldChinese = !fieldChinese;
         if (policy.persistsLanguagePreference()) preferChinese = fieldChinese;
-        symbols = moreSymbols = shift = locked = false;
+        layer = layer.resetToLetters();
+        shift = locked = false;
         reset();
         updateKeyboard();
     }
@@ -620,10 +615,11 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void updateSymbolKeys() {
         chineseSymbols = chineseMarks();
+        boolean more = layer.moreSymbols();
         String[] layout = chineseSymbols
-                ? (moreSymbols ? MORE_CHINESE_SYMBOLS : CHINESE_SYMBOLS)
-                : (moreSymbols ? MORE_SYMBOLS : SYMBOLS);
-        moreSymbolsKey.setText(moreSymbols ? "123" : "#+=");
+                ? (more ? MORE_CHINESE_SYMBOLS : CHINESE_SYMBOLS)
+                : (more ? MORE_SYMBOLS : SYMBOLS);
+        moreSymbolsKey.setText(more ? "123" : "#+=");
         for (int row = 0; row < symbolKeys.length; row++) {
             String chars = layout[row];
             Button[] buttons = symbolKeys[row];
@@ -643,31 +639,32 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void updateKeyboard() {
-        boolean showNumeric = numericPad && numericVariant != InputPolicy.NumericVariant.NONE;
+        boolean showNumeric = layer.showNumeric();
+        boolean showSymbols = layer.showSymbols();
         if (showNumeric) {
             if (letterRows.getVisibility() != View.GONE) cancelResetters(letterRowResetters);
             if (symbolRows.getVisibility() != View.GONE) cancelResetters(symbolRowResetters);
             if (controls.getVisibility() != View.GONE) cancelResetters(controlRowResetters);
-            if (builtNumericVariant != numericVariant) rebuildNumericRows(numericVariant);
+            if (builtNumericVariant != layer.variant()) rebuildNumericRows(layer.variant());
         } else {
             if (numericRows.getVisibility() != View.GONE) cancelResetters(numericRowResetters);
-            if (symbols && letterRows.getVisibility() != View.GONE) {
+            if (showSymbols && letterRows.getVisibility() != View.GONE) {
                 cancelResetters(letterRowResetters);
             }
-            if (!symbols && symbolRows.getVisibility() != View.GONE) {
+            if (!showSymbols && symbolRows.getVisibility() != View.GONE) {
                 cancelResetters(symbolRowResetters);
             }
         }
         numericRows.setVisibility(showNumeric ? View.VISIBLE : View.GONE);
-        letterRows.setVisibility(!showNumeric && !symbols ? View.VISIBLE : View.GONE);
-        symbolRows.setVisibility(!showNumeric && symbols ? View.VISIBLE : View.GONE);
+        letterRows.setVisibility(layer.showLetters() ? View.VISIBLE : View.GONE);
+        symbolRows.setVisibility(showSymbols ? View.VISIBLE : View.GONE);
         controls.setVisibility(showNumeric ? View.GONE : View.VISIBLE);
         dreamKey.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
         if (!showNumeric) {
-            if (symbols) updateSymbolKeys();
+            if (showSymbols) updateSymbolKeys();
             else updateShift();
         }
-        symbolsKey.setText(symbols ? "ABC" : "123");
+        symbolsKey.setText(showSymbols ? "ABC" : "123");
         langKey.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
         langKey.setText(languageLabel());
         updateControls();
@@ -773,9 +770,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void toggleSymbols() {
-        numericPad = false;
-        symbols = !symbols;
-        moreSymbols = false;
+        layer = layer.toggleSymbols();
         shift = locked;
         updateKeyboard();
         refresh();
@@ -1084,7 +1079,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         panel.root.setVisibility(showingPanel ? View.VISIBLE : View.GONE);
         toolbar.setVisibility(idle && !showingPanel ? View.VISIBLE : View.GONE);
         candidateStrip.begin(state, !idle && !showingPanel, chinese(), !pending.isEmpty());
-        if (symbols && chineseSymbols != chineseMarks()) updateSymbolKeys();
+        if (layer.showSymbols() && chineseSymbols != chineseMarks()) updateSymbolKeys();
         updateControls();
         if (recording != null) {
             candidateStrip.setPreeditText("离线听写", "");

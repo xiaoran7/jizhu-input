@@ -198,6 +198,71 @@ public class InputPolicyTest {
         }
     }
 
+    @Test public void numericLayerRoundTripsBetweenNumericPadLettersAnd123Key() {
+        int[] numericTypes = {
+                InputType.TYPE_CLASS_NUMBER,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_PHONE,
+                InputType.TYPE_CLASS_DATETIME
+        };
+        for (int inputType : numericTypes) {
+            InputPolicy.NumericVariant expectedVariant = InputPolicy.numericVariant(inputType);
+            InputPolicy.LayerState start = InputPolicy.LayerState.startInput(inputType);
+            assertEquals("inputType=" + inputType, expectedVariant, start.variant());
+            assertTrue("inputType=" + inputType, start.numericPad());
+            assertTrue("inputType=" + inputType, start.showNumeric());
+            assertFalse("inputType=" + inputType, start.symbols());
+            assertFalse("inputType=" + inputType, start.showSymbols());
+            assertFalse("inputType=" + inputType, start.showLetters());
+
+            // Tapping ABC exits dedicated numeric pad to the letter layer.
+            InputPolicy.LayerState afterAbc = start.exitNumericPad();
+            assertEquals(expectedVariant, afterAbc.variant());
+            assertFalse(afterAbc.numericPad());
+            assertFalse(afterAbc.showNumeric());
+            assertFalse(afterAbc.symbols());
+            assertFalse(afterAbc.showSymbols());
+            assertTrue(afterAbc.showLetters());
+
+            // Tapping 123 from the letter layer in the same numeric field restores numericPad and clears symbols.
+            InputPolicy.LayerState after123 = afterAbc.toggleSymbols();
+            assertEquals(expectedVariant, after123.variant());
+            assertTrue(after123.numericPad());
+            assertTrue(after123.showNumeric());
+            assertFalse(after123.symbols());
+            assertFalse(after123.showSymbols());
+            assertFalse(after123.moreSymbols());
+            assertFalse(after123.showLetters());
+
+            // Repeated ABC -> 123 round-trip stays consistent.
+            InputPolicy.LayerState secondRound = after123.exitNumericPad().toggleSymbols();
+            assertEquals(after123, secondRound);
+        }
+
+        // Non-numeric fields keep standard letters <-> symbols toggling via 123 / ABC.
+        InputPolicy.LayerState textStart = InputPolicy.LayerState.startInput(InputType.TYPE_CLASS_TEXT);
+        assertEquals(InputPolicy.NumericVariant.NONE, textStart.variant());
+        assertFalse(textStart.showNumeric());
+        assertTrue(textStart.showLetters());
+
+        InputPolicy.LayerState textSymbols = textStart.toggleSymbols();
+        assertFalse(textSymbols.numericPad());
+        assertFalse(textSymbols.showNumeric());
+        assertTrue(textSymbols.symbols());
+        assertTrue(textSymbols.showSymbols());
+        assertFalse(textSymbols.showLetters());
+
+        InputPolicy.LayerState textMore = textSymbols.toggleMoreSymbols();
+        assertTrue(textMore.moreSymbols());
+
+        InputPolicy.LayerState textBackToLetters = textMore.toggleSymbols();
+        assertFalse(textBackToLetters.numericPad());
+        assertFalse(textBackToLetters.symbols());
+        assertFalse(textBackToLetters.moreSymbols());
+        assertTrue(textBackToLetters.showLetters());
+    }
+
     @Test public void modeLabelDistinguishesDirectChineseEnglishAndPrivateNoLearning() {
         InputPolicy direct = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
         assertEquals("直接输入", direct.modeLabel(false, true, false));

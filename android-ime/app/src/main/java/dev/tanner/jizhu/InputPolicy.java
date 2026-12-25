@@ -21,6 +21,46 @@ record InputPolicy(Mode mode, boolean noLearning) {
         DATETIME
     }
 
+    record LayerState(NumericVariant variant, boolean numericPad, boolean symbols, boolean moreSymbols) {
+        static final LayerState DEFAULT = new LayerState(NumericVariant.NONE, false, false, false);
+
+        static LayerState startInput(int inputType) {
+            NumericVariant variant = numericVariant(inputType);
+            return new LayerState(variant, variant != NumericVariant.NONE, false, false);
+        }
+
+        boolean showNumeric() {
+            return numericPad && variant != null && variant != NumericVariant.NONE;
+        }
+
+        boolean showSymbols() {
+            return !showNumeric() && symbols;
+        }
+
+        boolean showLetters() {
+            return !showNumeric() && !symbols;
+        }
+
+        LayerState exitNumericPad() {
+            return new LayerState(variant, false, false, false);
+        }
+
+        LayerState toggleSymbols() {
+            if (variant != null && variant != NumericVariant.NONE && !numericPad && !symbols) {
+                return new LayerState(variant, true, false, false);
+            }
+            return new LayerState(variant, false, !symbols, false);
+        }
+
+        LayerState toggleMoreSymbols() {
+            return new LayerState(variant, numericPad, symbols, !moreSymbols);
+        }
+
+        LayerState resetToLetters() {
+            return new LayerState(variant, false, false, false);
+        }
+    }
+
     record FieldKey(String packageName, int fieldId, String fieldName) {
         static FieldKey of(EditorInfo info) {
             if (info == null) return null;
