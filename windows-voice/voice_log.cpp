@@ -192,8 +192,7 @@ bool isGuid(std::string_view value) {
     return true;
 }
 
-std::optional<std::string_view> extractSessionId(std::string_view line) {
-    constexpr std::string_view key = "\"session_id\":\"";
+std::optional<std::string_view> extractGuidField(std::string_view line, std::string_view key) {
     std::size_t pos = 0;
     while ((pos = line.find(key, pos)) != std::string_view::npos) {
         if (pos > 0 && line[pos - 1] == '\\') {
@@ -208,6 +207,19 @@ std::optional<std::string_view> extractSessionId(std::string_view line) {
         pos += key.size();
     }
     return std::nullopt;
+}
+
+std::optional<std::string_view> extractSessionId(std::string_view line) {
+    return extractGuidField(line, "\"session_id\":\"");
+}
+
+std::optional<std::string_view> extractEventId(std::string_view line) {
+    return extractGuidField(line, "\"event_id\":\"");
+}
+
+std::string checkpointKey(const std::string& server, const InputSettings* typing) {
+    if (!typing) return server;
+    return server + "|pinyin=" + (typing->pinyin ? "1" : "0") + "&english=" + (typing->english ? "1" : "0");
 }
 
 json loadOffsets(const fs::path& path, bool& corrupt) {
@@ -229,7 +241,7 @@ json loadOffsets(const fs::path& path, bool& corrupt) {
 
 void saveOffsets(const fs::path& path, const json& offsets) {
     const std::string data = offsets.dump() + '\n';
-    const auto temp = path.parent_path() / ("voice-sync-offsets." + guid() + ".tmp");
+    const auto temp = path.parent_path() / (path.stem().string() + "." + guid() + ".tmp");
     HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                               FILE_FLAG_WRITE_THROUGH, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
@@ -256,8 +268,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     const auto folder = localFolder();
     const auto ledger = folder / (typing ? "input-events.ndjson" : "voice-events.ndjson");
     const auto receipts = folder / (typing ? "input-uploaded.ids" : "voice-uploaded.ids");
-    const bool useCheckpoint = !typing;
-    const auto offsetsPath = folder / "voice-sync-offsets.json";
+    const auto offsetsPath = folder / (typing ? "input-sync-offsets.json" : "voice-sync-offsets.json");
     if (!fs::exists(ledger)) return Result::delivered;
 
     // One sender per ledger. Wait before reading receipts and release the
@@ -270,38 +281,28 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &offset))
         throw std::runtime_error("cannot lock pending uploads");
 
-    std::unordered_set<std::string, StringHash, std::equal_to<>> delivered;
-    std::string line;
-    if (fs::exists(receipts)) {
-        std::ifstream input(receipts);
-        if (!input) throw std::runtime_error("cannot read upload receipts");
-        while (std::getline(input, line)) delivered.insert(line);
-        if (input.bad()) throw std::runtime_error("cannot read upload receipts");
-    }
-
     const auto server = utf8(destination.server);
+    const auto offsetKey = checkpointKey(server, typing);
     bool offsetsCorrupt = false;
-    json offsets = useCheckpoint ? loadOffsets(offsetsPath, offsetsCorrupt) : json::object();
+    json offsets = loadOffsets(offsetsPath, offsetsCorrupt);
     std::uint64_t storedOffset = 0;
     bool hadStoredOffset = false;
-    if (useCheckpoint) {
-        if (const auto it = offsets.find(server); it != offsets.end()) {
-            if (it->is_number_unsigned()) {
-                storedOffset = it->get<std::uint64_t>();
-                hadStoredOffset = true;
-            } else if (it->is_number_integer() && it->get<std::int64_t>() >= 0) {
-                storedOffset = static_cast<std::uint64_t>(it->get<std::int64_t>());
-                hadStoredOffset = true;
-            } else {
-                offsetsCorrupt = true;
-            }
+    if (const auto it = offsets.find(offsetKey); it != offsets.end()) {
+        if (it->is_number_unsigned()) {
+            storedOffset = it->get<std::uint64_t>();
+            hadStoredOffset = true;
+        } else if (it->is_number_integer() && it->get<std::int64_t>() >= 0) {
+            storedOffset = static_cast<std::uint64_t>(it->get<std::int64_t>());
+            hadStoredOffset = true;
+        } else {
+            offsetsCorrupt = true;
         }
     }
 
     std::ifstream input(ledger, std::ios::binary);
     if (!input) throw std::runtime_error("cannot read voice ledger");
     std::uint64_t startOffset = 0;
-    if (useCheckpoint && storedOffset > 0 &&
+    if (storedOffset > 0 &&
         storedOffset <= static_cast<std::uint64_t>((std::numeric_limits<std::streamoff>::max)())) {
         std::error_code sizeError;
         const auto fileSize = fs::file_size(ledger, sizeError);
@@ -317,26 +318,42 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
         }
     }
 
+    bool receiptsLoaded = false;
+    std::unordered_set<std::string, StringHash, std::equal_to<>> delivered;
+    auto ensureReceiptsLoaded = [&]() {
+        if (receiptsLoaded) return;
+        receiptsLoaded = true;
+        if (fs::exists(receipts)) {
+            std::ifstream receiptInput(receipts);
+            if (!receiptInput) throw std::runtime_error("cannot read upload receipts");
+            std::string receiptLine;
+            while (std::getline(receiptInput, receiptLine)) delivered.insert(receiptLine);
+            if (receiptInput.bad()) throw std::runtime_error("cannot read upload receipts");
+        }
+    };
+    if (startOffset == 0) ensureReceiptsLoaded();
+
     std::uint64_t lineStart = startOffset;
     std::uint64_t contiguousOffset = startOffset;
     bool contiguous = true;
     auto persistOffset = [&]() {
-        if (useCheckpoint &&
-            (offsetsCorrupt || (hadStoredOffset ? contiguousOffset != storedOffset : contiguousOffset > 0))) {
-            offsets[server] = contiguousOffset;
+        if (offsetsCorrupt || (hadStoredOffset ? contiguousOffset != storedOffset : contiguousOffset > 0)) {
+            offsets[offsetKey] = contiguousOffset;
             saveOffsets(offsetsPath, offsets);
         }
     };
 
     std::unique_ptr<Upload> upload;
     auto outcome = Result::delivered;
+    std::string line;
     while (std::getline(input, line)) {
         if (input.eof()) break;  // A concurrent append has not finished its line.
         const std::uint64_t nextOffset = lineStart + line.size() + 1;
         lineStart = nextOffset;
 
-        if (useCheckpoint) {
-            if (const auto fastId = extractSessionId(line); fastId && delivered.contains(*fastId)) {
+        if (!delivered.empty()) {
+            const auto fastId = typing ? extractEventId(line) : extractSessionId(line);
+            if (fastId && delivered.contains(*fastId)) {
                 if (contiguous) contiguousOffset = nextOffset;
                 continue;
             }
@@ -346,6 +363,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
         if (bundle.is_discarded()) {
             outcome = Result::rejected;
             contiguous = false;
+            ensureReceiptsLoaded();
             continue;
         }
         if (!bundle.contains("sync_server") || bundle["sync_server"] != server) {
@@ -359,12 +377,20 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
                 continue;
             }
             if (typing) {
-                if (bundle.at("event_type") != "candidate_accepted") continue;
-                const auto& payload = bundle.at("payload");
-                if (payload.at("kind") == "english") {
-                    if (!typing->english || bundle.at("language") != "en-US" ||
-                        payload.at("candidate") == payload.at("input")) continue;
-                } else if (!typing->pinyin || bundle.at("language") != "zh-CN") continue;
+                bool eligible = bundle.at("event_type") == "candidate_accepted";
+                if (eligible) {
+                    const auto& payload = bundle.at("payload");
+                    if (payload.at("kind") == "english") {
+                        eligible = typing->english && bundle.at("language") == "en-US" &&
+                                   payload.at("candidate") != payload.at("input");
+                    } else {
+                        eligible = typing->pinyin && bundle.at("language") == "zh-CN";
+                    }
+                }
+                if (!eligible) {
+                    if (contiguous) contiguousOffset = nextOffset;
+                    continue;
+                }
             }
             if (!upload) upload = std::make_unique<Upload>(destination);
             auto result = typing ? upload->sendInput(bundle) : upload->send(bundle);
@@ -379,10 +405,12 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
             } else {
                 outcome = result;
                 contiguous = false;
+                ensureReceiptsLoaded();
             }
         } catch (const json::exception&) {
             outcome = Result::rejected;
             contiguous = false;
+            ensureReceiptsLoaded();
         }
     }
     if (input.bad()) throw std::runtime_error("cannot read voice record");

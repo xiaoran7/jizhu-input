@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Windows 文字选词同步在 `windows-voice/voice_log.cpp` 的 `deliverPending` 中启用独立于 `voice-sync-offsets.json` 的原子字节偏移检查点 `input-sync-offsets.json`（按规范化服务地址与当前 `pinyin`/`english` 同步开关组合分键，启用先前关闭的语种时自动从文件头回退重扫并依据 `input-uploaded.ids` 去重），在稳态增量轮询时校验文件大小与前导换行符后直接定位并跳过全量加载 `input-uploaded.ids`，仅在文件头扫描、回退或遇到坏行/被拒行钉住时加载回执并通过轻量 `event_id` GUID 提取跳过已上传记录；对不匹配当前过滤条件或属于其他服务的行推进连续偏移，并在 `windows-voice/verify.mjs` 补充检查点持久化、英文开关切换重扫、截断/损坏/非换行边界回退与坏行钉住回归测试。
 - README 新增英文项目简介、平台与离线输入能力说明及构建入口索引，保留现有中文操作说明、架构和第三方署名。
 - 新增 `.github/workflows/ci.yml` Node 24 GitHub Actions 工作流（在 `pull_request` 与 `main` 分支 `push` 时运行 `node-ci` 作业，固定 Action 完整提交 SHA、配置只读 `contents: read` 权限与并发取消策略）；扩展 `package.json` 中的 `npm run check` 以检查 `src/`、`test/`、`input-core/prepare.mjs` 和 `windows-voice/verify.mjs` 下的全部 `.js`/`.mjs` 文件，并在 `AGENTS.md` 补充本地 Node 24 验证命令（`npm run check` 与 `npm test`）。
 - Android 输入法新增包内私有 `WindowInsetsHelper`，按运行时 SDK 级别分流窗口边距与系统栏外观：`MainActivity` 在 API 30+ 通过 `WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()` 读取四边边距（避免 Android 15+ 强制 edge-to-edge 下横屏侧边挖孔遮挡设置页内容），`JizhuInputMethodService` 在 API 30+ 改用 `WindowInsetsController.setSystemBarsAppearance`（视图未挂载时回退至 IME 窗口控制器或一次性挂载监听）替代无条件 `setSystemUiVisibility`，所有 `getSystemWindowInset*()` 与旧系统栏着色调用均收敛至对应旧版 API 分支并移出 `values/themes.xml` 中已废弃的 `android:statusBarColor`/`android:navigationBarColor`，同时补充 `WindowInsetsHelperTest` 单元测试。
