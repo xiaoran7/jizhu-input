@@ -25,6 +25,14 @@ final class ImeLayout {
     static final float SPACE_KEY_WEIGHT = 2.38f;
     static final float DREAM_KEY_WEIGHT = 1.0f;
     static final float ENTER_KEY_WEIGHT = 1.45f;
+    static final int NUMERIC_ROWS = 4;
+    static final int NUMERIC_PIN_COLUMNS = 3;
+    static final int NUMERIC_STANDARD_COLUMNS = 4;
+    static final int NUMERIC_EXTENDED_COLUMNS = 5;
+    static final float NUMERIC_EQUAL_KEY_WEIGHT = 1.0f;
+    static final float NUMERIC_AUX_KEY_WEIGHT = 0.85f;
+    static final float NUMERIC_DIGIT_KEY_WEIGHT = 1.0f;
+    static final float NUMERIC_ACTION_KEY_WEIGHT = 1.15f;
     static final float MIN_IME_FONT_SCALE = 0.85f;
     static final float MAX_IME_FONT_SCALE = 1.20f;
     static final float MAX_TEXT_TO_CONTAINER_RATIO = 0.65f;
@@ -82,6 +90,42 @@ final class ImeLayout {
     static float controlKeyWidthDp(int screenWidthDp, boolean direct, float keyWeight) {
         int keyCount = direct ? 5 : 7;
         return keyWidthDp(screenWidthDp, 0, keyCount, keyWeight, controlRowTotalWeight(direct));
+    }
+
+    static int numericColumnCount(InputPolicy.NumericVariant variant) {
+        if (variant == null || variant == InputPolicy.NumericVariant.NONE) return 0;
+        return switch (variant) {
+            case PIN -> NUMERIC_PIN_COLUMNS;
+            case PHONE, DATETIME -> NUMERIC_EXTENDED_COLUMNS;
+            default -> NUMERIC_STANDARD_COLUMNS;
+        };
+    }
+
+    static float numericRowTotalWeight(InputPolicy.NumericVariant variant) {
+        int cols = numericColumnCount(variant);
+        if (cols == NUMERIC_EXTENDED_COLUMNS) {
+            return NUMERIC_AUX_KEY_WEIGHT + 3 * NUMERIC_DIGIT_KEY_WEIGHT + NUMERIC_ACTION_KEY_WEIGHT;
+        }
+        return cols * NUMERIC_EQUAL_KEY_WEIGHT;
+    }
+
+    static float numericKeyWidthDp(int screenWidthDp, InputPolicy.NumericVariant variant, float keyWeight) {
+        int cols = numericColumnCount(variant);
+        float totalWeight = numericRowTotalWeight(variant);
+        if (cols <= 0 || totalWeight <= 0f) return 0f;
+        return keyWidthDp(screenWidthDp, 0, cols, keyWeight, totalWeight);
+    }
+
+    static float numericMinKeyWidthDp(int screenWidthDp, InputPolicy.NumericVariant variant) {
+        int cols = numericColumnCount(variant);
+        if (cols <= 0) return 0f;
+        float minWeight = cols == NUMERIC_EXTENDED_COLUMNS ? NUMERIC_AUX_KEY_WEIGHT : NUMERIC_EQUAL_KEY_WEIGHT;
+        return numericKeyWidthDp(screenWidthDp, variant, minWeight);
+    }
+
+    static int numericTotalKeyboardHeightDp(boolean landscape, int screenHeightDp) {
+        return toolbarHeightDp(landscape) + KEYBOARD_VERTICAL_MARGIN_DP
+                + NUMERIC_ROWS * keyHeightDp(landscape, screenHeightDp);
     }
 
     static String hints(boolean chinese) {

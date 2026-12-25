@@ -179,6 +179,58 @@ public class ImeLayoutTest {
         assertTrue(ImeLayout.controlKeyWidthDp(360, true, ImeLayout.SPACE_KEY_WEIGHT) > space);
     }
 
+    @Test public void numericKeypadMeetsPortraitTouchTargetsAndLandscapeHeightBudget() {
+        assertEquals(0, ImeLayout.numericColumnCount(null));
+        assertEquals(0, ImeLayout.numericColumnCount(InputPolicy.NumericVariant.NONE));
+        assertEquals(0f, ImeLayout.numericMinKeyWidthDp(360, InputPolicy.NumericVariant.NONE), 0.001f);
+
+        assertEquals(3, ImeLayout.numericColumnCount(InputPolicy.NumericVariant.PIN));
+        assertEquals(113.33f, ImeLayout.numericMinKeyWidthDp(360, InputPolicy.NumericVariant.PIN), 0.05f);
+
+        InputPolicy.NumericVariant[] standardVariants = {
+                InputPolicy.NumericVariant.NUMBER,
+                InputPolicy.NumericVariant.NUMBER_DECIMAL,
+                InputPolicy.NumericVariant.NUMBER_SIGNED,
+                InputPolicy.NumericVariant.NUMBER_SIGNED_DECIMAL
+        };
+        for (InputPolicy.NumericVariant variant : standardVariants) {
+            assertEquals(4, ImeLayout.numericColumnCount(variant));
+            assertEquals(4.0f, ImeLayout.numericRowTotalWeight(variant), 0.0001f);
+            assertEquals(84.0f, ImeLayout.numericMinKeyWidthDp(360, variant), 0.01f);
+        }
+
+        InputPolicy.NumericVariant[] extendedVariants = {
+                InputPolicy.NumericVariant.PHONE,
+                InputPolicy.NumericVariant.DATETIME
+        };
+        for (InputPolicy.NumericVariant variant : extendedVariants) {
+            assertEquals(5, ImeLayout.numericColumnCount(variant));
+            assertEquals(5.0f, ImeLayout.numericRowTotalWeight(variant), 0.0001f);
+            float auxWidth = ImeLayout.numericKeyWidthDp(360, variant, ImeLayout.NUMERIC_AUX_KEY_WEIGHT);
+            float digitWidth = ImeLayout.numericKeyWidthDp(360, variant, ImeLayout.NUMERIC_DIGIT_KEY_WEIGHT);
+            float actionWidth = ImeLayout.numericKeyWidthDp(360, variant, ImeLayout.NUMERIC_ACTION_KEY_WEIGHT);
+            assertEquals(56.44f, auxWidth, 0.05f);
+            assertEquals(66.40f, digitWidth, 0.05f);
+            assertEquals(76.36f, actionWidth, 0.05f);
+            assertEquals(auxWidth, ImeLayout.numericMinKeyWidthDp(360, variant), 0.001f);
+        }
+
+        for (InputPolicy.NumericVariant variant : InputPolicy.NumericVariant.values()) {
+            if (variant == InputPolicy.NumericVariant.NONE) continue;
+            assertTrue("variant " + variant + " must meet 48dp touch target width on 360dp phone",
+                    ImeLayout.numericMinKeyWidthDp(360, variant) >= ImeLayout.MIN_TOUCH_TARGET_DP);
+        }
+        assertTrue("portrait key height must meet 48dp touch target",
+                ImeLayout.keyHeightDp(false, 800) >= ImeLayout.MIN_TOUCH_TARGET_DP);
+
+        assertEquals(ImeLayout.totalKeyboardHeightDp(false, 800),
+                ImeLayout.numericTotalKeyboardHeightDp(false, 800));
+        int landscape360 = ImeLayout.numericTotalKeyboardHeightDp(true, 360);
+        assertEquals(ImeLayout.totalKeyboardHeightDp(true, 360), landscape360);
+        assertTrue("360dp landscape numeric keypad height must stay within 65% budget",
+                landscape360 <= (int) (360 * ImeLayout.LANDSCAPE_MAX_KEYBOARD_RATIO));
+    }
+
     @Test public void boundedTextSizePreventsClippingAcrossAllAuditedSurfacesFrom1xTo2x() {
         float[] fontScales = {1.00f, 1.15f, 1.30f, 1.50f, 1.75f, 2.00f};
         float robotoLineHeight = 1.33f;
