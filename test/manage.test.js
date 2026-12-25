@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 
-const manageSource = fs.readFileSync(path.resolve('src/web/manage.js'), 'utf8');
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MANAGE_JS = fs.readFileSync(path.join(__dirname, '..', 'src', 'web', 'manage.js'), 'utf8');
 
 function deferred() {
   let resolve;
@@ -16,106 +18,99 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function flushMicrotasks(turns = 6) {
-  for (let i = 0; i < turns; i += 1) {
+async function flushMicrotasks(turns = 8) {
+  for (let i = 0; i < turns; i++) {
     await Promise.resolve();
   }
 }
 
-function createManageHarness(fetchImpl) {
-  const attributesMap = new WeakMap();
-
-  class StubElement {
-    constructor(tagName, id = '') {
-      this.tagName = tagName.toUpperCase();
-      this.id = id;
-      this.hidden = false;
-      this.disabled = false;
-      this.checked = false;
-      this.value = '';
-      this.textContent = '';
-      this.className = '';
-      this.title = '';
-      this.innerHTML = '';
-      this.type = '';
-      this.colSpan = 1;
-      this.dataset = {};
-      this.children = [];
-      this.parent = null;
-      this.isConnected = true;
-      this.onclick = null;
-      this.onchange = null;
-      this.oninput = null;
-      this.onsubmit = null;
-      attributesMap.set(this, new Map());
-    }
-
+function createElement(tag, id = '', docRef = null) {
+  const attributes = new Map();
+  const children = [];
+  const element = {
+    tagName: tag.toUpperCase(),
+    id,
+    type: '',
+    className: '',
+    title: '',
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    hidden: false,
+    disabled: false,
+    checked: false,
+    colSpan: 1,
+    dataset: {},
+    isConnected: true,
+    parentNode: null,
+    children,
+    onclick: null,
+    onchange: null,
+    oninput: null,
+    onsubmit: null,
+    focused: false,
     setAttribute(name, value) {
-      attributesMap.get(this).set(name, String(value));
-    }
-
+      attributes.set(name, String(value));
+    },
     getAttribute(name) {
-      return attributesMap.get(this).get(name) ?? null;
-    }
-
+      return attributes.has(name) ? attributes.get(name) : null;
+    },
     removeAttribute(name) {
-      attributesMap.get(this).delete(name);
-    }
-
+      attributes.delete(name);
+    },
     append(...nodes) {
       for (const node of nodes) {
-        if (node instanceof StubElement) {
-          node.parent = this;
-          this.children.push(node);
-        } else {
-          this.textContent += String(node);
+        if (node && typeof node === 'object') {
+          node.parentNode = element;
+          node.isConnected = element.isConnected;
         }
+        children.push(node);
       }
-    }
-
+    },
     replaceChildren(...nodes) {
-      for (const child of this.children) child.parent = null;
-      this.children = [];
-      this.textContent = '';
-      this.append(...nodes);
-    }
-
+      const disconnect = node => {
+        if (!node || typeof node !== 'object') return;
+        node.isConnected = false;
+        if (docRef && docRef.activeElement === node) docRef.activeElement = docRef.body;
+        if (Array.isArray(node.children)) {
+          for (const child of node.children) disconnect(child);
+        }
+      };
+      for (const child of children) {
+        if (child && typeof child === 'object') child.parentNode = null;
+        disconnect(child);
+      }
+      children.length = 0;
+      element.textContent = '';
+      element.append(...nodes);
+    },
     insertRow() {
-      const row = new StubElement('tr');
-      row.parent = this;
-      this.children.push(row);
+      const row = createElement('tr', '', docRef);
+      row.cells = [];
+      row.insertCell = () => {
+        const cell = createElement('td', '', docRef);
+        row.cells.push(cell);
+        row.append(cell);
+        return cell;
+      };
+      element.append(row);
       return row;
-    }
-
-    insertCell() {
-      const cell = new StubElement('td');
-      cell.parent = this;
-      this.children.push(cell);
-      return cell;
-    }
-
-    reset() {
-      if (this.id === 'login') elements.token.value = '';
-    }
-
-    focus() {
-      document.activeElement = this;
-    }
-
+    },
     closest(selector) {
-      if (selector !== '[hidden]') return null;
-      let cur = this;
-      while (cur) {
-        if (cur.hidden) return cur;
-        cur = cur.parent;
+      let current = element;
+      while (current) {
+        if (selector === '[hidden]' && current.hidden) return current;
+        if (selector.startsWith('#') && current.id === selector.slice(1)) return current;
+        current = current.parentNode;
       }
       return null;
-    }
-
+    },
     querySelectorAll(selector) {
       const matches = [];
       const visit = node => {
+        if (!node || !Array.isArray(node.children)) return;
         for (const child of node.children) {
+          if (!child || typeof child !== 'object') continue;
           if (selector === 'input[role="switch"]' && child.tagName === 'INPUT' && child.getAttribute('role') === 'switch') {
             matches.push(child);
           } else if (selector === 'button[data-habit-index]' && child.tagName === 'BUTTON' && child.dataset.habitIndex !== undefined) {
@@ -124,317 +119,603 @@ function createManageHarness(fetchImpl) {
           visit(child);
         }
       };
-      visit(this);
+      visit(element);
       return matches;
+    },
+    reset() {
+      if (element.id === 'login' && element._tokenInput) {
+        element._tokenInput.value = '';
+      }
+    },
+    focus() {
+      element.focused = true;
+      if (docRef) docRef.activeElement = element;
     }
-  }
-
-  const elements = {
-    body: new StubElement('body'),
-    documentElement: new StubElement('html'),
-    login: new StubElement('form', 'login'),
-    token: new StubElement('input', 'token'),
-    nav: new StubElement('nav'),
-    actions: new StubElement('div', 'actions'),
-    dashboard: new StubElement('main', 'dashboard'),
-    auto: new StubElement('input', 'auto'),
-    run: new StubElement('button', 'run'),
-    refresh: new StubElement('button', 'refresh'),
-    logout: new StubElement('button', 'logout'),
-    message: new StubElement('p', 'message'),
-    summary: new StubElement('p', 'summary'),
-    date: new StubElement('span', 'date'),
-    devices: new StubElement('tbody', 'devices'),
-    habits: new StubElement('tbody', 'habits'),
-    habitsHeading: new StubElement('h2', 'habits-heading'),
-    devicesHeading: new StubElement('h2', 'devices-heading')
   };
+  return element;
+}
 
-  elements.token.parent = elements.login;
-  elements.nav.hidden = true;
-  elements.actions.hidden = true;
-  elements.dashboard.hidden = true;
-  elements.auto.parent = elements.actions;
-  elements.run.parent = elements.actions;
-  elements.refresh.parent = elements.nav;
-  elements.logout.parent = elements.nav;
-  elements.summary.parent = elements.dashboard;
-  elements.date.parent = elements.dashboard;
-  elements.devices.parent = elements.dashboard;
-  elements.habits.parent = elements.dashboard;
-  elements.habitsHeading.parent = elements.dashboard;
-  elements.devicesHeading.parent = elements.dashboard;
-  elements.run.textContent = '立即总结';
-
-  const selectorMap = {
-    '#login': elements.login,
-    '#token': elements.token,
-    nav: elements.nav,
-    '#actions': elements.actions,
-    '#dashboard': elements.dashboard,
-    '#auto': elements.auto,
-    '#run': elements.run,
-    '#refresh': elements.refresh,
-    '#logout': elements.logout,
-    '#message': elements.message,
-    '#summary': elements.summary,
-    '#date': elements.date,
-    '#devices': elements.devices,
-    '#habits': elements.habits,
-    '#habits-heading': elements.habitsHeading,
-    '#devices-heading': elements.devicesHeading
+function createManageHarness({ initialStorage = {}, fetchImpl }) {
+  const storageMap = new Map(Object.entries(initialStorage));
+  const sessionStorage = {
+    getItem(key) {
+      return storageMap.has(key) ? storageMap.get(key) : null;
+    },
+    setItem(key, value) {
+      storageMap.set(key, String(value));
+    },
+    removeItem(key) {
+      storageMap.delete(key);
+    }
   };
 
   const document = {
-    body: elements.body,
-    documentElement: elements.documentElement,
-    activeElement: elements.token,
-    querySelector: selector => selectorMap[selector] ?? null,
-    createElement: tag => new StubElement(tag)
+    body: null,
+    documentElement: null,
+    activeElement: null,
+    querySelector(selector) {
+      const el = elements.get(selector);
+      if (!el) throw new Error('Unknown selector: ' + selector);
+      return el;
+    },
+    createElement(tag) {
+      return createElement(tag, '', document);
+    }
   };
 
-  const context = vm.createContext({
+  document.body = createElement('body', '', document);
+  document.documentElement = createElement('html', '', document);
+
+  const elements = new Map([
+    ['#login', createElement('form', 'login', document)],
+    ['#token', createElement('input', 'token', document)],
+    ['#connect', createElement('button', 'connect', document)],
+    ['nav', createElement('nav', '', document)],
+    ['#refresh', createElement('button', 'refresh', document)],
+    ['#logout', createElement('button', 'logout', document)],
+    ['#actions', createElement('div', 'actions', document)],
+    ['#auto', createElement('input', 'auto', document)],
+    ['#run', createElement('button', 'run', document)],
+    ['#message', createElement('p', 'message', document)],
+    ['#status', createElement('p', 'status', document)],
+    ['#dashboard', createElement('div', 'dashboard', document)],
+    ['#summary', createElement('span', 'summary', document)],
+    ['#date', createElement('time', 'date', document)],
+    ['#habits-heading', createElement('h2', 'habits-heading', document)],
+    ['#devices-heading', createElement('h2', 'devices-heading', document)],
+    ['#undo-banner', createElement('div', 'undo-banner', document)],
+    ['#undo-text', createElement('span', 'undo-text', document)],
+    ['#undo-btn', createElement('button', 'undo-btn', document)],
+    ['#habits', createElement('tbody', 'habits', document)],
+    ['#devices', createElement('tbody', 'devices', document)]
+  ]);
+
+  elements.get('#login')._tokenInput = elements.get('#token');
+  elements.get('#token').parentNode = elements.get('#login');
+  elements.get('#connect').parentNode = elements.get('#login');
+  elements.get('#refresh').parentNode = elements.get('nav');
+  elements.get('#logout').parentNode = elements.get('nav');
+  elements.get('#auto').parentNode = elements.get('#actions');
+  elements.get('#run').parentNode = elements.get('#actions');
+  elements.get('#summary').parentNode = elements.get('#dashboard');
+  elements.get('#date').parentNode = elements.get('#dashboard');
+  elements.get('#habits-heading').parentNode = elements.get('#dashboard');
+  elements.get('#devices-heading').parentNode = elements.get('#dashboard');
+  elements.get('#undo-banner').parentNode = elements.get('#dashboard');
+  elements.get('#undo-text').parentNode = elements.get('#undo-banner');
+  elements.get('#undo-btn').parentNode = elements.get('#undo-banner');
+  elements.get('#habits').parentNode = elements.get('#dashboard');
+  elements.get('#devices').parentNode = elements.get('#dashboard');
+
+  elements.get('nav').hidden = true;
+  elements.get('#actions').hidden = true;
+  elements.get('#dashboard').hidden = true;
+  elements.get('#status').hidden = true;
+  elements.get('#undo-banner').hidden = true;
+  document.activeElement = elements.get('#token');
+
+  const timers = new Set();
+  const context = {
     document,
+    window: { sessionStorage },
     fetch: fetchImpl,
     AbortController,
+    setInterval(fn, ms) {
+      const id = { fn, ms };
+      timers.add(id);
+      return id;
+    },
+    clearInterval(id) {
+      timers.delete(id);
+    },
     Date,
+    Promise,
+    JSON,
+    Math,
+    Boolean,
     Number,
-    String
-  });
-  vm.runInContext(manageSource, context, { filename: 'src/web/manage.js' });
+    String,
+    Error,
+    console
+  };
+
+  vm.runInNewContext(MANAGE_JS, context, { filename: 'src/web/manage.js' });
 
   return {
     document,
     elements,
+    storageMap,
+    timers,
     submitLogin(tokenValue) {
-      elements.token.value = tokenValue;
-      elements.login.onsubmit({ preventDefault() {} });
+      elements.get('#token').value = tokenValue;
+      elements.get('#login').onsubmit({ preventDefault() {} });
+    },
+    clickLogout() {
+      elements.get('#logout').onclick();
+    },
+    clickRefresh() {
+      elements.get('#refresh').onclick();
     }
   };
 }
 
-function dashboardPayload(summary, extra = {}) {
+function jsonResponse(payload, { status = 200, ok = status >= 200 && status < 300, jsonPromise } = {}) {
   return {
-    configured: true,
-    automatic: true,
-    running: false,
-    summary,
-    generated_ms: 1700000000000,
-    habits: [{ spelling: 'jizhu', text: '机杼', count: 5 }],
-    devices: [{ device_id: 'windows-123456', last_seen_ms: 1700000000000, enabled: true }],
-    ...extra
+    status,
+    ok,
+    headers: {
+      get(name) {
+        return name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null;
+      }
+    },
+    json() {
+      return jsonPromise || Promise.resolve(payload);
+    }
   };
 }
 
-test('manage.js ignores stale 200 response headers resolved after logout during in-flight request', async () => {
-  const calls = [];
-  const harness = createManageHarness((url, options) => {
-    const req = deferred();
-    calls.push({ url, options, req });
-    return req.promise;
+function makeSnapshot(label, overrides = {}) {
+  return {
+    configured: true,
+    automatic: false,
+    running: false,
+    error: '',
+    summary: `Summary ${label}`,
+    generated_ms: 1_766_230_215_860,
+    habits: [{ spelling: `sp_${label}`, text: `词_${label}`, kind: 'zh', count: 5 }],
+    devices: [{ device_id: `windows-${label}`, last_seen_ms: 1_766_230_215_860, enabled: true }],
+    ...overrides
+  };
+}
+
+test('delayed response.json() resolving after logout does not re-render logged-out session', async () => {
+  const delayedBody = deferred();
+  const signals = [];
+  let callIndex = 0;
+
+  const harness = createManageHarness({
+    fetchImpl(_url, init) {
+      signals.push(init.signal);
+      callIndex++;
+      if (callIndex === 1) {
+        return Promise.resolve(jsonResponse(makeSnapshot('A')));
+      }
+      return Promise.resolve(jsonResponse(null, { jsonPromise: delayedBody.promise }));
+    }
   });
 
-  // Initial login succeeds
-  harness.submitLogin('token-session-a');
-  assert.equal(calls.length, 1);
-  calls[0].req.resolve({
-    status: 200,
-    ok: true,
-    json: async () => dashboardPayload('Session A initial')
-  });
-  await flushMicrotasks();
-  assert.equal(harness.elements.login.hidden, true);
-  assert.equal(harness.elements.summary.textContent, 'Session A initial');
-
-  // Start a slow dashboard refresh request
-  harness.elements.refresh.focus();
-  harness.elements.refresh.onclick();
-  assert.equal(calls.length, 2);
-  assert.equal(harness.elements.dashboard.getAttribute('aria-busy'), 'true');
-  assert.equal(calls[1].options.signal.aborted, false);
-
-  // User clicks logout while the refresh request is still in flight
-  harness.elements.logout.onclick();
-  assert.equal(calls[1].options.signal.aborted, true);
-  assert.equal(harness.elements.login.hidden, false);
-  assert.equal(harness.elements.dashboard.hidden, true);
-  assert.equal(harness.elements.dashboard.getAttribute('aria-busy'), null);
-  assert.equal(harness.elements.summary.textContent, '');
-  assert.equal(harness.elements.message.textContent, '');
-  assert.equal(harness.document.activeElement, harness.elements.token);
-
-  // Stale 200 response resolves anyway (ignoring AbortSignal)
-  calls[1].req.resolve({
-    status: 200,
-    ok: true,
-    json: async () => dashboardPayload('Session A stale summary')
-  });
-  await flushMicrotasks();
-
-  // Logged-out UI, focus, and status must remain untouched
-  assert.equal(harness.elements.login.hidden, false);
-  assert.equal(harness.elements.dashboard.hidden, true);
-  assert.equal(harness.elements.summary.textContent, '');
-  assert.equal(harness.elements.habits.children.length, 0);
-  assert.equal(harness.elements.devices.children.length, 0);
-  assert.equal(harness.elements.message.textContent, '');
-  assert.equal(harness.document.activeElement, harness.elements.token);
-});
-
-test('manage.js ignores stale response.json() body resolved after logout', async () => {
-  const calls = [];
-  const harness = createManageHarness((url, options) => {
-    const req = deferred();
-    calls.push({ url, options, req });
-    return req.promise;
-  });
-
-  // Initial login
-  harness.submitLogin('token-session-a');
-  calls[0].req.resolve({
-    status: 200,
-    ok: true,
-    json: async () => dashboardPayload('Session A initial')
-  });
-  await flushMicrotasks();
-
-  // Start refresh whose headers resolve immediately, but body JSON is slow
-  const slowJson = deferred();
-  harness.elements.refresh.focus();
-  harness.elements.refresh.onclick();
-  calls[1].req.resolve({
-    status: 200,
-    ok: true,
-    json: () => slowJson.promise
-  });
-  await flushMicrotasks();
-
-  // Logout after headers resolved, while awaiting response.json()
-  harness.elements.logout.onclick();
-  assert.equal(harness.elements.login.hidden, false);
-  assert.equal(harness.document.activeElement, harness.elements.token);
-
-  // Now release the stale JSON body
-  slowJson.resolve(dashboardPayload('Session A late body'));
-  await flushMicrotasks();
-
-  assert.equal(harness.elements.login.hidden, false);
-  assert.equal(harness.elements.dashboard.hidden, true);
-  assert.equal(harness.elements.summary.textContent, '');
-  assert.equal(harness.elements.message.textContent, '');
-  assert.equal(harness.document.activeElement, harness.elements.token);
-});
-
-test('manage.js ignores stale request rejection after logout without overwriting status or focus', async () => {
-  const calls = [];
-  const harness = createManageHarness((url, options) => {
-    const req = deferred();
-    calls.push({ url, options, req });
-    return req.promise;
-  });
-
-  harness.submitLogin('token-session-a');
-  calls[0].req.resolve({
-    status: 200,
-    ok: true,
-    json: async () => dashboardPayload('Session A initial')
-  });
-  await flushMicrotasks();
-
-  // Start /run request
-  harness.elements.run.focus();
-  harness.elements.run.onclick();
-  assert.equal(harness.elements.run.textContent, '正在总结…');
-
-  // Logout while /run is pending
-  harness.elements.logout.onclick();
-  assert.equal(harness.elements.run.textContent, '立即总结');
-  assert.equal(harness.elements.login.hidden, false);
-
-  // Stale request rejects (e.g. AbortError or network error)
-  calls[1].req.reject(new Error('Aborted'));
-  await flushMicrotasks();
-
-  assert.equal(harness.elements.login.hidden, false);
-  assert.equal(harness.elements.message.textContent, '');
-  assert.equal(harness.document.activeElement, harness.elements.token);
-});
-
-test('manage.js allows immediate re-login after logout and keeps new session isolated from stale request', async () => {
-  const calls = [];
-  const harness = createManageHarness((url, options) => {
-    const req = deferred();
-    calls.push({ url, options, req });
-    return req.promise;
-  });
-
-  // Login as session A
   harness.submitLogin('token-a');
-  calls[0].req.resolve({
-    status: 200,
-    ok: true,
-    json: async () => dashboardPayload('Session A')
-  });
   await flushMicrotasks();
 
-  // Trigger slow refresh in session A, then logout
-  harness.elements.refresh.onclick();
-  assert.equal(calls.length, 2);
-  harness.elements.logout.onclick();
+  assert.equal(harness.elements.get('#login').hidden, true);
+  assert.equal(harness.elements.get('#summary').textContent, 'Summary A');
 
-  // Immediately login as session B before session A's refresh settles
-  harness.submitLogin('token-b');
-  assert.equal(calls.length, 3);
-  assert.equal(calls[2].options.headers.authorization, 'Bearer token-b');
-  assert.equal(harness.elements.login.getAttribute('aria-busy'), 'true');
-
-  // Session A's stale request resolves while session B login is still pending
-  calls[1].req.resolve({
-    status: 200,
-    ok: true,
-    json: async () => dashboardPayload('Session A stale')
-  });
+  harness.clickRefresh();
   await flushMicrotasks();
 
-  // Session A must not render or clear session B's busy state
-  assert.equal(harness.elements.login.hidden, false);
-  assert.equal(harness.elements.login.getAttribute('aria-busy'), 'true');
-  assert.equal(harness.elements.summary.textContent, '');
+  // Headers arrived, body still pending; user clicks logout.
+  harness.clickLogout();
+  assert.equal(harness.elements.get('#login').hidden, false);
+  assert.equal(harness.elements.get('#dashboard').hidden, true);
+  assert.equal(harness.elements.get('#summary').textContent, '');
+  assert.equal(harness.elements.get('#habits').children.length, 0);
+  assert.equal(harness.elements.get('#devices').children.length, 0);
+  assert.equal(harness.storageMap.has('jizhu.dream.token'), false);
+  assert.equal(signals[1].aborted, true);
+  assert.equal(harness.document.activeElement, harness.elements.get('#token'));
 
-  // Session B's login resolves cleanly
-  calls[2].req.resolve({
-    status: 200,
-    ok: true,
-    json: async () => dashboardPayload('Session B')
-  });
+  // Release delayed old JSON body after logout.
+  delayedBody.resolve(makeSnapshot('A'));
   await flushMicrotasks();
 
-  assert.equal(harness.elements.login.hidden, true);
-  assert.equal(harness.elements.login.getAttribute('aria-busy'), null);
-  assert.equal(harness.elements.summary.textContent, 'Session B');
-  assert.equal(harness.document.activeElement, harness.elements.refresh);
+  assert.equal(harness.elements.get('#login').hidden, false);
+  assert.equal(harness.elements.get('#dashboard').hidden, true);
+  assert.equal(harness.elements.get('#summary').textContent, '');
+  assert.equal(harness.elements.get('#habits').children.length, 0);
+  assert.equal(harness.elements.get('#devices').children.length, 0);
+  assert.equal(harness.storageMap.has('jizhu.dream.token'), false);
+  assert.equal(harness.elements.get('#message').textContent, '');
+  assert.equal(harness.document.activeElement, harness.elements.get('#token'));
 });
 
-test('manage.js preserves 401 token error ARIA attributes, focus, and status message', async () => {
-  const calls = [];
-  const harness = createManageHarness((url, options) => {
-    const req = deferred();
-    calls.push({ url, options, req });
-    return req.promise;
+test('delayed response.json() from previous session does not overwrite newly connected session', async () => {
+  const staleBody = deferred();
+  let callIndex = 0;
+
+  const harness = createManageHarness({
+    fetchImpl(_url, init) {
+      callIndex++;
+      if (callIndex === 1) {
+        assert.equal(init.headers.authorization, 'Bearer token-a');
+        return Promise.resolve(jsonResponse(makeSnapshot('A')));
+      }
+      if (callIndex === 2) {
+        assert.equal(init.headers.authorization, 'Bearer token-a');
+        return Promise.resolve(jsonResponse(null, { jsonPromise: staleBody.promise }));
+      }
+      assert.equal(init.headers.authorization, 'Bearer token-b');
+      return Promise.resolve(jsonResponse(makeSnapshot('B')));
+    }
   });
 
-  harness.submitLogin('bad-token');
-  calls[0].req.resolve({
-    status: 401,
-    ok: false,
-    json: async () => ({ error: 'unauthorized' })
-  });
+  harness.submitLogin('token-a');
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#summary').textContent, 'Summary A');
+
+  // Start refresh in session A whose body is delayed.
+  harness.clickRefresh();
   await flushMicrotasks();
 
-  assert.equal(harness.elements.login.hidden, false);
-  assert.equal(harness.elements.login.getAttribute('aria-busy'), null);
-  assert.equal(harness.elements.token.getAttribute('aria-invalid'), 'true');
-  assert.equal(harness.elements.token.getAttribute('aria-describedby'), 'message');
-  assert.equal(harness.document.activeElement, harness.elements.token);
-  assert.equal(harness.elements.message.textContent, '令牌无效，请重新输入。');
+  // Logout and connect to session B before session A's body resolves.
+  harness.clickLogout();
+  harness.submitLogin('token-b');
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#login').hidden, true);
+  assert.equal(harness.elements.get('#summary').textContent, 'Summary B');
+  assert.equal(harness.storageMap.get('jizhu.dream.token'), 'token-b');
+
+  // Now session A's delayed body resolves; session B must remain intact.
+  staleBody.resolve(makeSnapshot('A'));
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#login').hidden, true);
+  assert.equal(harness.elements.get('#summary').textContent, 'Summary B');
+  assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '词_B');
+  assert.equal(harness.storageMap.get('jizhu.dream.token'), 'token-b');
+});
+
+test('delayed remove and error JSON bodies resolving after logout do not mutate pendingUndo or message', async () => {
+  const removeBody = deferred();
+  const errorBody = deferred();
+  let callIndex = 0;
+
+  const harness = createManageHarness({
+    fetchImpl() {
+      callIndex++;
+      if (callIndex === 1) return Promise.resolve(jsonResponse(makeSnapshot('A')));
+      if (callIndex === 2) return Promise.resolve(jsonResponse(null, { jsonPromise: removeBody.promise }));
+      return Promise.resolve(jsonResponse(null, { status: 500, ok: false, jsonPromise: errorBody.promise }));
+    }
+  });
+
+  harness.submitLogin('token-a');
+  await flushMicrotasks();
+
+  const removeButton = harness.elements.get('#habits').children[0].cells[3].children[0];
+  removeButton.onclick();
+  harness.clickRefresh();
+  await flushMicrotasks();
+
+  harness.clickLogout();
+
+  removeBody.resolve(makeSnapshot('A', { habits: [] }));
+  errorBody.resolve({ error: '旧会话错误' });
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#login').hidden, false);
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
+  assert.equal(harness.elements.get('#message').textContent, '');
+});
+
+test('401 on connect and logout during in-flight refresh reset persistent control disabled and aria-busy states', async () => {
+  const pendingRefresh = deferred();
+  let callIndex = 0;
+
+  const harness = createManageHarness({
+    fetchImpl() {
+      callIndex++;
+      if (callIndex === 1) {
+        return Promise.resolve(jsonResponse({ error: 'unauthorized' }, { status: 401, ok: false }));
+      }
+      if (callIndex === 2) {
+        return Promise.resolve(jsonResponse(makeSnapshot('B')));
+      }
+      return pendingRefresh.promise;
+    }
+  });
+
+  // 1. Login fails with 401 -> #connect must be re-enabled and aria-busy cleared, #token has error ARIA & focus.
+  harness.submitLogin('bad-token');
+  await flushMicrotasks();
+
+  const connectBtn = harness.elements.get('#connect');
+  const tokenEl = harness.elements.get('#token');
+  assert.equal(harness.elements.get('#login').hidden, false);
+  assert.equal(harness.elements.get('#message').textContent, '令牌无效，请重新输入。');
+  assert.equal(connectBtn.disabled, false);
+  assert.equal(connectBtn.getAttribute('aria-busy'), null);
+  assert.equal(tokenEl.getAttribute('aria-invalid'), 'true');
+  assert.equal(tokenEl.getAttribute('aria-describedby'), 'message');
+  assert.equal(harness.document.activeElement, tokenEl);
+
+  // Typing into #token clears error ARIA attributes.
+  tokenEl.oninput();
+  assert.equal(tokenEl.getAttribute('aria-invalid'), null);
+  assert.equal(tokenEl.getAttribute('aria-describedby'), null);
+
+  // 2. Connect succeeds -> focus moves to #refresh; start refresh, then logout while refresh is in flight -> #refresh must be reset.
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+  assert.equal(harness.document.activeElement, harness.elements.get('#refresh'));
+
+  harness.clickRefresh();
+  const refreshBtn = harness.elements.get('#refresh');
+  assert.equal(refreshBtn.disabled, true);
+  assert.equal(refreshBtn.getAttribute('aria-busy'), 'true');
+
+  harness.clickLogout();
+  assert.equal(refreshBtn.disabled, false);
+  assert.equal(refreshBtn.getAttribute('aria-busy'), null);
+  assert.equal(harness.document.activeElement, tokenEl);
+
+  pendingRefresh.resolve(jsonResponse(makeSnapshot('B')));
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#login').hidden, false);
+});
+
+test('out-of-order refresh GET (version 1) resolving after remove (version 2) does not revert snapshot or clear pendingUndo', async () => {
+  const staleRefresh = deferred();
+  const requests = [];
+  const word = { spelling: 'ceshi', text: '测试', kind: 'pinyin', count: 6 };
+
+  const harness = createManageHarness({
+    fetchImpl(url, init) {
+      requests.push({ url, method: init.method, signal: init.signal, body: init.body });
+      if (requests.length === 1) {
+        return Promise.resolve(jsonResponse(makeSnapshot('v1', { version: 1, habits: [word] })));
+      }
+      if (requests.length === 2) {
+        // Stale refresh GET that will resolve after /remove succeeds.
+        return staleRefresh.promise;
+      }
+      if (url === '/v1/input/dream/remove') {
+        return Promise.resolve(jsonResponse(makeSnapshot('v2', { version: 2, habits: [] })));
+      }
+      if (url === '/v1/input/dream/restore') {
+        return Promise.resolve(jsonResponse(makeSnapshot('v3', { version: 3, habits: [word] })));
+      }
+      throw new Error('Unexpected fetch: ' + url);
+    }
+  });
+
+  harness.submitLogin('token-a');
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '测试');
+
+  // Start a manual refresh GET (version 1) and keep it pending.
+  harness.clickRefresh();
+  const refreshBtn = harness.elements.get('#refresh');
+  assert.equal(refreshBtn.disabled, true);
+
+  // Before the refresh finishes, remove the habit (returns version 2, habits: []).
+  const removeButton = harness.elements.get('#habits').children[0].cells[3].children[0];
+  removeButton.onclick();
+  await flushMicrotasks();
+
+  assert.equal(requests[1].signal.aborted, true);
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.match(harness.elements.get('#undo-text').textContent, /测试/);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Release the older GET snapshot (version 1, still containing the removed word).
+  staleRefresh.resolve(jsonResponse(makeSnapshot('v1', { version: 1, habits: [word] })));
+  await flushMicrotasks();
+
+  // Snapshot must remain at version 2 and undo banner / sessionStorage must stay intact.
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+  assert.equal(refreshBtn.disabled, false);
+  assert.equal(refreshBtn.getAttribute('aria-busy'), null);
+
+  // Undo button must still be able to restore the removed word.
+  harness.elements.get('#undo-btn').onclick();
+  await flushMicrotasks();
+  assert.equal(requests[3].url, '/v1/input/dream/restore');
+  assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '测试');
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
+});
+
+test('out-of-order poll GET resolving after remove and stale-version GET are ignored, while newer-version restore clears undo', async () => {
+  const stalePollBody = deferred();
+  const word = { spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 4 };
+  let callIndex = 0;
+
+  const harness = createManageHarness({
+    fetchImpl(url) {
+      callIndex++;
+      if (callIndex === 1) {
+        return Promise.resolve(jsonResponse(makeSnapshot('run', { version: 1, running: true, habits: [word] })));
+      }
+      if (callIndex === 2) {
+        // Poll GET whose response body is delayed until after /remove completes.
+        return Promise.resolve(jsonResponse(null, { jsonPromise: stalePollBody.promise }));
+      }
+      if (callIndex === 3) {
+        // Manual refresh finishes with running: false so remove button is enabled.
+        return Promise.resolve(jsonResponse(makeSnapshot('ready', { version: 1, running: false, habits: [word] })));
+      }
+      if (url === '/v1/input/dream/remove') {
+        return Promise.resolve(jsonResponse(makeSnapshot('removed', { version: 2, running: false, habits: [] })));
+      }
+      if (callIndex === 5) {
+        // Even a subsequent GET returning a stale lower version (e.g. proxy cache) must be rejected.
+        return Promise.resolve(jsonResponse(makeSnapshot('cached', { version: 1, running: false, habits: [word] })));
+      }
+      if (callIndex === 6) {
+        // A genuinely newer version (version 3) containing the word clears pendingUndo.
+        return Promise.resolve(jsonResponse(makeSnapshot('restored', { version: 3, running: false, habits: [word] })));
+      }
+      throw new Error('Unexpected fetch call #' + callIndex + ': ' + url);
+    }
+  });
+
+  harness.submitLogin('token-a');
+  await flushMicrotasks();
+  assert.equal(harness.timers.size, 1);
+
+  // Trigger poll timer -> starts GET #2 with delayed JSON body.
+  const [pollTimer] = [...harness.timers];
+  pollTimer.fn();
+  await flushMicrotasks();
+
+  // Manual refresh returns running: false -> remove button becomes enabled.
+  harness.clickRefresh();
+  await flushMicrotasks();
+
+  const removeButton = harness.elements.get('#habits').children[0].cells[3].children[0];
+  assert.equal(removeButton.disabled, false);
+  removeButton.onclick();
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Release delayed poll body (version 1, still containing the removed word).
+  stalePollBody.resolve(makeSnapshot('stale-poll', { version: 1, running: false, habits: [word] }));
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Subsequent GET returning stale version 1 is also rejected.
+  harness.clickRefresh();
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
+
+  // Subsequent GET returning newer version 3 with the restored word legitimately clears undo.
+  harness.clickRefresh();
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '机杼');
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
+});
+
+test('keyboard focus is restored across device switch rebuild, habit removals, undo restore, #run disabled, and background poll', async () => {
+  const habits = [
+    { spelling: 'yi', text: '一', kind: 'pinyin', count: 5 },
+    { spelling: 'er', text: '二', kind: 'pinyin', count: 4 }
+  ];
+  const devices = [
+    { device_id: 'windows-111111', last_seen_ms: 1_766_230_215_860, enabled: true },
+    { device_id: 'android-222222', last_seen_ms: 1_766_230_215_860, enabled: false }
+  ];
+  let version = 1;
+  let running = false;
+
+  const harness = createManageHarness({
+    fetchImpl(url, init) {
+      if (url === '/v1/input/dream/settings') {
+        const body = JSON.parse(init.body);
+        if (body.device_id) {
+          const d = devices.find(item => item.device_id === body.device_id);
+          if (d) d.enabled = body.enabled;
+        }
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('settings', { version, running, habits: [...habits], devices: devices.map(d => ({ ...d })) })));
+      }
+      if (url === '/v1/input/dream/remove') {
+        const body = JSON.parse(init.body);
+        const idx = habits.findIndex(h => h.spelling === body.spelling && h.text === body.text);
+        if (idx >= 0) habits.splice(idx, 1);
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('remove', { version, running, habits: [...habits], devices: devices.map(d => ({ ...d })) })));
+      }
+      if (url === '/v1/input/dream/restore') {
+        const body = JSON.parse(init.body);
+        habits.push(body);
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('restore', { version, running, habits: [...habits], devices: devices.map(d => ({ ...d })) })));
+      }
+      if (url === '/v1/input/dream/run') {
+        running = true;
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('run', { version, running, habits: [...habits], devices: devices.map(d => ({ ...d })) }), { status: 202 }));
+      }
+      return Promise.resolve(jsonResponse(makeSnapshot('get', { version, running, habits: [...habits], devices: devices.map(d => ({ ...d })) })));
+    }
+  });
+
+  // 1. Valid login moves focus to #refresh.
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+  assert.equal(harness.document.activeElement, harness.elements.get('#refresh'));
+
+  // 2. Device switch toggle restores focus to the rebuilt switch with same data-device-id.
+  const secondDeviceSwitch = harness.elements.get('#devices').querySelectorAll('input[role="switch"]')[1];
+  secondDeviceSwitch.focus();
+  secondDeviceSwitch.checked = true;
+  secondDeviceSwitch.onchange();
+  await flushMicrotasks();
+  const rebuiltSwitch = harness.elements.get('#devices').querySelectorAll('input[role="switch"]')[1];
+  assert.notEqual(rebuiltSwitch, secondDeviceSwitch);
+  assert.equal(harness.document.activeElement, rebuiltSwitch);
+  assert.equal(rebuiltSwitch.dataset.deviceId, 'android-222222');
+
+  // 3. Removing first habit moves focus to the next row (now index 0), then removing last moves focus to #habits-heading.
+  const firstRemove = harness.elements.get('#habits').querySelectorAll('button[data-habit-index]')[0];
+  firstRemove.focus();
+  firstRemove.onclick();
+  await flushMicrotasks();
+  const remainingRemove = harness.elements.get('#habits').querySelectorAll('button[data-habit-index]')[0];
+  assert.equal(harness.document.activeElement, remainingRemove);
+  assert.equal(remainingRemove.getAttribute('aria-label'), '移除 二');
+
+  remainingRemove.onclick();
+  await flushMicrotasks();
+  assert.equal(harness.document.activeElement, harness.elements.get('#habits-heading'));
+
+  // 4. Clicking #undo-btn hides #undo-banner and restores focus to the restored habit remove button.
+  const undoBtn = harness.elements.get('#undo-btn');
+  undoBtn.focus();
+  undoBtn.onclick();
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.document.activeElement, harness.elements.get('#habits').querySelectorAll('button[data-habit-index]')[0]);
+
+  // 5. Clicking #run disables #run (202 running: true) and falls back focus to #auto.
+  const runBtn = harness.elements.get('#run');
+  runBtn.focus();
+  runBtn.onclick();
+  await flushMicrotasks();
+  assert.equal(runBtn.disabled, true);
+  assert.equal(harness.document.activeElement, harness.elements.get('#auto'));
+
+  // 6. Background poll while focused on a device switch preserves focus on the rebuilt switch.
+  const deviceSwitchBeforePoll = harness.elements.get('#devices').querySelectorAll('input[role="switch"]')[0];
+  deviceSwitchBeforePoll.focus();
+  const [pollTimer] = [...harness.timers];
+  pollTimer.fn();
+  await flushMicrotasks();
+  const deviceSwitchAfterPoll = harness.elements.get('#devices').querySelectorAll('input[role="switch"]')[0];
+  assert.notEqual(deviceSwitchAfterPoll, deviceSwitchBeforePoll);
+  assert.equal(harness.document.activeElement, deviceSwitchAfterPoll);
+  assert.equal(deviceSwitchAfterPoll.dataset.deviceId, 'windows-111111');
 });

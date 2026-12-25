@@ -278,47 +278,188 @@ final class Ui {
         }
     }
 
-    // A second finger settles the previous tap before the next key changes the composition.
-    private View pendingKey;
-
-    void settleHintedKey() {
-        if (pendingKey == null) return;
-        View key = pendingKey;
-        pendingKey = null;
-        key.performClick();
+    interface HintedTouchHandler {
+        boolean onTouch(int actionMasked, float x, float y);
     }
 
-    Runnable attachHintedKey(View key, View.OnClickListener tap, KeyPreview preview, Runnable beforeDown) {
-        key.setOnClickListener(tap);
+    interface HintedKeyTarget {
+        boolean isEnabled();
+        boolean isShown();
+        boolean isAttachedToWindow();
+        int getWidth();
+        int getHeight();
+        void setPressed(boolean pressed);
+        void drawableHotspotChanged(float x, float y);
+        void performHapticFeedback(int feedbackConstant);
+        void playSoundEffect(int soundConstant);
+        boolean isSoundEffectsEnabled();
+        void setSoundEffectsEnabled(boolean enabled);
+        boolean performClick();
+        boolean performLongClick();
+        void postDelayed(Runnable action, long delayMillis);
+        void removeCallbacks(Runnable action);
+        void setOnClickListener(Runnable listener);
+        void setTouchHandler(HintedTouchHandler handler);
+        void setOnDetachListener(Runnable onDetach);
+    }
+
+    // A second finger settles the previous tap before the next key changes the composition.
+    private Object pendingKey;
+    private Runnable pendingSettle;
+
+    private void clearPendingHintedKey() {
+        pendingKey = null;
+        pendingSettle = null;
+    }
+
+    void settleHintedKey() {
+        if (pendingSettle == null) return;
+        Runnable settle = pendingSettle;
+        clearPendingHintedKey();
+        settle.run();
+    }
+
+    Runnable attachHintedKey(View key, View.OnClickListener tap, KeyPreview preview,
+                             int driftSlopPx, Runnable beforeDown) {
+        HintedKeyTarget target = new HintedKeyTarget() {
+            @Override public boolean isEnabled() { return key.isEnabled(); }
+            @Override public boolean isShown() { return key.isShown(); }
+            @Override public boolean isAttachedToWindow() { return key.isAttachedToWindow(); }
+            @Override public int getWidth() { return key.getWidth(); }
+            @Override public int getHeight() { return key.getHeight(); }
+            @Override public void setPressed(boolean pressed) { key.setPressed(pressed); }
+            @Override public void drawableHotspotChanged(float x, float y) { key.drawableHotspotChanged(x, y); }
+            @Override public void performHapticFeedback(int feedbackConstant) { key.performHapticFeedback(feedbackConstant); }
+            @Override public void playSoundEffect(int soundConstant) { key.playSoundEffect(soundConstant); }
+            @Override public boolean isSoundEffectsEnabled() { return key.isSoundEffectsEnabled(); }
+            @Override public void setSoundEffectsEnabled(boolean enabled) { key.setSoundEffectsEnabled(enabled); }
+            @Override public boolean performClick() { return key.performClick(); }
+            @Override public boolean performLongClick() { return key.performLongClick(); }
+            @Override public void postDelayed(Runnable action, long delayMillis) { key.postDelayed(action, delayMillis); }
+            @Override public void removeCallbacks(Runnable action) { key.removeCallbacks(action); }
+            @Override public void setOnClickListener(Runnable listener) {
+                key.setOnClickListener(clicked -> listener.run());
+            }
+            @Override public void setTouchHandler(HintedTouchHandler handler) {
+                Ui.this.setTouchHandler(key, (v, event) ->
+                        handler.onTouch(event.getActionMasked(), event.getX(), event.getY()));
+            }
+            @Override public void setOnDetachListener(Runnable onDetach) {
+                key.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View v) {}
+                    @Override public void onViewDetachedFromWindow(View v) { onDetach.run(); }
+                });
+            }
+        };
+        return attachHintedKey(
+                target,
+                tap != null ? () -> tap.onClick(key) : null,
+                preview != null ? () -> preview.show(key) : null,
+                preview != null ? () -> preview.hide(key) : null,
+                driftSlopPx,
+                android.view.ViewConfiguration.getLongPressTimeout(),
+                beforeDown);
+    }
+
+    Runnable attachHintedKey(HintedKeyTarget key, Runnable tap, Runnable showPreview, Runnable hidePreview,
+                             int driftSlopPx, long longPressTimeoutMs, Runnable beforeDown) {
+        KeyTouch.HintedKeyState state = new KeyTouch.HintedKeyState();
+        int[] scheduledGen = {0};
+        boolean[] touchCommit = {false};
+        Runnable commitTouchClick = () -> {
+            boolean soundEnabled = key.isSoundEffectsEnabled();
+            touchCommit[0] = true;
+            if (soundEnabled) key.setSoundEffectsEnabled(false);
+            try {
+                key.performClick();
+            } finally {
+                touchCommit[0] = false;
+                if (soundEnabled) key.setSoundEffectsEnabled(true);
+            }
+        };
         Runnable hold = () -> {
-            if (pendingKey != key) return;
-            pendingKey = null;
+            if (!key.isShown() || !key.isAttachedToWindow()) {
+                if (pendingKey == key) clearPendingHintedKey();
+                state.onCancel();
+                key.setPressed(false);
+                if (hidePreview != null) hidePreview.run();
+                return;
+            }
+            if (!state.onLongPressTimeout(scheduledGen[0])) return;
+            if (pendingKey == key) clearPendingHintedKey();
+            if (hidePreview != null) hidePreview.run();
+            key.setPressed(false);
+            key.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             key.performLongClick();
         };
-        Runnable reset = () -> {
-            if (pendingKey == key) pendingKey = null;
+        Runnable settle = () -> {
             key.removeCallbacks(hold);
-            key.setPressed(false);
-            preview.hide(key);
+            if (!state.onSettle()) return;
+            if (hidePreview != null) hidePreview.run();
+            commitTouchClick.run();
         };
-        setTouchHandler(key, (v, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN -> {
-                    beforeDown.run();
+        Runnable reset = () -> {
+            key.removeCallbacks(hold);
+            if (pendingKey == key) clearPendingHintedKey();
+            if (state.onCancel()) {
+                key.setPressed(false);
+                if (hidePreview != null) hidePreview.run();
+            }
+        };
+        key.setOnClickListener(() -> {
+            if (touchCommit[0]) {
+                touchCommit[0] = false;
+                if (tap != null) tap.run();
+                return;
+            }
+            if (!state.shouldRunClick()) return;
+            if (beforeDown != null) beforeDown.run();
+            key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            if (tap != null) tap.run();
+        });
+        key.setTouchHandler((eventAction, x, y) -> {
+            if (!key.isEnabled()) return false;
+            if (eventAction == MotionEvent.ACTION_DOWN) {
+                if (state.onDown()) {
+                    if (beforeDown != null) beforeDown.run();
+                    key.removeCallbacks(hold);
                     pendingKey = key;
+                    pendingSettle = settle;
+                    scheduledGen[0] = state.generation();
+                    key.drawableHotspotChanged(x, y);
                     key.setPressed(true);
                     key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    preview.show(key);
-                    key.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout());
+                    key.playSoundEffect(SoundEffectConstants.CLICK);
+                    if (showPreview != null) showPreview.run();
+                    key.postDelayed(hold, longPressTimeoutMs);
                 }
-                case MotionEvent.ACTION_UP -> {
-                    if (pendingKey == key) settleHintedKey();
-                    reset.run();
-                }
-                case MotionEvent.ACTION_CANCEL -> reset.run();
+                return true;
             }
-            return true;
+            if (eventAction == MotionEvent.ACTION_MOVE) {
+                if (state.onMove(x, y, key.getWidth(), key.getHeight(), driftSlopPx)) {
+                    key.removeCallbacks(hold);
+                    if (pendingKey == key) clearPendingHintedKey();
+                    key.setPressed(false);
+                    if (hidePreview != null) hidePreview.run();
+                }
+                return state.isActive();
+            }
+            if (eventAction == MotionEvent.ACTION_UP) {
+                key.removeCallbacks(hold);
+                if (pendingKey == key) clearPendingHintedKey();
+                boolean fireTap = state.onUp();
+                key.setPressed(false);
+                if (hidePreview != null) hidePreview.run();
+                if (fireTap) commitTouchClick.run();
+                return true;
+            }
+            if (eventAction == MotionEvent.ACTION_CANCEL) {
+                reset.run();
+                return true;
+            }
+            return false;
         });
+        key.setOnDetachListener(reset);
         return reset;
     }
 

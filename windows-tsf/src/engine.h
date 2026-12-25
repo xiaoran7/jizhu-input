@@ -11,6 +11,7 @@
 #include <string_view>
 #include "composer.h"
 #include "ledger_buffer.h"
+#include "popup_theme.h"
 #include "../../windows-voice/input_settings.h"
 
 namespace jizhu {
@@ -113,6 +114,9 @@ private:
     std::wstring status_, hint_;
     std::size_t status_caret_ = std::wstring::npos;
     void draw(bool raise = true);
+    void refreshTheme();
+    PopupTheme theme_ = lightPopupTheme();
+    bool theme_dirty_ = true;
     ULONG_PTR graphics_ = 0;
     HBITMAP frame_ = nullptr;
     std::string text_;
