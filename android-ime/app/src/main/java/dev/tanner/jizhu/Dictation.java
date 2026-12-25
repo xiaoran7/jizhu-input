@@ -15,6 +15,7 @@ import org.vosk.Model;
 import org.vosk.Recognizer;
 
 import java.io.BufferedInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +25,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
 
 final class Dictation {
@@ -40,6 +42,40 @@ final class Dictation {
     private boolean cancelled;
 
     record Result(String text, long started, long finished) {}
+
+    enum FailureReason {
+        PERMISSION_DENIED,
+        MICROPHONE_UNAVAILABLE,
+        AUDIO_READ_FAILED,
+        MODEL_LOAD_FAILED,
+        STORAGE_FAILED,
+        EMPTY_SPEECH,
+        DECODING_FAILED,
+        UNKNOWN
+    }
+
+    static final class FailureException extends IOException {
+        final FailureReason reason;
+
+        FailureException(FailureReason reason, String message) {
+            super(message);
+            this.reason = reason;
+        }
+
+        FailureException(FailureReason reason, String message, Throwable cause) {
+            super(message, cause);
+            this.reason = reason;
+        }
+    }
+
+    static FailureReason classifyFailure(Throwable error) {
+        if (error instanceof FailureException failure) return failure.reason;
+        if (error instanceof SecurityException) return FailureReason.PERMISSION_DENIED;
+        if (error instanceof JSONException) return FailureReason.DECODING_FAILED;
+        if (error instanceof ZipException || error instanceof LinkageError) return FailureReason.MODEL_LOAD_FAILED;
+        if (error instanceof IOException) return FailureReason.STORAGE_FAILED;
+        return FailureReason.UNKNOWN;
+    }
 
     @FunctionalInterface
     interface ModelLoader<T> {
@@ -128,28 +164,52 @@ final class Dictation {
         modelCache.release();
     }
 
-    void start(Context context, Consumer<String> preview, Consumer<Result> complete, Runnable failed) {
+    void start(Context context, Consumer<String> preview, Consumer<Result> complete, Consumer<FailureReason> failed) {
         worker.execute(() -> {
             if (stopping) return;
             try {
                 Model model = load(context);
                 if (stopping) return;
-                try (Recognizer recognizer = new Recognizer(model, RATE)) {
+                Recognizer recognizer;
+                try {
+                    recognizer = new Recognizer(model, RATE);
+                } catch (IOException | RuntimeException | LinkageError error) {
+                    throw new FailureException(FailureReason.DECODING_FAILED, "Cannot create recognizer", error);
+                }
+                try (recognizer) {
                     if (stopping) return;
                     if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                        throw new IOException("Microphone permission revoked");
+                        throw new FailureException(FailureReason.PERMISSION_DENIED, "Microphone permission revoked");
                     }
                     int channel = AudioFormat.CHANNEL_IN_MONO;
                     int encoding = AudioFormat.ENCODING_PCM_16BIT;
                     int size = AudioRecord.getMinBufferSize(RATE, channel, encoding);
-                    if (size <= 0) throw new IOException("Unsupported microphone format");
-                    AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                            RATE, channel, encoding, Math.max(size * 2, RATE));
+                    if (size <= 0) {
+                        throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Unsupported microphone format");
+                    }
+                    AudioRecord mic;
+                    try {
+                        mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                                RATE, channel, encoding, Math.max(size * 2, RATE));
+                    } catch (SecurityException error) {
+                        throw new FailureException(FailureReason.PERMISSION_DENIED, "Microphone permission denied", error);
+                    } catch (IllegalArgumentException error) {
+                        throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Unsupported microphone format", error);
+                    }
                     try {
                         if (stopping) return;
-                        mic.startRecording();
+                        if (mic.getState() != AudioRecord.STATE_INITIALIZED) {
+                            throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable");
+                        }
+                        try {
+                            mic.startRecording();
+                        } catch (SecurityException error) {
+                            throw new FailureException(FailureReason.PERMISSION_DENIED, "Microphone permission denied", error);
+                        } catch (IllegalStateException error) {
+                            throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable", error);
+                        }
                         if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                            throw new IOException("Microphone unavailable");
+                            throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable");
                         }
                         long started = System.currentTimeMillis();
                         post(() -> preview.accept("正在听…"));
@@ -162,7 +222,8 @@ final class Dictation {
                 }
             } catch (IOException | RuntimeException | JSONException | LinkageError error) {
                 Log.e("Jizhu", "Dictation failed", error);
-                post(failed);
+                FailureReason reason = classifyFailure(error);
+                post(() -> failed.accept(reason));
             } finally {
                 modelCache.scheduleIdleRelease();
             }
@@ -189,7 +250,7 @@ final class Dictation {
         String last = "";
         for (int total = 0; !stopping && total < MAX_BYTES;) {
             int count = mic.read(frame, 0, frame.length);
-            if (count <= 0) throw new IOException("Failed to read PCM");
+            if (count <= 0) throw new FailureException(FailureReason.AUDIO_READ_FAILED, "Failed to read PCM");
             total += count;
             String partial;
             if (recognizer.acceptWaveForm(frame, count)) {
@@ -221,14 +282,30 @@ final class Dictation {
             try (var zip = new ZipInputStream(new BufferedInputStream(context.getAssets().open(name + ".zip")))) {
                 for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
                     Path file = root.resolve(entry.getName()).normalize();
-                    if (!file.startsWith(folder)) throw new IOException("Invalid model archive");
+                    if (!file.startsWith(folder)) {
+                        throw new FailureException(FailureReason.MODEL_LOAD_FAILED, "Invalid model archive");
+                    }
                     if (entry.isDirectory()) continue;
                     Files.createDirectories(file.getParent());
                     Files.copy(zip, file, StandardCopyOption.REPLACE_EXISTING);
                 }
+            } catch (FailureException error) {
+                throw error;
+            } catch (FileNotFoundException | ZipException error) {
+                throw new FailureException(FailureReason.MODEL_LOAD_FAILED, "Invalid model archive", error);
+            } catch (IOException error) {
+                throw new FailureException(FailureReason.STORAGE_FAILED, "Failed to extract voice model", error);
             }
-            Files.createFile(ready);
+            try {
+                Files.createFile(ready);
+            } catch (IOException error) {
+                throw new FailureException(FailureReason.STORAGE_FAILED, "Failed to mark model ready", error);
+            }
         }
-        return new Model(folder.toString());
+        try {
+            return new Model(folder.toString());
+        } catch (IOException | RuntimeException | LinkageError error) {
+            throw new FailureException(FailureReason.MODEL_LOAD_FAILED, "Failed to initialize voice model", error);
+        }
     }
 }

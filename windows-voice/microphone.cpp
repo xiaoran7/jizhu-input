@@ -1,4 +1,5 @@
 #include "microphone.h"
+#include "dictation_error.h"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -27,10 +28,10 @@ struct Microphone {
         if (ready) CloseHandle(ready);
     }
 
-    void queue(WAVEHDR& header) {
+    void queue(WAVEHDR& header, ErrorCode failureCode = ErrorCode::audio_read_failed) {
         header.dwBytesRecorded = 0;
         if (waveInAddBuffer(input, &header, sizeof(header)) != MMSYSERR_NOERROR) {
-            throw std::runtime_error("cannot queue microphone buffer");
+            throw VoiceError(failureCode, "cannot queue microphone buffer");
         }
     }
 
@@ -38,18 +39,20 @@ struct Microphone {
         WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0};
         if (!ready || waveInOpen(&input, WAVE_MAPPER, &format, reinterpret_cast<DWORD_PTR>(ready),
                                  0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
-            throw std::runtime_error("cannot open microphone");
+            throw VoiceError(ErrorCode::microphone_unavailable, "cannot open microphone");
         }
         for (std::size_t index = 0; index < headers.size(); ++index) {
             auto& header = headers[index];
             header.lpData = storage[index].data();
             header.dwBufferLength = static_cast<DWORD>(storage[index].size());
             if (waveInPrepareHeader(input, &header, sizeof(header)) != MMSYSERR_NOERROR) {
-                throw std::runtime_error("cannot prepare microphone buffer");
+                throw VoiceError(ErrorCode::microphone_unavailable, "cannot prepare microphone buffer");
             }
-            queue(header);
+            queue(header, ErrorCode::microphone_unavailable);
         }
-        if (waveInStart(input) != MMSYSERR_NOERROR) throw std::runtime_error("cannot start microphone");
+        if (waveInStart(input) != MMSYSERR_NOERROR) {
+            throw VoiceError(ErrorCode::microphone_unavailable, "cannot start microphone");
+        }
     }
 };
 
@@ -68,7 +71,9 @@ bool captureMicrophone(const std::function<Control()>& control,
         if (action == Control::stop || GetTickCount64() >= deadline) break;
         auto& header = mic.headers[mic.current];
         if (!(header.dwFlags & WHDR_DONE)) {
-            if (WaitForSingleObject(mic.ready, 50) == WAIT_FAILED) throw std::runtime_error("microphone error");
+            if (WaitForSingleObject(mic.ready, 50) == WAIT_FAILED) {
+                throw VoiceError(ErrorCode::audio_read_failed, "microphone error");
+            }
             continue;
         }
         if (header.dwBytesRecorded) audio(header.lpData, header.dwBytesRecorded);
@@ -76,7 +81,9 @@ bool captureMicrophone(const std::function<Control()>& control,
         mic.current = (mic.current + 1) % mic.headers.size();
     }
     // Reset returns the last, partly filled buffer too. Drain in recording order.
-    if (waveInReset(mic.input) != MMSYSERR_NOERROR) throw std::runtime_error("cannot stop microphone");
+    if (waveInReset(mic.input) != MMSYSERR_NOERROR) {
+        throw VoiceError(ErrorCode::audio_read_failed, "cannot stop microphone");
+    }
     for (std::size_t i = 0; i < mic.headers.size(); ++i) {
         auto& header = mic.headers[(mic.current + i) % mic.headers.size()];
         if (header.dwBytesRecorded) audio(header.lpData, header.dwBytesRecorded);
