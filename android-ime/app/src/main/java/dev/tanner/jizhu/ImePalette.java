@@ -41,6 +41,11 @@ final class ImePalette {
             0xff8a7973,
             0xff4e8065,
             0xffad7540,
+            0xff2f6f51,
+            0xff8a5010,
+            0xfffdf3df,
+            0xffa6342a,
+            0xfffbece9,
             new int[]{0xff6d4aff, 0xff4b63e6, 0xff2563eb},
             0xffffffff
     );
@@ -80,6 +85,11 @@ final class ImePalette {
             0xff475569,
             0xff52b788,
             0xffe09f3e,
+            0xff52b788,
+            0xfff3c677,
+            0xff332712,
+            0xfffca5a5,
+            0xff3d1e20,
             new int[]{0xff6d4aff, 0xff4b63e6, 0xff2563eb},
             0xffffffff
     );
@@ -118,6 +128,11 @@ final class ImePalette {
     final int switchTrackOff;
     final int statusReady;
     final int statusPending;
+    final int statusSuccess;
+    final int statusWarn;
+    final int statusWarnBg;
+    final int statusError;
+    final int statusErrorBg;
     private final int[] dreamGradient;
     final int onDream;
 
@@ -156,6 +171,11 @@ final class ImePalette {
             int switchTrackOff,
             int statusReady,
             int statusPending,
+            int statusSuccess,
+            int statusWarn,
+            int statusWarnBg,
+            int statusError,
+            int statusErrorBg,
             int[] dreamGradient,
             int onDream) {
         this.night = night;
@@ -192,6 +212,11 @@ final class ImePalette {
         this.switchTrackOff = switchTrackOff;
         this.statusReady = statusReady;
         this.statusPending = statusPending;
+        this.statusSuccess = statusSuccess;
+        this.statusWarn = statusWarn;
+        this.statusWarnBg = statusWarnBg;
+        this.statusError = statusError;
+        this.statusErrorBg = statusErrorBg;
         this.dreamGradient = dreamGradient.clone();
         this.onDream = onDream;
     }

@@ -207,6 +207,12 @@ public class ImePaletteTest {
         assertContrast(name + " muted on activityBackground", palette.muted, palette.activityBackground);
         assertContrast(name + " ink on fieldSurface", palette.ink, palette.fieldSurface);
         assertContrast(name + " muted on fieldSurface", palette.muted, palette.fieldSurface);
+        assertContrast(name + " statusSuccess on paper", palette.statusSuccess, palette.paper);
+        assertContrast(name + " statusWarn on paper", palette.statusWarn, palette.paper);
+        assertContrast(name + " statusWarn on statusWarnBg", palette.statusWarn, palette.statusWarnBg);
+        assertContrast(name + " muted on statusWarnBg", palette.muted, palette.statusWarnBg);
+        assertContrast(name + " statusError on paper", palette.statusError, palette.paper);
+        assertContrast(name + " statusError on statusErrorBg", palette.statusError, palette.statusErrorBg);
 
         int[] dreamStops = palette.dreamGradient();
         for (int i = 0; i < dreamStops.length; i++) {
