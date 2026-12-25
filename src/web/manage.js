@@ -1,19 +1,135 @@
 const find = selector => document.querySelector(selector);
 const login = find('#login');
+const connect = find('#connect');
+const refresh = find('#refresh');
 const auto = find('#auto');
 const run = find('#run');
 const message = find('#message');
-let token = '';
+const status = find('#status');
+const undoBanner = find('#undo-banner');
+const undoText = find('#undo-text');
+const undoBtn = find('#undo-btn');
+
+const TOKEN_KEY = 'jizhu.dream.token';
+const UNDO_KEY = 'jizhu.dream.undo';
+const POLL_INTERVAL_MS = 2000;
+
+function readSession(key) {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(key, value) {
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+function removeSession(key) {
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+function parseStoredUndo(raw) {
+  if (!raw) return null;
+  try {
+    const item = JSON.parse(raw);
+    if (typeof item?.spelling === 'string' && typeof item?.text === 'string') return item;
+  } catch {
+    // Ignore malformed session data.
+  }
+  return null;
+}
+
+let token = readSession(TOKEN_KEY) || '';
+let pendingUndo = parseStoredUndo(readSession(UNDO_KEY));
+let lastData = null;
+let pollTimer = null;
+let pollInFlight = false;
+let activeRequests = 0;
+let activeStatusText = '';
+let sessionEpoch = 0;
 
 function connected(ready) {
   login.hidden = ready;
   for (const selector of ['nav', '#actions', '#dashboard']) find(selector).hidden = !ready;
 }
 
+function syncRunButton(data) {
+  const running = Boolean(data?.running);
+  const configured = Boolean(data?.configured);
+  run.disabled = !configured || running;
+  run.textContent = running ? '正在总结…' : '立即总结';
+  run.setAttribute('aria-busy', running ? 'true' : 'false');
+}
+
+function updateStatus() {
+  const text = activeStatusText || (lastData?.running ? '正在后台总结强化词，页面可继续浏览，完成后将自动更新…' : '');
+  status.textContent = text;
+  status.hidden = !text;
+}
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function startPolling() {
+  if (pollTimer !== null) return;
+  pollTimer = setInterval(() => {
+    if (!token || pollInFlight) return;
+    pollInFlight = true;
+    request('', undefined, { silent: true }).finally(() => {
+      pollInFlight = false;
+    });
+  }, POLL_INTERVAL_MS);
+}
+
+function clearPendingUndo() {
+  pendingUndo = null;
+  removeSession(UNDO_KEY);
+  undoText.textContent = '';
+  undoBanner.hidden = true;
+}
+
+function renderUndoBanner(data) {
+  if (pendingUndo && data.habits.some(word => word.spelling === pendingUndo.spelling && word.text === pendingUndo.text)) {
+    clearPendingUndo();
+    return;
+  }
+  if (!pendingUndo) {
+    undoText.textContent = '';
+    undoBanner.hidden = true;
+    return;
+  }
+  undoText.textContent = `已移除「${pendingUndo.text}」（${pendingUndo.spelling}）`;
+  undoBtn.disabled = Boolean(data.running);
+  undoBanner.hidden = false;
+}
+
 function logout() {
+  sessionEpoch++;
+  stopPolling();
   token = '';
+  lastData = null;
+  activeRequests = 0;
+  activeStatusText = '';
+  removeSession(TOKEN_KEY);
+  clearPendingUndo();
   login.reset();
   message.textContent = '';
+  updateStatus();
+  syncRunButton(null);
   connected(false);
   for (const selector of ['#summary', '#date', '#devices', '#habits']) find(selector).replaceChildren();
   find('#token').focus();
@@ -54,70 +170,155 @@ function rows(selector, items, columns, empty, cells) {
 }
 
 function render(data) {
+  lastData = data;
+  writeSession(TOKEN_KEY, token);
   connected(true);
   auto.checked = data.automatic;
   auto.disabled = !data.configured && !data.automatic;
-  run.disabled = !data.configured || data.running;
-  run.textContent = data.running ? '正在总结…' : '立即总结';
+  syncRunButton(data);
   find('#summary').textContent = data.summary || 'AI 会从近 30 天重复确认的中英文词中挑选强化词。';
   find('#date').textContent = data.generated_ms ? date(data.generated_ms) : '';
-  message.textContent = data.configured ? data.error : '请在服务端设置 JIZHU_DREAM_URL 和 JIZHU_DREAM_MODEL。';
+  message.textContent = data.configured
+    ? (data.error || '')
+    : '服务端尚未配置梦游模型，请在服务端完成模型地址与模型名称配置后重启服务。';
   rows('#habits', data.habits, 4, '总结后，强化词会在设备下次同步时生效。', word => {
     const remove = document.createElement('button');
+    remove.type = 'button';
     remove.textContent = '移除';
+    remove.disabled = Boolean(data.running);
     remove.setAttribute('aria-label', '移除 ' + word.text);
-    remove.onclick = () => request('/remove', { spelling: word.spelling, text: word.text });
-    return [word.spelling, word.text, word.count, remove];
+    remove.onclick = () => request('/remove', { spelling: word.spelling, text: word.text }, {
+      control: remove,
+      statusText: '正在移除强化词…',
+      removedWord: word
+    });
+    return [word.spelling, word.text, word.count ?? '—', remove];
   });
+  renderUndoBanner(data);
   rows('#devices', data.devices, 3, '在手机或 Windows 中填写本站地址和令牌，开启选词同步或梦游。', device => {
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.setAttribute('role', 'switch');
     toggle.setAttribute('aria-label', device.device_id + ' 接收强化词');
     toggle.checked = !!device.enabled;
-    toggle.onchange = () => request('/settings', { device_id: device.device_id, enabled: toggle.checked }, toggle);
+    toggle.onchange = () => request('/settings', { device_id: device.device_id, enabled: toggle.checked }, {
+      control: toggle,
+      toggle,
+      statusText: '正在保存设备设置…'
+    });
     return [deviceLabel(device.device_id), date(device.last_seen_ms), toggle];
   });
+  if (data.running) startPolling();
+  else stopPolling();
+  updateStatus();
 }
 
-async function request(path = '', body, toggle) {
-  const busy = path === '/run';
-  document.body.inert = true;
-  if (busy) run.textContent = '正在总结…';
-  message.textContent = '';
+function formatError(response, data) {
+  if (data?.code === 'auth_not_configured') {
+    return data.error || '服务端尚未配置访问令牌，请在服务端完成访问令牌配置并重启机杼服务。';
+  }
+  if (typeof data?.error === 'string' && data.error.trim()) return data.error;
+  if (!response.ok) return `服务响应异常（HTTP ${response.status}），请稍后重试或检查反向代理配置。`;
+  return '服务返回了无法解析的响应，请刷新核对状态。';
+}
+
+async function request(path = '', body, options = {}) {
+  const { control = null, toggle = null, statusText = '', silent = false, removedWord = null, restored = false } = options;
+  const epoch = sessionEpoch;
+  if (control) {
+    control.disabled = true;
+    control.setAttribute('aria-busy', 'true');
+  }
+  if (!silent) {
+    message.textContent = '';
+    activeRequests++;
+    if (statusText) activeStatusText = statusText;
+    updateStatus();
+  }
   try {
-    const response = await fetch('/v1/input/dream' + path, {
-      method: body ? 'POST' : 'GET',
-      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-      body: JSON.stringify(body)
-    });
+    const headers = { authorization: 'Bearer ' + token };
+    const init = { method: body !== undefined ? 'POST' : 'GET', headers };
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const response = await fetch('/v1/input/dream' + path, init);
+    if (epoch !== sessionEpoch) return;
     if (response.status === 401) {
       logout();
       message.textContent = '令牌无效，请重新输入。';
       return;
     }
-    const data = await response.json();
-    if (response.ok) render(data);
-    else {
+    const contentType = response.headers.get('content-type') || '';
+    const isJson = contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json';
+    let data = null;
+    if (isJson) {
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+    }
+    if (response.ok && data) {
+      if (removedWord) {
+        pendingUndo = {
+          spelling: removedWord.spelling,
+          text: removedWord.text,
+          kind: removedWord.kind,
+          count: removedWord.count
+        };
+        writeSession(UNDO_KEY, JSON.stringify(pendingUndo));
+      } else if (restored) {
+        clearPendingUndo();
+      }
+      render(data);
+    } else {
       if (toggle) toggle.checked = !toggle.checked;
-      message.textContent = data.error;
+      message.textContent = formatError(response, data);
     }
   } catch {
+    if (epoch !== sessionEpoch) return;
     if (toggle) toggle.checked = !toggle.checked;
     message.textContent = '连接失败，请刷新核对状态。';
   } finally {
-    if (busy) run.textContent = '立即总结';
-    document.body.inert = false;
+    if (epoch === sessionEpoch) {
+      if (control) {
+        control.removeAttribute('aria-busy');
+        if (control === run) syncRunButton(lastData);
+        else if (control === auto) auto.disabled = lastData ? (!lastData.configured && !lastData.automatic) : false;
+        else if (control === undoBtn) undoBtn.disabled = Boolean(lastData?.running);
+        else if (control.isConnected) control.disabled = control.closest('#habits') ? Boolean(lastData?.running) : false;
+      }
+      if (!silent) {
+        activeRequests = Math.max(0, activeRequests - 1);
+        if (activeRequests === 0) activeStatusText = '';
+        updateStatus();
+      }
+    }
   }
 }
 
 login.onsubmit = event => {
   event.preventDefault();
+  sessionEpoch++;
+  stopPolling();
   token = find('#token').value.trim();
   login.reset();
-  request();
+  request('', undefined, { control: connect, statusText: '正在连接…' });
 };
-auto.onchange = () => request('/settings', { enabled: auto.checked }, auto);
-run.onclick = () => request('/run', {});
-find('#refresh').onclick = () => request();
+auto.onchange = () => request('/settings', { enabled: auto.checked }, {
+  control: auto,
+  toggle: auto,
+  statusText: '正在保存自动总结设置…'
+});
+run.onclick = () => request('/run', {}, { control: run, statusText: '正在启动总结…' });
+refresh.onclick = () => request('', undefined, { control: refresh, statusText: '正在刷新…' });
+undoBtn.onclick = () => {
+  if (!pendingUndo) return;
+  request('/restore', pendingUndo, { control: undoBtn, statusText: '正在恢复强化词…', restored: true });
+};
 find('#logout').onclick = logout;
+
+if (token) {
+  request('', undefined, { control: connect, statusText: '正在恢复会话…' });
+}
