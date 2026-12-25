@@ -3,12 +3,15 @@ package dev.tanner.jizhu;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.ContentObserver;
 import android.graphics.Typeface;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,11 +34,17 @@ import android.widget.Toast;
 import static dev.tanner.jizhu.Ui.*;
 
 public final class MainActivity extends Activity {
+    private static final int REQUEST_RECORD_AUDIO = 1;
+    private static final String PREF_MIC_REQUESTED = "mic_permission_requested";
+
     private Ui ui;
+    private ScrollView scroll;
+    private View syncPanelView;
     private TextView status;
     private Button keyboard;
     private Button microphone;
     private JizhuEventReporter events;
+    private SharedPreferences preferences;
     private final ContentObserver keyboardChanges = new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override public void onChange(boolean selfChange) { updateKeyboard(); }
     };
@@ -44,6 +53,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         ui = new Ui(this);
         events = JizhuEventReporter.get(this);
+        preferences = getSharedPreferences("jizhu_input", Context.MODE_PRIVATE);
         int cream = getColor(R.color.jizhu_cream);
         WindowInsetsHelper.applyLegacySystemBarColors(getWindow(), cream);
         var root = new FrameLayout(this);
@@ -53,7 +63,7 @@ public final class MainActivity extends Activity {
             v.setPadding(edges.left(), edges.top(), edges.right(), edges.bottom());
             return insets;
         });
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
         int width = getResources().getConfiguration().screenWidthDp > 580 ? ui.dp(580) : -1;
         root.addView(scroll, new FrameLayout.LayoutParams(width, -1, Gravity.CENTER_HORIZONTAL));
         var content = ui.column();
@@ -64,16 +74,69 @@ public final class MainActivity extends Activity {
         content.addView(trialPanel());
         var gap = new LinearLayout.LayoutParams(-1, -2);
         gap.topMargin = ui.dp(16);
-        View sync = syncPanel();
-        content.addView(sync, gap);
+        syncPanelView = syncPanel();
+        content.addView(syncPanelView, gap);
         setContentView(root);
-        if (getIntent().getBooleanExtra("dream", false)) {
-            scroll.post(() -> scroll.smoothScrollTo(0, sync.getTop()));
+        handleLaunchIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleLaunchIntent(intent);
+        updateMicrophoneButton();
+    }
+
+    private void handleLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra("dream", false)) {
+            scroll.post(() -> scroll.smoothScrollTo(0, syncPanelView.getTop()));
         }
-        if (getIntent().getBooleanExtra("request_microphone", false)
-                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+        if (intent.getBooleanExtra("request_microphone", false)) {
+            requestMicrophonePermission();
         }
+    }
+
+    private void requestMicrophonePermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            updateMicrophoneButton();
+            return;
+        }
+        boolean hasRequested = preferences.getBoolean(PREF_MIC_REQUESTED, false);
+        boolean showRationale = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
+        if (DictationState.shouldOpenAppSettingsForMicPermission(false, hasRequested, showRationale)) {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null)));
+            return;
+        }
+        preferences.edit().putBoolean(PREF_MIC_REQUESTED, true).apply();
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
+    }
+
+    private void updateMicrophoneButton() {
+        boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        boolean hasRequested = preferences.getBoolean(PREF_MIC_REQUESTED, false);
+        if (granted) {
+            if (hasRequested) {
+                preferences.edit().putBoolean(PREF_MIC_REQUESTED,
+                        DictationState.nextMicPermissionRequested(true, true)).apply();
+            }
+            microphone.setVisibility(View.GONE);
+            return;
+        }
+        microphone.setVisibility(View.VISIBLE);
+        boolean showRationale = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
+        boolean openSettings = DictationState.shouldOpenAppSettingsForMicPermission(false, hasRequested, showRationale);
+        microphone.setText(openSettings ? "去设置开启麦克风" : "允许使用麦克风");
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_RECORD_AUDIO) return;
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        preferences.edit().putBoolean(PREF_MIC_REQUESTED,
+                DictationState.nextMicPermissionRequested(granted, true)).apply();
+        updateMicrophoneButton();
     }
 
     private View header() {
@@ -113,8 +176,7 @@ public final class MainActivity extends Activity {
         var panel = panel();
         var line = ui.row();
         line.addView(ui.heading("键盘试打"), new LinearLayout.LayoutParams(0, -2, 1));
-        microphone = ui.button("允许使用麦克风", GOLD, 14, v ->
-                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1));
+        microphone = ui.button("允许使用麦克风", GOLD, 14, v -> requestMicrophonePermission());
         ui.icon(microphone, R.drawable.ic_mic);
         microphone.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         line.addView(microphone, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
@@ -229,8 +291,7 @@ public final class MainActivity extends Activity {
         getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
                 false, keyboardChanges);
         updateKeyboard();
-        microphone.setVisibility(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                ? View.GONE : View.VISIBLE);
+        updateMicrophoneButton();
         events.retry();
         events.refreshHabits();
     }

@@ -161,4 +161,12 @@ final class DictationState {
         if (hasTranscript) return FinishViewAction.PRESERVE;
         return FinishViewAction.NONE;
     }
+
+    static boolean shouldOpenAppSettingsForMicPermission(boolean granted, boolean hasRequested, boolean showRationale) {
+        return !granted && hasRequested && !showRationale;
+    }
+
+    static boolean nextMicPermissionRequested(boolean granted, boolean requested) {
+        return !granted && requested;
+    }
 }
