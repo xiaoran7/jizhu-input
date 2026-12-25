@@ -53,6 +53,11 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Popup layout test build failed' }
     & $popupLayoutTest
     if ($LASTEXITCODE -ne 0) { throw "Popup layout test failed: $LASTEXITCODE" }
+    $dictationStateTest = Join-Path $OutputDirectory 'dictation_state_test.exe'
+    & g++ -std=c++20 -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\dictation_state_test.cpp') -o $dictationStateTest
+    if ($LASTEXITCODE -ne 0) { throw 'Dictation state test build failed' }
+    & $dictationStateTest
+    if ($LASTEXITCODE -ne 0) { throw "Dictation state test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }
