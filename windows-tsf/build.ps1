@@ -15,7 +15,7 @@ $voiceRoot = Join-Path $root '..\windows-voice'
 & node (Join-Path $core 'prepare.mjs') windows $OutputDirectory
 if ($LASTEXITCODE -ne 0) { throw 'Rime preparation failed' }
 
-& g++ -std=c++20 -Wall -Wextra -shared -municode -DUNICODE -D_UNICODE -static `
+& g++ -std=c++20 -Wall -Wextra -Werror -shared -municode -DUNICODE -D_UNICODE -static `
     "-I$include" "-I$core" "-I$api" (Join-Path $root 'src\jizhu_tsf.cpp') (Join-Path $root 'src\engine.cpp') -o $output `
     (Join-Path $root 'src\dictation.cpp') (Join-Path $root 'src\popup.cpp') `
     -lole32 -loleaut32 -luuid -ladvapi32 -luser32 -lgdi32 -lcomctl32 -lgdiplus -lmsimg32
@@ -29,37 +29,37 @@ Write-Output "Built $output"
 
 if ($Test) {
     $predictionTest = Join-Path $OutputDirectory 'prediction_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -static "-I$core" "-I$api" (Join-Path $core 'test\prediction_test.cpp') -o $predictionTest
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$core" "-I$api" (Join-Path $core 'test\prediction_test.cpp') -o $predictionTest
     if ($LASTEXITCODE -ne 0) { throw 'Prediction test build failed' }
     & $predictionTest
     if ($LASTEXITCODE -ne 0) { throw "Prediction test failed: $LASTEXITCODE" }
     $composerMoveTest = Join-Path $OutputDirectory 'composer_move_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -static "-I$core" "-I$api" (Join-Path $core 'test\composer_move_test.cpp') -o $composerMoveTest
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$core" "-I$api" (Join-Path $core 'test\composer_move_test.cpp') -o $composerMoveTest
     if ($LASTEXITCODE -ne 0) { throw 'Composer move test build failed' }
     & $composerMoveTest
     if ($LASTEXITCODE -ne 0) { throw "Composer move test failed: $LASTEXITCODE" }
     $coreComposerTest = Join-Path $OutputDirectory 'core_composer_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -static "-I$core" "-I$api" (Join-Path $core 'test\composer_test.cpp') -o $coreComposerTest
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$core" "-I$api" (Join-Path $core 'test\composer_test.cpp') -o $coreComposerTest
     if ($LASTEXITCODE -ne 0) { throw 'Core composer test build failed' }
     & $coreComposerTest
     if ($LASTEXITCODE -ne 0) { throw "Core composer test failed: $LASTEXITCODE" }
     $ledgerTest = Join-Path $OutputDirectory 'ledger_buffer_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\ledger_buffer_test.cpp') -o $ledgerTest
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\ledger_buffer_test.cpp') -o $ledgerTest
     if ($LASTEXITCODE -ne 0) { throw 'Ledger buffer test build failed' }
     & $ledgerTest
     if ($LASTEXITCODE -ne 0) { throw "Ledger buffer test failed: $LASTEXITCODE" }
     $popupLayoutTest = Join-Path $OutputDirectory 'popup_layout_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\popup_layout_test.cpp') -o $popupLayoutTest
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\popup_layout_test.cpp') -o $popupLayoutTest
     if ($LASTEXITCODE -ne 0) { throw 'Popup layout test build failed' }
     & $popupLayoutTest
     if ($LASTEXITCODE -ne 0) { throw "Popup layout test failed: $LASTEXITCODE" }
     $dictationStateTest = Join-Path $OutputDirectory 'dictation_state_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\dictation_state_test.cpp') -o $dictationStateTest
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\dictation_state_test.cpp') -o $dictationStateTest
     if ($LASTEXITCODE -ne 0) { throw 'Dictation state test build failed' }
     & $dictationStateTest
     if ($LASTEXITCODE -ne 0) { throw "Dictation state test failed: $LASTEXITCODE" }
     $popupThemeTest = Join-Path $OutputDirectory 'popup_theme_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\popup_theme_test.cpp') -o $popupThemeTest
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\popup_theme_test.cpp') -o $popupThemeTest
     if ($LASTEXITCODE -ne 0) { throw 'Popup theme test build failed' }
     & $popupThemeTest
     if ($LASTEXITCODE -ne 0) { throw "Popup theme test failed: $LASTEXITCODE" }
@@ -68,7 +68,7 @@ if ($Test) {
     }
     $TestWav = (Resolve-Path -LiteralPath $TestWav).Path
     $testProgram = Join-Path $OutputDirectory 'composer_test.exe'
-    & g++ -std=c++20 -Wall -Wextra -municode -DUNICODE -D_UNICODE -static "-I$include" (Join-Path $root 'test\composer_test.cpp') `
+    & g++ -std=c++20 -Wall -Wextra -Werror -municode -DUNICODE -D_UNICODE -static "-I$include" (Join-Path $root 'test\composer_test.cpp') `
         -o $testProgram -lole32 -luuid -luser32
     if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
     $voice = Join-Path $OutputDirectory 'voice\jizhu-voice.exe'

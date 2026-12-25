@@ -12,7 +12,7 @@ $output = Join-Path $OutputDirectory 'jizhu-voice.exe'
 & node (Join-Path $repository 'input-core\prepare.mjs') windows-voice $OutputDirectory
 if ($LASTEXITCODE -ne 0) { throw 'Windows voice dependency preparation failed' }
 
-& g++ -std=c++20 -O1 -Wall -Wextra -municode -DUNICODE -D_UNICODE -static `
+& g++ -std=c++20 -O1 -Wall -Wextra -Werror -municode -DUNICODE -D_UNICODE -static `
     "-I$sdk" "-I$deps" (Join-Path $PSScriptRoot 'jizhu_voice.cpp') `
     (Join-Path $PSScriptRoot 'microphone.cpp') (Join-Path $PSScriptRoot 'voice_log.cpp') `
     (Join-Path $sdk 'libvosk.lib') -o $output -lwinhttp -lwinmm -lole32

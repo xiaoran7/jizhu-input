@@ -821,7 +821,8 @@ void testComposer(const std::filesystem::path& folder) {
     const auto shared = folder / "rime";
     auto library = LoadLibraryW((folder / "rime.dll").c_str());
     assert(library);
-    auto getApi = reinterpret_cast<decltype(&rime_get_api)>(GetProcAddress(library, "rime_get_api"));
+    auto getApi = reinterpret_cast<decltype(&rime_get_api)>(
+        reinterpret_cast<void*>(GetProcAddress(library, "rime_get_api")));
     assert(getApi);
     auto api = getApi();
     jizhu::Spellings spellings;
@@ -912,7 +913,7 @@ void testComposer(const std::filesystem::path& folder) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int, [[maybe_unused]] char** argv) {
     testSortedTablesAndLookups();
     testHistoryPredict();
     testSpellingsCorrection();

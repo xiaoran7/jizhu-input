@@ -122,8 +122,10 @@ int wmain(int argc, wchar_t** argv) {
     assert(SetEnvironmentVariableW(L"LOCALAPPDATA", sandbox.c_str()));
     auto library = LoadLibraryW((fs::current_path() / "jizhu-tsf.dll").c_str());
     assert(library);
-    auto factory = reinterpret_cast<HRESULT (*)(REFCLSID, REFIID, void**)>(GetProcAddress(library, "DllGetClassObject"));
-    auto unload = reinterpret_cast<HRESULT (*)()>(GetProcAddress(library, "DllCanUnloadNow"));
+    auto factory = reinterpret_cast<HRESULT (*)(REFCLSID, REFIID, void**)>(
+        reinterpret_cast<void*>(GetProcAddress(library, "DllGetClassObject")));
+    auto unload = reinterpret_cast<HRESULT (*)()>(
+        reinterpret_cast<void*>(GetProcAddress(library, "DllCanUnloadNow")));
     assert(factory && unload && GetProcAddress(library, "DllRegisterServer") && GetProcAddress(library, "DllUnregisterServer"));
     IClassFactory* creator = nullptr;
     assert(factory(CLSID_JIZHU_TSF, IID_IClassFactory, reinterpret_cast<void**>(&creator)) == S_OK);
@@ -176,7 +178,8 @@ int wmain(int argc, wchar_t** argv) {
     first.clipped = true;
     // Without GetScreenExt the clipped caret is constrained to the host monitor.
     // The isolated host can run while another display owns the foreground window.
-    MONITORINFO hostMonitor{sizeof(MONITORINFO)};
+    MONITORINFO hostMonitor{};
+    hostMonitor.cbSize = sizeof(hostMonitor);
     auto hostWindow = field ? field : GetForegroundWindow();
     assert(GetMonitorInfoW(MonitorFromWindow(hostWindow, MONITOR_DEFAULTTOPRIMARY), &hostMonitor));
     const RECT hostArea = hostMonitor.rcWork;
