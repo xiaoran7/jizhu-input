@@ -323,6 +323,31 @@ struct TypingCheckpoint {
     std::string tailHash;
 };
 
+struct BoundaryWindow {
+    std::string head;
+    std::string tail;
+
+    void appendLine(std::string_view line) {
+        if (head.size() < kBoundaryWindowBytes) {
+            const std::size_t take =
+                (std::min)(static_cast<std::size_t>(kBoundaryWindowBytes) - head.size(), line.size());
+            head.append(line.data(), take);
+            if (head.size() < kBoundaryWindowBytes) head.push_back('\n');
+        }
+        const std::size_t lineBytes = line.size() + 1;
+        if (lineBytes >= kBoundaryWindowBytes) {
+            const std::size_t fromLine = static_cast<std::size_t>(kBoundaryWindowBytes) - 1;
+            tail.assign(line.data() + (line.size() - fromLine), fromLine);
+            tail.push_back('\n');
+        } else {
+            const std::size_t maxKeep = static_cast<std::size_t>(kBoundaryWindowBytes) - lineBytes;
+            if (tail.size() > maxKeep) tail.erase(0, tail.size() - maxKeep);
+            tail.append(line.data(), line.size());
+            tail.push_back('\n');
+        }
+    }
+};
+
 struct LedgerProbe {
     std::uint64_t size = 0;
     std::uint64_t writeTime = 0;
@@ -413,7 +438,9 @@ bool parseTypingCheckpoint(const json& entry, TypingCheckpoint& out) {
     return true;
 }
 
-bool validateTypingCheckpoint(HANDLE file, const FileIdentity& identity, const TypingCheckpoint& cp) {
+bool validateTypingCheckpoint(HANDLE file, const FileIdentity& identity, const TypingCheckpoint& cp,
+                              BoundaryWindow& outWindow) {
+    outWindow = {};
     if (cp.offset == 0 || cp.offset > identity.fileSize) return false;
     if (cp.volumeSerial != identity.volumeSerial ||
         cp.fileIndex != identity.fileIndex ||
@@ -429,28 +456,52 @@ bool validateTypingCheckpoint(HANDLE file, const FileIdentity& identity, const T
     }
     const std::size_t headLen = static_cast<std::size_t>((std::min)(cp.offset, kBoundaryWindowBytes));
     std::string headBytes;
-    if (!readExactAt(file, 0, headLen, headBytes) ||
-        sha256Hex(headBytes) != cp.headHash) {
+    if (cp.offset <= kBoundaryWindowBytes) {
+        if (cp.headHash != cp.tailHash) return false;
+        headBytes = tailBytes;
+    } else if (!readExactAt(file, 0, headLen, headBytes) ||
+               sha256Hex(headBytes) != cp.headHash) {
         return false;
     }
+    outWindow.head = std::move(headBytes);
+    outWindow.tail = std::move(tailBytes);
     return true;
 }
 
-bool buildTypingCheckpointJson(HANDLE file, const FileIdentity& identity, std::uint64_t offset, json& out) {
+bool buildTypingCheckpointJson(HANDLE file, const FileIdentity& identity, std::uint64_t offset,
+                               const BoundaryWindow& tracked, json& out) {
+    FileIdentity current{};
+    if (!readFileIdentity(file, current) ||
+        current.volumeSerial != identity.volumeSerial ||
+        current.fileIndex != identity.fileIndex ||
+        current.creationTime != identity.creationTime ||
+        offset > current.fileSize) {
+        return false;
+    }
     std::string headHash;
     std::string tailHash;
     if (offset > 0) {
-        const std::size_t headLen = static_cast<std::size_t>((std::min)(offset, kBoundaryWindowBytes));
-        const std::size_t tailLen = static_cast<std::size_t>((std::min)(offset, kBoundaryWindowBytes));
-        std::string headBytes;
-        std::string tailBytes;
-        if (!readExactAt(file, 0, headLen, headBytes) ||
-            !readExactAt(file, offset - tailLen, tailLen, tailBytes) ||
-            tailBytes.empty() || tailBytes.back() != '\n') {
+        const std::size_t expectedLen = static_cast<std::size_t>((std::min)(offset, kBoundaryWindowBytes));
+        if (tracked.head.size() != expectedLen || tracked.tail.size() != expectedLen ||
+            tracked.tail.empty() || tracked.tail.back() != '\n') {
             return false;
         }
-        headHash = sha256Hex(headBytes);
-        tailHash = sha256Hex(tailBytes);
+        std::string currentTail;
+        if (!readExactAt(file, offset - expectedLen, expectedLen, currentTail) ||
+            currentTail != tracked.tail) {
+            return false;
+        }
+        if (offset <= kBoundaryWindowBytes) {
+            if (currentTail != tracked.head) return false;
+        } else {
+            std::string currentHead;
+            if (!readExactAt(file, 0, expectedLen, currentHead) ||
+                currentHead != tracked.head) {
+                return false;
+            }
+        }
+        headHash = sha256Hex(tracked.head);
+        tailHash = sha256Hex(tracked.tail);
     }
     out = json{
         {"offset", offset},
@@ -616,9 +667,10 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     }
 
     std::uint64_t startOffset = 0;
+    BoundaryWindow boundary;
     if (typing) {
         if (hadStoredOffset && storedOffset > 0) {
-            if (validateTypingCheckpoint(ledgerFile.get(), identity, storedTypingCheckpoint)) {
+            if (validateTypingCheckpoint(ledgerFile.get(), identity, storedTypingCheckpoint, boundary)) {
                 startOffset = storedOffset;
             } else {
                 checkpointMismatch = true;
@@ -657,18 +709,29 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     std::uint64_t lineStart = startOffset;
     std::uint64_t contiguousOffset = startOffset;
     bool contiguous = true;
-    auto persistOffset = [&]() {
+    auto advanceContiguous = [&](std::string_view scannedLine, std::uint64_t nextOffset) {
+        if (!contiguous) return;
+        contiguousOffset = nextOffset;
+        if (typing) boundary.appendLine(scannedLine);
+    };
+    auto persistOffset = [&]() -> bool {
         if (offsetsCorrupt || checkpointMismatch ||
             (hadStoredOffset ? contiguousOffset != storedOffset : contiguousOffset > 0)) {
             if (typing) {
                 json entry;
-                if (!buildTypingCheckpointJson(ledgerFile.get(), identity, contiguousOffset, entry)) return;
+                if (!buildTypingCheckpointJson(ledgerFile.get(), identity, contiguousOffset, boundary, entry)) {
+                    if (offsets.erase(offsetKey) > 0 || offsetsCorrupt) {
+                        saveOffsets(offsetsPath, offsets);
+                    }
+                    return false;
+                }
                 offsets[offsetKey] = std::move(entry);
             } else {
                 offsets[offsetKey] = contiguousOffset;
             }
             saveOffsets(offsetsPath, offsets);
         }
+        return true;
     };
 
     std::unique_ptr<Upload> upload;
@@ -681,7 +744,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
         if (!delivered.empty()) {
             const auto fastId = typing ? extractEventId(line) : extractSessionId(line);
             if (fastId && delivered.contains(*fastId)) {
-                if (contiguous) contiguousOffset = nextOffset;
+                advanceContiguous(line, nextOffset);
                 continue;
             }
         }
@@ -694,13 +757,13 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
             continue;
         }
         if (!bundle.contains("sync_server") || bundle["sync_server"] != server) {
-            if (contiguous) contiguousOffset = nextOffset;
+            advanceContiguous(line, nextOffset);
             continue;
         }
         try {
             const auto id = (typing ? bundle.at("event_id") : bundle.at("session").at("session_id")).get<std::string>();
             if (delivered.contains(id)) {
-                if (contiguous) contiguousOffset = nextOffset;
+                advanceContiguous(line, nextOffset);
                 continue;
             }
             if (typing) {
@@ -715,7 +778,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
                     }
                 }
                 if (!eligible) {
-                    if (contiguous) contiguousOffset = nextOffset;
+                    advanceContiguous(line, nextOffset);
                     continue;
                 }
             }
@@ -728,7 +791,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
             if (result == Result::delivered) {
                 appendLine(receipts, id);
                 delivered.insert(id);
-                if (contiguous) contiguousOffset = nextOffset;
+                advanceContiguous(line, nextOffset);
             } else {
                 outcome = result;
                 contiguous = false;
@@ -741,7 +804,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
         }
     }
     if (reader.bad()) throw std::runtime_error("cannot read voice record");
-    persistOffset();
+    if (!persistOffset() && outcome == Result::delivered) return Result::retry;
     return outcome;
 }
 }  // namespace

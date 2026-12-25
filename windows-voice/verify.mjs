@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import dependencies from '../input-core/dependencies.json' with { type: 'json' };
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -28,6 +28,7 @@ let calls = 0;
 let disconnectAt = 0;
 let badReceipt = false;
 let onFirstUpload;
+let onInputEventUpload;
 let habitDevice;
 let inputPosts = 0;
 
@@ -37,7 +38,15 @@ const endpoint = createServer((request, response) => {
   const url = new URL(request.url, 'http://localhost');
   if (url.pathname === '/v1/input/habits' || url.pathname === '/v1/input/events') {
     if (request.method === 'GET') habitDevice = url.searchParams.get('device_id');
-    else inputPosts++;
+    else {
+      inputPosts++;
+      if (onInputEventUpload) {
+        const hook = onInputEventUpload;
+        onInputEventUpload = undefined;
+        hook(() => inputService.emit('request', request, response));
+        return;
+      }
+    }
     inputService.emit('request', request, response);
     return;
   }
@@ -723,7 +732,68 @@ try {
     await runTypingWorker(pinTypingDir, { pinyin: true, english: false });
     assert.equal(inputPosts - beforePosts, 1);
     assertTypingCheckpoint(pinTypingOffsets, keyPinyinOnly, tpPinOffset);
-    console.log('Typing checkpoint persistence, setting toggle rescan, identity/boundary fallback and bad-line pinning passed');
+
+    // Suspended upload + same-length in-place overwrite must not advance checkpoint with B's hash + A's offset;
+    // after resuming, the next pass must rescan via receipts and still deliver B (both from offset 0 and offset > 0).
+    const inFlightDir = path.join(sandbox, 'typing-inflight');
+    const inFlightInput = path.join(inFlightDir, 'Jizhu', 'Input');
+    const inFlightLedger = path.join(inFlightInput, 'input-events.ndjson');
+    const inFlightReceipts = path.join(inFlightInput, 'input-uploaded.ids');
+    const inFlightOffsets = path.join(inFlightInput, 'input-sync-offsets.json');
+    mkdirSync(inFlightInput, { recursive: true });
+    const evA = makeTypingEvent({ candidate: '在途旧词' });
+    const evB = makeTypingEvent({ candidate: '在途新词' });
+    const evALine = JSON.stringify(evA) + '\n';
+    const evBLine = JSON.stringify(evB) + '\n';
+    assert.equal(Buffer.byteLength(evBLine, 'utf8'), Buffer.byteLength(evALine, 'utf8'));
+    writeFileSync(inFlightLedger, evALine, 'utf8');
+    let rewriteDone = false;
+    onInputEventUpload = resume => {
+      writeFileSync(inFlightLedger, evBLine, 'utf8');
+      rewriteDone = true;
+      resume();
+    };
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(rewriteDone, true);
+    assert.equal(inputPosts - beforePosts, 1);
+    assert.equal(existsSync(inFlightOffsets) ? readOffsets(inFlightOffsets)[keyPinyinOnly] : undefined, undefined);
+
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(inFlightOffsets, keyPinyinOnly, statSync(inFlightLedger).size);
+
+    // Also test in-flight overwrite when starting from a non-zero valid checkpoint.
+    const evC = makeTypingEvent({ candidate: '在途续旧' });
+    const evD = makeTypingEvent({ candidate: '在途续新' });
+    const evCLine = JSON.stringify(evC) + '\n';
+    const evDLine = JSON.stringify(evD) + '\n';
+    assert.equal(Buffer.byteLength(evDLine, 'utf8'), Buffer.byteLength(evCLine, 'utf8'));
+    appendFileSync(inFlightLedger, evCLine, 'utf8');
+    rewriteDone = false;
+    onInputEventUpload = resume => {
+      writeFileSync(inFlightLedger, evBLine + evDLine, 'utf8');
+      rewriteDone = true;
+      resume();
+    };
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(rewriteDone, true);
+    assert.equal(inputPosts - beforePosts, 1);
+    assert.equal(readOffsets(inFlightOffsets)[keyPinyinOnly], undefined);
+
+    beforePosts = inputPosts;
+    await runTypingWorker(inFlightDir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 1);
+    assertTypingCheckpoint(inFlightOffsets, keyPinyinOnly, statSync(inFlightLedger).size);
+    const inFlightReceiptLines = readFileSync(inFlightReceipts, 'utf8').trimEnd().split(/\r?\n/);
+    for (const ev of [evA, evB, evC, evD]) {
+      assert.equal(inFlightReceiptLines.filter(id => id === ev.event_id).length, 1);
+      const row = database.prepare('SELECT event_id FROM input_events WHERE event_id = ?').get(ev.event_id);
+      assert.equal(row?.event_id, ev.event_id);
+    }
+    console.log('Typing checkpoint persistence, setting toggle rescan, identity/boundary fallback, in-flight overwrite and bad-line pinning passed');
   }
 } finally {
   await new Promise(resolve => endpoint.close(resolve));
