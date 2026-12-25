@@ -1439,6 +1439,36 @@ int wmain(int argc, wchar_t** argv) {
     state[VK_LBUTTON] = 0;
     assert(SetKeyboardState(state));
     assert(popup().empty());
+    // A complete mouse click or wheel event while Shift is held (without changing selection or focus)
+    // must cancel Shift tap via the thread-local WH_MOUSE hook even when buttons are released before Shift up.
+    auto pumpMouse = [&](int expected) {
+        MSG msg{};
+        int seen = 0;
+        while (PeekMessageW(&msg, first.field, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)) ++seen;
+        assert(seen == expected);
+    };
+    shift(true);
+    press(VK_LSHIFT);
+    assert(PostMessageW(first.field, WM_LBUTTONDOWN, MK_LBUTTON | MK_SHIFT, 0));
+    assert(PostMessageW(first.field, WM_LBUTTONUP, MK_SHIFT, 0));
+    pumpMouse(2);
+    releaseShift(VK_LSHIFT, false);
+    assert(popup().empty());
+    shift(true);
+    press(VK_LSHIFT);
+    assert(PostMessageW(first.field, WM_MOUSEWHEEL, MAKEWPARAM(MK_SHIFT, WHEEL_DELTA), 0));
+    pumpMouse(1);
+    releaseShift(VK_LSHIFT, false);
+    assert(popup().empty());
+    // Mouse movement without button press or wheel while Shift is held must not cancel Shift tap.
+    shift(true);
+    press(VK_LSHIFT);
+    assert(PostMessageW(first.field, WM_MOUSEMOVE, MK_SHIFT, MAKELPARAM(4, 4)));
+    pumpMouse(1);
+    releaseShift(VK_LSHIFT, true);
+    assert(popup().find(L"English") != std::wstring::npos);
+    toggle(false);
+    waitFor([] { return popup().empty(); });
     // Host lock (TF_E_SYNCHRONOUS) avoids arming or firing Shift tap on stale selection.
     first.deny_lock = true;
     shift(true);
