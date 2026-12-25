@@ -93,6 +93,16 @@ async function requestJson(baseUrl, pathname, options = {}) {
   return { status: response.status, body: await response.json() };
 }
 
+async function waitForDreamIdle(call) {
+  for (let i = 0; i < 100; i++) {
+    const overview = await call('dream');
+    assert.equal(overview.status, 200);
+    if (!overview.body.running) return overview.body;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('dream job did not finish in time');
+}
+
 test('dream publishes only repeated selections and honors device switches and removals', async t => {
   const token = crypto.randomUUID();
   let evidence;
@@ -121,15 +131,22 @@ test('dream publishes only repeated selections and honors device switches and re
       assert.equal((await call('events', { ...event, device_id, payload })).status, 201);
     }
   }
-  const result = await call('dream/run', {});
-  assert.equal(result.status, 200);
-  assert.equal(result.body.devices.length, 2);
+  const started = await call('dream/run', {});
+  assert.equal(started.status, 202);
+  assert.equal(started.body.running, true);
+  assert.equal(started.body.devices.length, 2);
+  const completed = await waitForDreamIdle(call);
+  assert.equal(completed.running, false);
+  assert.equal(completed.habits.length, 2);
   const chinese = { spelling: 'jizhu', kind: 'pinyin', text: '机杼' };
   const english = { spelling: 'programming', kind: 'english', text: 'programming' };
   assert.deepEqual(evidence.sort((a, b) => a.text.localeCompare(b.text, 'en')),
     [{ ...english, count: 2 }, { ...chinese, count: 2 }]);
   ids = [7];
-  assert.equal((await call('dream/run', {})).status, 502);
+  const badStart = await call('dream/run', {});
+  assert.equal(badStart.status, 202);
+  const badDone = await waitForDreamIdle(call);
+  assert.match(badDone.error, /模型调用失败/);
   const download = async name => (await call('habits?device_id=' + name)).body;
   assert.equal((await download('windows')).version, 1);
   await call('dream/settings', { device_id: 'android', enabled: false });
@@ -138,9 +155,90 @@ test('dream publishes only repeated selections and honors device switches and re
   await call('dream/remove', chinese);
   assert.deepEqual((await download('windows')).habits, [english]);
   ids = [0];
-  await call('dream/run', {});
+  assert.equal((await call('dream/run', {})).status, 202);
+  await waitForDreamIdle(call);
   assert.deepEqual(evidence, [{ ...english, count: 2 }]);
   assert.equal((await call('events')).body.events.length, 12);
+});
+
+test('dream runs asynchronously with 202, blocks conflicting mutations, and restores removed habits transactionally', async t => {
+  const token = crypto.randomUUID();
+  let releaseModel;
+  let lastEvidence = [];
+  const server = await createTestServer(token, async words => {
+    lastEvidence = words;
+    await new Promise(resolve => { releaseModel = resolve; });
+    return { summary: '常用机杼', ids: [0] };
+  });
+  t.after(server.close);
+  const call = (path, data) => requestJson(server.baseUrl, '/v1/input/' + path, {
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    method: data !== undefined ? 'POST' : 'GET',
+    body: data !== undefined ? JSON.stringify(data) : undefined
+  });
+
+  const now = Date.now() - 1000;
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await call('events', {
+      event_type: 'candidate_accepted', device_id: 'windows-01', occurred_at_ms: now + i,
+      payload: { input: 'jizhu', spelling: 'jizhu', candidate: '机杼' }
+    })).status, 201);
+  }
+
+  // Trigger async run: returns 202 immediately while model is still pending.
+  const runRes = await call('dream/run', {});
+  assert.equal(runRes.status, 202);
+  assert.equal(runRes.body.running, true);
+
+  // Concurrent run, remove, and restore return 409 while running.
+  assert.equal((await call('dream/run', {})).status, 409);
+  assert.equal((await call('dream/remove', { spelling: 'jizhu', text: '机杼' })).status, 409);
+  assert.equal((await call('dream/restore', { spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 2 })).status, 409);
+
+  // Release model and confirm polling observes completion.
+  releaseModel();
+  const done = await waitForDreamIdle(call);
+  assert.equal(done.running, false);
+  assert.equal(done.version, 1);
+  assert.equal(done.habits.length, 1);
+  assert.equal(done.habits[0].text, '机杼');
+
+  // Remove habit and verify version increments and download excludes it.
+  const removed = await call('dream/remove', { spelling: 'jizhu', text: '机杼' });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.version, 2);
+  assert.deepEqual(removed.body.habits, []);
+
+  // Invalid restore input returns 400; non-removed habit returns 404.
+  assert.equal((await call('dream/restore', { spelling: 'BAD!', text: '机杼' })).status, 400);
+  assert.equal((await call('dream/restore', { spelling: 'other', text: '其他', kind: 'pinyin' })).status, 404);
+
+  // Restore habit: clears removed_habits, re-inserts into dream.habits, increments version.
+  const restored = await call('dream/restore', { spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 2 });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.version, 3);
+  assert.equal(restored.body.habits.length, 1);
+  assert.equal(restored.body.habits[0].text, '机杼');
+  assert.equal(restored.body.habits[0].count, 2);
+
+  // Restoring again returns 404 since removed_habits entry was cleared.
+  assert.equal((await call('dream/restore', { spelling: 'jizhu', text: '机杼', kind: 'pinyin' })).status, 404);
+
+  // Subsequent summary includes the restored habit in evidence again.
+  const secondRun = await call('dream/run', {});
+  assert.equal(secondRun.status, 202);
+  releaseModel();
+  await waitForDreamIdle(call);
+  assert.deepEqual(lastEvidence, [{ spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 2 }]);
+});
+
+test('unconfigured loopback dream route returns plain-Chinese 403 without raw env variable names', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+  const res = await requestJson(server.baseUrl, '/v1/input/dream');
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 'auth_not_configured');
+  assert.doesNotMatch(res.body.error, /JIZHU_API_TOKEN|JIZHU_DREAM_URL|JIZHU_DREAM_MODEL/);
 });
 
 test('daily summaries honor consent, local 03:00 and the saved attempt across restarts', async t => {
