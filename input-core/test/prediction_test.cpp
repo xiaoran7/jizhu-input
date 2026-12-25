@@ -18,6 +18,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -727,6 +728,92 @@ void testComposerEnglishRanking() {
     composer.setHabits({});
 }
 
+void testComposerEnglishExactMatch() {
+    jizhu::Spellings spellings;
+    FakeRime::reset();
+    RimeApi api = FakeRime::makeApi();
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(composer.setEnglishMode(true));
+
+    auto typeWord = [&](std::string_view letters) {
+        composer.clear(false);
+        for (char c : letters) assert(composer.key(c));
+        return composer.view();
+    };
+
+    // Valid English words (from englishCompletions, englishByFirst, contractions, and mixed/upper case)
+    // must never emit typo corrections ("2 纠错") or non-prefix 1-edit neighbors.
+    for (std::string_view word : {"hello", "sorry", "from", "money", "don't", "it's", "getting",
+                                  "HELLO", "Hello"}) {
+        auto view = typeWord(word);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == word);
+        assert(view.hint.find("2 纠错") == std::string::npos);
+        const auto lower = jizhu::lowerEnglish(std::string(word));
+        for (size_t i = 1; i < view.candidates.size(); ++i) {
+            const auto candLower = jizhu::lowerEnglish(view.candidates[i]);
+            assert(candLower.compare(0, lower.size(), lower) == 0);
+        }
+    }
+
+    // Valid words with longer dictionary completions still surface prefix completions.
+    {
+        auto view = typeWord("form");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == "form");
+        assert(view.candidates[1] == "former");
+        assert(view.hint == "2 补全 former");
+    }
+
+    // Genuine typos still produce typo corrections.
+    for (const auto& [typo, expected, expectedHint] :
+         std::initializer_list<std::tuple<const char*, const char*, const char*>>{
+             {"helo", "hello", "2 纠错 hello"},
+             {"WROLD", "WORLD", "2 纠错 WORLD"},
+             {"teh", "the", "2 纠错 the"},
+             {"don'x", "don't", "2 纠错 don't"},
+         }) {
+        auto view = typeWord(typo);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == typo);
+        assert(view.candidates[1] == expected);
+        assert(view.hint == expectedHint);
+    }
+
+    // Personal habits: mixed-case exact match surfaces override and suppresses typo corrections,
+    // while non-dictionary habits suppress corrections only when noLearning is false.
+    composer.setHabits({{"iPhone", "english", "iphone"}, {"hellx", "english", "hellx"}});
+    {
+        auto view = typeWord("iphone");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == "iphone");
+        assert(view.candidates[1] == "iPhone");
+        assert(view.hint == "2 补全 iPhone");
+    }
+    {
+        auto view = typeWord("hellx");
+        assert(view.candidates.size() == 1);
+        assert(view.candidates[0] == "hellx");
+        assert(view.hint.empty());
+    }
+
+    assert(composer.setNoLearning(true));
+    {
+        auto view = typeWord("iphone");
+        assert(std::find(view.candidates.begin(), view.candidates.end(), "iPhone") ==
+               view.candidates.end());
+    }
+    {
+        auto view = typeWord("hellx");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == "hellx");
+        assert(view.candidates[1] == "hello");
+        assert(view.hint == "2 纠错 hello");
+    }
+    assert(composer.setNoLearning(false));
+}
+
 #ifdef _WIN32
 // The Windows test build places librime and the shared dictionaries next to this executable.
 void testComposer(const std::filesystem::path& folder) {
@@ -832,6 +919,7 @@ int main(int argc, char** argv) {
     testComposerNoLearning();
     testEnglishCaseAndMode();
     testComposerEnglishRanking();
+    testComposerEnglishExactMatch();
 #ifdef _WIN32
     testComposer(std::filesystem::absolute(argv[0]).parent_path());
 #endif

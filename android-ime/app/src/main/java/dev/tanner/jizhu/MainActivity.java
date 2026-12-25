@@ -32,17 +32,10 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
-import static dev.tanner.jizhu.Ui.*;
-
 public final class MainActivity extends Activity {
     static final String EXTRA_MIC_RECOVERY = "mic_recovery";
     private static final int REQUEST_RECORD_AUDIO = 1;
     private static final String PREF_MIC_REQUESTED = "mic_permission_requested";
-    private static final int SUCCESS_GREEN = 0xff4e8065;
-    private static final int WARN_AMBER = 0xffad7540;
-    private static final int ERROR_RED = 0xffa63d33;
-    private static final int ERROR_BG = 0xfffbece9;
-    private static final int WARN_BG = 0xfffdf3df;
 
     private Ui ui;
     private ScrollView scroll;
@@ -140,10 +133,10 @@ public final class MainActivity extends Activity {
         name.setLetterSpacing(0.04f);
         intro.addView(name);
         status = ui.label("", 14);
-        status.setTextColor(MUTED);
+        status.setTextColor(ui.palette.muted);
         status.setPadding(0, ui.dp(6), 0, ui.dp(18));
         intro.addView(status);
-        keyboard = ui.button("", INK, 15, null);
+        keyboard = ui.button("", ui.palette.ink, 15, null);
         keyboard.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         intro.addView(keyboard, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         header.addView(intro, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL));
@@ -152,7 +145,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout panel() {
         var panel = ui.column();
-        panel.setBackground(ui.surface(PAPER, 22));
+        panel.setBackground(ui.surface(ui.palette.paper, 22));
         panel.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(18));
         return panel;
     }
@@ -161,15 +154,15 @@ public final class MainActivity extends Activity {
         var panel = panel();
         var line = ui.row();
         line.addView(ui.heading("键盘试打"), new LinearLayout.LayoutParams(0, -2, 1));
-        microphone = ui.button("允许使用麦克风", GOLD, 14, null);
-        ui.icon(microphone, R.drawable.ic_mic);
+        microphone = ui.button("允许使用麦克风", ui.palette.gold, 14, null);
+        ui.icon(microphone, R.drawable.ic_mic, ui.palette.onGold);
         microphone.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         line.addView(microphone, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         panel.addView(line);
         micHint = ui.label("", 13);
-        micHint.setTextColor(WARN_AMBER);
+        micHint.setTextColor(ui.palette.statusWarn);
         micHint.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
-        micHint.setBackground(ui.surface(WARN_BG, 10));
+        micHint.setBackground(ui.surface(ui.palette.statusWarnBg, 10));
         micHint.setVisibility(View.GONE);
         var hintParams = new LinearLayout.LayoutParams(-1, -2);
         hintParams.topMargin = ui.dp(10);
@@ -189,8 +182,8 @@ public final class MainActivity extends Activity {
         var headerRow = ui.row();
         headerRow.addView(ui.heading("数据同步"), new LinearLayout.LayoutParams(0, ui.dp(36), 1));
         unsavedBadge = ui.label("未保存", 12);
-        unsavedBadge.setTextColor(WARN_AMBER);
-        unsavedBadge.setBackground(ui.surface(WARN_BG, 8, 1, WARN_AMBER));
+        unsavedBadge.setTextColor(ui.palette.statusWarn);
+        unsavedBadge.setBackground(ui.surface(ui.palette.statusWarnBg, 8, 1, ui.palette.statusWarn));
         unsavedBadge.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3));
         unsavedBadge.setVisibility(View.GONE);
         headerRow.addView(unsavedBadge, -2, -2);
@@ -201,7 +194,7 @@ public final class MainActivity extends Activity {
         syncBanner.setVisibility(View.GONE);
         syncBannerText = ui.label("", 13);
         syncBanner.addView(syncBannerText, -1, -2);
-        syncRetryButton = ui.button("重试上传", GOLD, 13, v -> events.retryNow());
+        syncRetryButton = ui.button("重试上传", ui.palette.gold, 13, v -> events.retryNow());
         syncRetryButton.setPadding(ui.dp(14), 0, ui.dp(14), 0);
         var retryParams = new LinearLayout.LayoutParams(-2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         retryParams.topMargin = ui.dp(8);
@@ -226,7 +219,7 @@ public final class MainActivity extends Activity {
         voice.setOnCheckedChangeListener((button, checked) -> updateDirtyState());
 
         var divider = new View(this);
-        divider.setBackgroundColor(LINE);
+        divider.setBackgroundColor(ui.palette.line);
         panel.addView(divider, -1, ui.dp(1));
         address = field("https://", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addField(panel, "服务地址", address);
@@ -264,7 +257,7 @@ public final class MainActivity extends Activity {
         });
         token.setSaveEnabled(false);
         token.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
-        var save = ui.button("保存设置", GOLD, 16, v -> saveSyncSettings(v));
+        var save = ui.button("保存设置", ui.palette.gold, 16, v -> saveSyncSettings(v));
         var params = new LinearLayout.LayoutParams(-1, ui.dp(50));
         params.topMargin = ui.dp(20);
         panel.addView(save, params);
@@ -309,10 +302,10 @@ public final class MainActivity extends Activity {
 
         int generation = ++verifyGeneration;
         if (!saved.uploadsEnabled() && !saved.dream()) {
-            showSaveFeedback("已保存（同步已关闭）", MUTED);
+            showSaveFeedback("已保存（同步已关闭）", ui.palette.muted);
             return;
         }
-        showSaveFeedback("已保存，正在验证服务连接与令牌…", MUTED);
+        showSaveFeedback("已保存，正在验证服务连接与令牌…", ui.palette.muted);
         events.verifyConnection(saved, result -> {
             if (generation != verifyGeneration || isFinishing() || isDestroyed()) return;
             renderVerificationResult(result);
@@ -327,18 +320,18 @@ public final class MainActivity extends Activity {
 
     private void renderVerificationResult(JizhuEventReporter.VerificationResult result) {
         switch (result.state()) {
-            case VERIFIED -> showSaveFeedback("已保存，连接与令牌验证通过", SUCCESS_GREEN);
-            case AUTH_ERROR -> showSaveFeedback("已保存，但认证失败（HTTP " + result.httpCode() + "），请检查访问令牌", ERROR_RED);
+            case VERIFIED -> showSaveFeedback("已保存，连接与令牌验证通过", ui.palette.statusSuccess);
+            case AUTH_ERROR -> showSaveFeedback("已保存，但认证失败（HTTP " + result.httpCode() + "），请检查访问令牌", ui.palette.statusError);
             case REQUEST_ERROR -> showSaveFeedback(
                     result.httpCode() == 200
                             ? "已保存，但该地址返回的不是机杼服务响应（HTTP 200），请检查服务地址"
                             : "已保存，但服务返回异常（HTTP " + result.httpCode() + "），请检查服务地址",
-                    ERROR_RED);
+                    ui.palette.statusError);
             case UNREACHABLE -> showSaveFeedback(
                     result.httpCode() > 0
                             ? "已离线保存，服务端暂时不可用（HTTP " + result.httpCode() + "），稍后将自动重试"
                             : "已离线保存，暂时无法连接服务，恢复网络后将自动重试",
-                    WARN_AMBER);
+                    ui.palette.statusWarn);
         }
     }
 
@@ -361,8 +354,8 @@ public final class MainActivity extends Activity {
         int pending = status.pendingCount();
         switch (status.state()) {
             case PAUSED_AUTH -> {
-                syncBanner.setBackground(ui.surface(ERROR_BG, 12, 1, ERROR_RED));
-                syncBannerText.setTextColor(ERROR_RED);
+                syncBanner.setBackground(ui.surface(ui.palette.statusErrorBg, 12, 1, ui.palette.statusError));
+                syncBannerText.setTextColor(ui.palette.statusError);
                 String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
                 syncBannerText.setText("上传已暂停：认证失败" + code + "，待上传 " + pending + " 条。请更新访问令牌后保存或重试。");
                 syncRetryButton.setText("重试上传");
@@ -370,8 +363,8 @@ public final class MainActivity extends Activity {
                 syncBanner.setVisibility(View.VISIBLE);
             }
             case PAUSED_ERROR -> {
-                syncBanner.setBackground(ui.surface(ERROR_BG, 12, 1, ERROR_RED));
-                syncBannerText.setTextColor(ERROR_RED);
+                syncBanner.setBackground(ui.surface(ui.palette.statusErrorBg, 12, 1, ui.palette.statusError));
+                syncBannerText.setTextColor(ui.palette.statusError);
                 String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
                 syncBannerText.setText("上传已暂停：" + status.reason() + code + "，待上传 " + pending + " 条。");
                 syncRetryButton.setText("重试上传");
@@ -379,8 +372,8 @@ public final class MainActivity extends Activity {
                 syncBanner.setVisibility(View.VISIBLE);
             }
             case RETRYING -> {
-                syncBanner.setBackground(ui.surface(WARN_BG, 12, 1, WARN_AMBER));
-                syncBannerText.setTextColor(WARN_AMBER);
+                syncBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12, 1, ui.palette.statusWarn));
+                syncBannerText.setTextColor(ui.palette.statusWarn);
                 String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
                 syncBannerText.setText(status.reason() + code + "，待上传 " + pending + " 条。");
                 syncRetryButton.setText("立即重试");
@@ -389,8 +382,8 @@ public final class MainActivity extends Activity {
             }
             case IDLE -> {
                 if (pending > 0) {
-                    syncBanner.setBackground(ui.surface(WARN_BG, 12));
-                    syncBannerText.setTextColor(MUTED);
+                    syncBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12));
+                    syncBannerText.setTextColor(ui.palette.muted);
                     syncBannerText.setText("待上传 " + pending + " 条记录");
                     syncRetryButton.setVisibility(View.GONE);
                     syncBanner.setVisibility(View.VISIBLE);
@@ -426,32 +419,32 @@ public final class MainActivity extends Activity {
         boolean emphasized = micRecoveryHighlight || mode == SetupState.MicPermission.Mode.PERMANENTLY_DENIED;
         if (mode == SetupState.MicPermission.Mode.PERMANENTLY_DENIED) {
             microphone.setText("去设置开启麦克风");
-            microphone.setTextColor(PAPER);
-            microphone.setCompoundDrawableTintList(ColorStateList.valueOf(PAPER));
-            microphone.setBackground(ui.ripple(INK, 10, emphasized ? 2 : 0, GOLD_BORDER));
+            microphone.setTextColor(ui.palette.onInk);
+            ui.icon(microphone, R.drawable.ic_mic, ui.palette.onInk);
+            microphone.setBackground(ui.ripple(ui.palette.ink, 10, emphasized ? 2 : 0, ui.palette.fieldFocusBorder));
             microphone.setOnClickListener(v -> openAppPermissionSettings());
             micHint.setText("麦克风权限已被系统拦截，请前往应用设置开启权限后返回");
-            micHint.setTextColor(ERROR_RED);
-            micHint.setBackground(ui.surface(ERROR_BG, 10, 1, ERROR_RED));
+            micHint.setTextColor(ui.palette.statusError);
+            micHint.setBackground(ui.surface(ui.palette.statusErrorBg, 10, 1, ui.palette.statusError));
             micHint.setVisibility(View.VISIBLE);
         } else {
             microphone.setText("允许使用麦克风");
-            microphone.setTextColor(INK);
-            microphone.setCompoundDrawableTintList(null);
-            microphone.setBackground(ui.ripple(GOLD, 10, emphasized ? 2 : 0, GOLD_BORDER));
+            microphone.setTextColor(ui.palette.onGold);
+            ui.icon(microphone, R.drawable.ic_mic, ui.palette.onGold);
+            microphone.setBackground(ui.ripple(ui.palette.gold, 10, emphasized ? 2 : 0, ui.palette.fieldFocusBorder));
             microphone.setOnClickListener(v -> {
                 preferences.edit().putBoolean(PREF_MIC_REQUESTED, true).apply();
                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
             });
             if (mode == SetupState.MicPermission.Mode.RATIONALE_NEEDED) {
                 micHint.setText("离线听写需要麦克风权限，请再次点击授权");
-                micHint.setTextColor(WARN_AMBER);
-                micHint.setBackground(ui.surface(WARN_BG, 10));
+                micHint.setTextColor(ui.palette.statusWarn);
+                micHint.setBackground(ui.surface(ui.palette.statusWarnBg, 10));
                 micHint.setVisibility(View.VISIBLE);
             } else if (micRecoveryHighlight) {
                 micHint.setText("请允许使用麦克风以启用离线听写");
-                micHint.setTextColor(WARN_AMBER);
-                micHint.setBackground(ui.surface(WARN_BG, 10));
+                micHint.setTextColor(ui.palette.statusWarn);
+                micHint.setBackground(ui.surface(ui.palette.statusWarnBg, 10));
                 micHint.setVisibility(View.VISIBLE);
             } else {
                 micHint.setVisibility(View.GONE);
@@ -480,15 +473,15 @@ public final class MainActivity extends Activity {
         LinearLayout line = ui.row();
         var label = ui.label(title, 16);
         line.addView(label);
-        var help = ui.iconButton(R.drawable.ic_help, "查看" + title + "内容", 0, v ->
+        var help = ui.iconButton(R.drawable.ic_help, "查看" + title + "内容", 0, ui.palette.muted, v ->
                 new AlertDialog.Builder(this).setTitle(title).setMessage(detail).setPositiveButton("知道了", null).show());
         line.addView(help, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         var option = new Switch(this);
         option.setContentDescription(title);
         option.setChecked(enabled);
         int[][] states = {{android.R.attr.state_checked}, {}};
-        option.setThumbTintList(new ColorStateList(states, new int[]{INK, PAPER}));
-        option.setTrackTintList(new ColorStateList(states, new int[]{0xffc38b28, 0xff8a7973}));
+        option.setThumbTintList(new ColorStateList(states, new int[]{ui.palette.switchThumbOn, ui.palette.switchThumbOff}));
+        option.setTrackTintList(new ColorStateList(states, new int[]{ui.palette.switchTrackOn, ui.palette.switchTrackOff}));
         line.addView(option, new LinearLayout.LayoutParams(0, ui.dp(52), 1));
         label.setOnClickListener(v -> option.toggle());
         panel.addView(line);
@@ -506,17 +499,17 @@ public final class MainActivity extends Activity {
 
     private EditText field(String hint, int type) {
         var field = new EditText(this);
-        field.setTextColor(INK);
-        field.setHintTextColor(MUTED);
+        field.setTextColor(ui.palette.ink);
+        field.setHintTextColor(ui.palette.muted);
         field.setTextSize(16);
         field.setHint(hint);
         if ((type & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) field.setSingleLine(true);
         field.setInputType(type);
         var background = new StateListDrawable();
-        var focused = ui.surface(PAPER, 12);
-        focused.setStroke(ui.dp(2), 0xffa17751);
+        var focused = ui.surface(ui.palette.paper, 12);
+        focused.setStroke(ui.dp(2), ui.palette.fieldFocusBorder);
         background.addState(new int[]{android.R.attr.state_focused}, focused);
-        background.addState(new int[]{}, ui.surface(0xfff7f2ed, 12));
+        background.addState(new int[]{}, ui.surface(ui.palette.fieldSurface, 12));
         field.setBackground(background);
         field.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), ui.dp(13));
         return field;
@@ -546,7 +539,7 @@ public final class MainActivity extends Activity {
         String current = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
         boolean selected = current != null && current.startsWith(getPackageName() + "/");
         status.setText(selected ? "当前输入法" : enabled ? "已启用，待切换" : "键盘未启用");
-        var dot = ui.surface(selected ? SUCCESS_GREEN : WARN_AMBER, 4);
+        var dot = ui.surface(selected ? ui.palette.statusReady : ui.palette.statusPending, 4);
         dot.setBounds(0, 0, ui.dp(8), ui.dp(8));
         status.setCompoundDrawables(dot, null, null, null);
         status.setCompoundDrawablePadding(ui.dp(7));

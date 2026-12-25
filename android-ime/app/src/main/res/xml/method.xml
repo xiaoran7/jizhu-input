@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:configChanges="uiMode"
     android:settingsActivity="dev.tanner.jizhu.MainActivity"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype android:imeSubtypeLocale="zh_CN" android:languageTag="zh-CN"
