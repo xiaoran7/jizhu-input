@@ -86,6 +86,9 @@ test('check-hygiene.mjs allows UTF-8 LF text and CRLF .bat files, and rejects CR
 test('check-syntax.mjs --staged and check-hygiene.mjs --staged inspect staged blobs', () => {
   withTempDir((dir) => {
     execFileSync('git', ['init'], { cwd: dir });
+    // Explicitly disable core.autocrlf so Windows default system/global core.autocrlf=true
+    // does not silently normalize staged CRLF fixtures to LF during git add.
+    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: dir });
     writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n', 'utf8');
     writeFileSync(path.join(dir, 'app.js'), 'export const a = 1;\n', 'utf8');
     writeFileSync(path.join(dir, 'win.bat'), '@echo off\r\n', 'utf8');
@@ -101,8 +104,23 @@ test('check-syntax.mjs --staged and check-hygiene.mjs --staged inspect staged bl
     const stagedSyntaxFail = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
     assert.notEqual(stagedSyntaxFail.status, 0);
 
-    // Re-stage valid JS, stage CRLF text file: hygiene --staged must fail.
+    // Re-stage valid JS and verify a CommonJS subdirectory .js file whose working tree differs
+    // from its staged blob is checked with --input-type=commonjs per nearest package.json.
     execFileSync('git', ['add', 'app.js'], { cwd: dir });
+    mkdirSync(path.join(dir, 'cjs-sub'), { recursive: true });
+    writeFileSync(path.join(dir, 'cjs-sub', 'package.json'), '{"type":"commonjs"}\n', 'utf8');
+    writeFileSync(
+      path.join(dir, 'cjs-sub', 'helper.js'),
+      'if (!module.parent) return;\nmodule.exports = { ok: true };\n',
+      'utf8'
+    );
+    execFileSync('git', ['add', 'cjs-sub/package.json', 'cjs-sub/helper.js'], { cwd: dir });
+    // Diverge working tree from staged blob to exercise the stdin --input-type path.
+    writeFileSync(path.join(dir, 'cjs-sub', 'helper.js'), 'module.exports = { updated: true };\n', 'utf8');
+    const stagedCjsOk = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
+    assert.equal(stagedCjsOk.status, 0, stagedCjsOk.stderr);
+
+    // Stage CRLF text file: hygiene --staged must fail even when global core.autocrlf=true.
     writeFileSync(path.join(dir, 'bad.txt'), 'a\r\nb\r\n', 'utf8');
     execFileSync('git', ['add', 'bad.txt'], { cwd: dir });
     const stagedHygieneFail = runScript(HYGIENE_SCRIPT, ['--staged'], dir);

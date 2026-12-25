@@ -95,6 +95,39 @@ function checkWorkingTreeFile(rootDir, relPath) {
   return null;
 }
 
+function detectInputType(rootDir, relPath) {
+  const ext = path.extname(relPath).toLowerCase();
+  if (ext === '.mjs') {
+    return 'module';
+  }
+  if (ext === '.cjs') {
+    return 'commonjs';
+  }
+
+  const resolvedRoot = path.resolve(rootDir);
+  let currentDir = path.dirname(path.resolve(resolvedRoot, relPath));
+  while (true) {
+    const pkgPath = path.join(currentDir, 'package.json');
+    if (existsSync(pkgPath)) {
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+        return pkg && pkg.type === 'module' ? 'module' : 'commonjs';
+      } catch {
+        return 'commonjs';
+      }
+    }
+    if (currentDir === resolvedRoot) {
+      break;
+    }
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) {
+      break;
+    }
+    currentDir = parentDir;
+  }
+  return 'commonjs';
+}
+
 function checkStagedFile(rootDir, relPath) {
   const stagedBytes = execFileSync('git', ['show', `:${relPath}`], {
     cwd: rootDir,
@@ -108,9 +141,10 @@ function checkStagedFile(rootDir, relPath) {
     }
   }
 
+  const inputType = detectInputType(rootDir, relPath);
   const result = spawnSync(
     process.execPath,
-    ['--check', '--input-type=module'],
+    ['--check', `--input-type=${inputType}`],
     {
       cwd: rootDir,
       input: stagedBytes,
