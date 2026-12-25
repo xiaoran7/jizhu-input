@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dictation_state.h"
 #include "engine.h"
 #include <msctf.h>
 #include <cstdint>
@@ -25,7 +26,7 @@ public:
     void failed();
 
 private:
-    enum class Phase { loading, recording, stopping, editing, saving, error };
+    using Phase = DictationPhase;
     bool launch();
     bool workerAlive() const;
     bool startSession();

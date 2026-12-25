@@ -33,6 +33,17 @@ import java.util.function.Consumer;
 import dev.tanner.jizhu.UploadRetry.Result;
 
 final class JizhuEventReporter extends SQLiteOpenHelper {
+    static final int SCHEMA_VERSION = 4;
+    static final String CREATE_EVENTS_TABLE_SQL =
+            "CREATE TABLE events(id TEXT PRIMARY KEY, occurred INTEGER NOT NULL, " +
+                    "destination TEXT, body TEXT NOT NULL, voice INTEGER NOT NULL DEFAULT 0, english INTEGER NOT NULL DEFAULT 0)";
+    static final String CREATE_PENDING_INDEX_SQL =
+            "CREATE INDEX pending ON events(destination, occurred)";
+    static final String CREATE_VOICE_INDEX_SQL =
+            "CREATE INDEX IF NOT EXISTS idx_events_voice ON events(voice) WHERE voice = 1";
+    static final String SUGGEST_QUERY =
+            "SELECT occurred, body FROM events WHERE voice=1 ORDER BY rowid DESC LIMIT 200";
+
     private static JizhuEventReporter instance;
     private final SharedPreferences preferences;
     private final java.util.concurrent.ExecutorService storage = Executors.newSingleThreadExecutor();
@@ -95,7 +106,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     private JizhuEventReporter(Context context) {
-        super(context, "selection.db", null, 3);
+        super(context, "selection.db", null, SCHEMA_VERSION);
         this.context = context;
         preferences = context.getSharedPreferences("jizhu_input", Context.MODE_PRIVATE);
         settings = new Settings(preferences.getString("server_url", ""), preferences.getString("api_token", ""),
@@ -106,15 +117,24 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         preferences.edit().putString("device_id", deviceId).apply();
     }
 
+    static void createSchema(Consumer<String> execSql) {
+        execSql.accept(CREATE_EVENTS_TABLE_SQL);
+        execSql.accept(CREATE_PENDING_INDEX_SQL);
+        execSql.accept(CREATE_VOICE_INDEX_SQL);
+    }
+
+    static void upgradeSchema(int oldVersion, Consumer<String> execSql) {
+        if (oldVersion == 1) execSql.accept("ALTER TABLE events ADD COLUMN voice INTEGER NOT NULL DEFAULT 0");
+        if (oldVersion < 3) execSql.accept("ALTER TABLE events ADD COLUMN english INTEGER NOT NULL DEFAULT 0");
+        if (oldVersion < 4) execSql.accept(CREATE_VOICE_INDEX_SQL);
+    }
+
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE events(id TEXT PRIMARY KEY, occurred INTEGER NOT NULL, " +
-                "destination TEXT, body TEXT NOT NULL, voice INTEGER NOT NULL DEFAULT 0, english INTEGER NOT NULL DEFAULT 0)");
-        db.execSQL("CREATE INDEX pending ON events(destination, occurred)");
+        createSchema(db::execSQL);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        if (oldVersion == 1) db.execSQL("ALTER TABLE events ADD COLUMN voice INTEGER NOT NULL DEFAULT 0");
-        if (oldVersion < 3) db.execSQL("ALTER TABLE events ADD COLUMN english INTEGER NOT NULL DEFAULT 0");
+        upgradeSchema(oldVersion, db::execSQL);
     }
 
     Settings settings() { return settings; }
@@ -385,8 +405,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         if (app == null) return;
         storage.execute(() -> {
             var history = new CorrectionHistory(text, System.currentTimeMillis());
-            try (var rows = getReadableDatabase().rawQuery(
-                    "SELECT occurred, body FROM events WHERE voice=1 ORDER BY rowid DESC LIMIT 200", null)) {
+            try (var rows = getReadableDatabase().rawQuery(SUGGEST_QUERY, null)) {
                 while (rows.moveToNext()) {
                     JSONObject bundle = new JSONObject(rows.getString(1));
                     if (!app.equals(bundle.getJSONObject("session").optString("app_id"))) continue;

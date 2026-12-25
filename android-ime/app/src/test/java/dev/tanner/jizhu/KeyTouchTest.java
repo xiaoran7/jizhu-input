@@ -193,6 +193,100 @@ public class KeyTouchTest {
         assertTrue(space.shouldRunClick());
     }
 
+    @Test public void spaceKeyCommaRolloverSettlesBeforeSlideCheckAndSurvivesThumbDrift() {
+        var space = new KeyTouch.SpaceKeyState();
+        var gesture = new ImeLayout.SpacebarGesture();
+        List<String> dispatched = new ArrayList<>();
+        boolean[] composing = {true};
+        boolean[] pendingComma = {true};
+
+        // Comma is held during active composition; thumb 2 rolls onto Space.
+        // Settling the comma commits and clears composition before evaluating canSlide.
+        var down = space.onDown(() -> {
+            if (pendingComma[0]) {
+                pendingComma[0] = false;
+                dispatched.add(",");
+                composing[0] = false;
+            }
+        }, () -> composing[0]);
+
+        assertEquals(KeyTouch.SpaceDownAction.DISPATCH_NOW, down);
+        assertFalse(space.isSlideActive());
+        assertTrue(space.isActive());
+        dispatched.add(" ");
+
+        // Thumb drifts horizontally past touchSlop before lifting: must not cancel or double-fire.
+        int touchSlop = 24;
+        int stepDistance = 36;
+        int keyHeight = 100;
+        if (space.isSlideActive()) {
+            gesture.onMoveOrUp(100f + touchSlop + 12f, 50f, keyHeight, touchSlop, stepDistance, false);
+        }
+        boolean click = false;
+        if (space.isSlideActive()) {
+            click = gesture.onMoveOrUp(100f + touchSlop + 12f, 50f, keyHeight, touchSlop, stepDistance, true).click();
+        }
+        assertTrue(space.onUp());
+        if (click) dispatched.add(" ");
+
+        assertFalse(space.isActive());
+        assertTrue(space.shouldRunClick());
+        assertEquals(List.of(",", " "), dispatched);
+    }
+
+    @Test public void spaceKeyLetterRolloverFromIdleEnablesSlideAfterSettlement() {
+        var space = new KeyTouch.SpaceKeyState();
+        List<String> dispatched = new ArrayList<>();
+        boolean[] composing = {false};
+        boolean[] pendingLetter = {true};
+
+        // Letter is held from idle; thumb 2 rolls onto Space.
+        // Settling the letter activates composition before evaluating canSlide.
+        var down = space.onDown(() -> {
+            if (pendingLetter[0]) {
+                pendingLetter[0] = false;
+                dispatched.add("a");
+                composing[0] = true;
+            }
+        }, () -> composing[0]);
+
+        assertEquals(KeyTouch.SpaceDownAction.START_SLIDE, down);
+        assertTrue(space.isSlideActive());
+        assertTrue(space.isActive());
+        assertEquals(List.of("a"), dispatched);
+        assertTrue(space.onUp());
+        assertFalse(space.isActive());
+    }
+
+    @Test public void spaceKeyDuplicateDownWhileActiveSkipsSettlementAndCanSlide() {
+        var space = new KeyTouch.SpaceKeyState();
+        int[] settleCalls = {0};
+        int[] canSlideCalls = {0};
+
+        // Active in SLIDING mode: duplicate ACTION_DOWN returns NONE without settling or checking canSlide.
+        assertEquals(KeyTouch.SpaceDownAction.START_SLIDE, space.onDown(true));
+        assertEquals(KeyTouch.SpaceDownAction.NONE, space.onDown(() -> settleCalls[0]++, () -> {
+            canSlideCalls[0]++;
+            return false;
+        }));
+        assertEquals(0, settleCalls[0]);
+        assertEquals(0, canSlideCalls[0]);
+        assertTrue(space.isSlideActive());
+        assertTrue(space.onUp());
+
+        // Active in IMMEDIATE mode: duplicate ACTION_DOWN also returns NONE without callbacks.
+        assertEquals(KeyTouch.SpaceDownAction.DISPATCH_NOW, space.onDown(false));
+        assertEquals(KeyTouch.SpaceDownAction.NONE, space.onDown(() -> settleCalls[0]++, () -> {
+            canSlideCalls[0]++;
+            return true;
+        }));
+        assertEquals(0, settleCalls[0]);
+        assertEquals(0, canSlideCalls[0]);
+        assertTrue(space.isActive());
+        assertFalse(space.isSlideActive());
+        assertTrue(space.onUp());
+    }
+
     @Test public void shiftKeyDispatchesOnDownCancelsLongPressOnChordAndSupportsCapsLock() {
         var shift = new KeyTouch.ShiftKeyState();
         assertTrue(shift.shouldRunClick());
@@ -225,6 +319,133 @@ public class KeyTouchTest {
         assertFalse(shift.onLongPressTimeout(gen3));
         assertTrue(shift.onCancel());
         assertTrue(shift.shouldRunClick());
+    }
+
+    @Test public void hintedKeyTapIgnoresDuplicateDownAndFiresOnceOnUp() {
+        var state = new KeyTouch.HintedKeyState();
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.isActive());
+        assertFalse(state.isPending());
+
+        assertTrue(state.onDown());
+        assertFalse(state.onDown());
+        assertTrue(state.isActive());
+        assertTrue(state.isPending());
+        assertFalse(state.shouldRunClick());
+
+        assertTrue(state.onUp());
+        assertFalse(state.isActive());
+        assertFalse(state.isPending());
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.onUp());
+    }
+
+    @Test public void hintedKeyToleratesMinorDriftAndCancelsOnFarDrift() {
+        var state = new KeyTouch.HintedKeyState();
+        int width = 100;
+        int height = 100;
+        int slop = 48;
+
+        assertTrue(state.onDown());
+        int gen = state.generation();
+
+        // Minor drift within slop keeps tap and long-press pending.
+        assertFalse(state.onMove(-slop, 50f, width, height, slop));
+        assertFalse(state.onMove(50f, height + slop - 1f, width, height, slop));
+        assertTrue(state.isPending());
+        assertEquals(gen, state.generation());
+
+        // Drift beyond slop cancels pending tap and long-press while staying active until up.
+        assertTrue(state.onMove(-slop - 1f, 50f, width, height, slop));
+        assertFalse(state.isPending());
+        assertTrue(state.isActive());
+        assertFalse(state.shouldRunClick());
+        assertFalse(state.onLongPressTimeout(gen));
+
+        // Moving back inside bounds during the same gesture must not re-arm tap or long-press.
+        assertFalse(state.onMove(50f, 50f, width, height, slop));
+        assertFalse(state.isPending());
+        assertFalse(state.onSettle());
+
+        // Lifting after drift does not fire tap and re-enables TalkBack clicks.
+        assertFalse(state.onUp());
+        assertFalse(state.isActive());
+        assertTrue(state.shouldRunClick());
+    }
+
+    @Test public void hintedKeyLongPressEnforcesGenerationAndSuppressesUpTap() {
+        var state = new KeyTouch.HintedKeyState();
+
+        assertTrue(state.onDown());
+        int gen = state.generation();
+        assertFalse(state.onLongPressTimeout(gen - 1));
+        assertTrue(state.isPending());
+
+        assertTrue(state.onLongPressTimeout(gen));
+        assertFalse(state.isPending());
+        assertTrue(state.isActive());
+        assertFalse(state.onLongPressTimeout(gen));
+        assertFalse(state.onSettle());
+
+        // Lifting after long-press must not fire tap.
+        assertFalse(state.onUp());
+        assertFalse(state.isActive());
+        assertTrue(state.shouldRunClick());
+    }
+
+    @Test public void hintedKeyRolloverSettlePreservesOrderAndBlocksDoubleFire() {
+        var keyA = new KeyTouch.HintedKeyState();
+        var keyB = new KeyTouch.HintedKeyState();
+        List<String> dispatched = new ArrayList<>();
+
+        assertTrue(keyA.onDown());
+        int genA = keyA.generation();
+
+        // Second finger presses key B, settling key A before key B runs.
+        assertTrue(keyA.onSettle());
+        dispatched.add("a");
+        assertFalse(keyA.isPending());
+        assertTrue(keyA.isActive());
+        assertFalse(keyA.shouldRunClick());
+        assertFalse(keyA.onLongPressTimeout(genA));
+        assertFalse(keyA.onSettle());
+        assertFalse(keyA.onMove(-100f, 50f, 100, 100, 24));
+
+        assertTrue(keyB.onDown());
+        if (keyB.onUp()) dispatched.add("b");
+
+        // Lifting key A afterwards must not fire again.
+        assertFalse(keyA.onUp());
+        assertFalse(keyA.isActive());
+        assertTrue(keyA.shouldRunClick());
+        assertEquals(List.of("a", "b"), dispatched);
+    }
+
+    @Test public void hintedKeyCancelAndTalkBackClickWorkCleanly() {
+        var state = new KeyTouch.HintedKeyState();
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.onCancel());
+
+        assertTrue(state.onDown());
+        int gen = state.generation();
+        assertFalse(state.shouldRunClick());
+
+        assertTrue(state.onCancel());
+        assertFalse(state.isActive());
+        assertFalse(state.isPending());
+        assertFalse(state.onLongPressTimeout(gen));
+        assertFalse(state.onUp());
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.onCancel());
+
+        // Cancel after drift (active but not pending) still resets active state cleanly.
+        assertTrue(state.onDown());
+        assertTrue(state.onMove(-50f, 50f, 100, 100, 24));
+        assertTrue(state.isActive());
+        assertFalse(state.isPending());
+        assertTrue(state.onCancel());
+        assertFalse(state.isActive());
+        assertTrue(state.shouldRunClick());
     }
 
     @Test public void passwordInputTypesAreDetectedAccurately() {
