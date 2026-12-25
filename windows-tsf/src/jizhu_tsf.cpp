@@ -285,15 +285,18 @@ public:
     }
 
 private:
-    static LRESULT CALLBACK shift_mouse_hook(int code, WPARAM message, LPARAM info) {
+    static LRESULT CALLBACK shift_mouse_hook(int code, WPARAM wParam, LPARAM info) {
         HHOOK hook = nullptr;
         if (auto* owner = g_shift_mouse_owner) {
             hook = owner->shift_mouse_hook_;
-            if (code >= 0 && is_mouse_cancel_message(message)) {
-                owner->shift_tap_ = false;
+            if (code >= 0 && info) {
+                const auto* msg = reinterpret_cast<const MSG*>(info);
+                if (is_mouse_cancel_message(msg->message)) {
+                    owner->shift_tap_ = false;
+                }
             }
         }
-        return CallNextHookEx(hook, code, message, info);
+        return CallNextHookEx(hook, code, wParam, info);
     }
 
     void arm_shift_mouse_hook() {
@@ -302,7 +305,7 @@ private:
         }
         if (shift_mouse_hook_) return;
         g_shift_mouse_owner = this;
-        shift_mouse_hook_ = SetWindowsHookExW(WH_MOUSE, shift_mouse_hook, nullptr, GetCurrentThreadId());
+        shift_mouse_hook_ = SetWindowsHookExW(WH_GETMESSAGE, shift_mouse_hook, nullptr, GetCurrentThreadId());
         if (!shift_mouse_hook_) g_shift_mouse_owner = nullptr;
     }
 
