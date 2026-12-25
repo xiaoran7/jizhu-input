@@ -231,6 +231,7 @@ test('openDatabase creates composite indexes idempotently on new and reopened da
     'idx_input_events_models_cover',
     'idx_voice_events_session_occurred',
     'idx_voice_events_stats_cover',
+    'idx_voice_events_corrected_occurred',
     'idx_voice_sessions_started_at',
     'idx_training_samples_dataset_sample_at',
     'idx_training_samples_sample_at'
@@ -1419,4 +1420,189 @@ test('openDatabase detects rollup drift when rollup_meta is already set and rebu
   `).run(d0 + 6 * HOUR, d0 + 6 * HOUR + 50);
   assert.deepEqual(normalizeOverview(getOsmatOverview(recovered, fullDay)), computeRawGroundTruth(recovered, fullDay));
   assert.equal(getStatistics(recovered, fullDay).input.event_count, 3);
+});
+
+test('generateTrainingSamples uses partial correction index and NOT EXISTS anti-join on incremental reruns', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+
+  const day = 86_400_000;
+  const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
+  const asOfMs = baseMs + 10 * day;
+
+  createVoiceSession(database, {
+    session_id: 'train-idx-s1',
+    device_id: 'android-01',
+    started_at_ms: baseMs,
+    model_id: 'vosk',
+    model_version: '0.22'
+  });
+
+  // Non-corrected events (should not be indexed by idx_voice_events_corrected_occurred)
+  insertVoiceEvent(database, 'train-idx-s1', {
+    event_id: 've-no-corr-null',
+    event_type: 'final_transcript',
+    occurred_at_ms: baseMs + day,
+    final_text: '普通识别',
+    corrected_text: null
+  });
+  database.prepare(`
+    INSERT INTO voice_events (
+      event_id, session_id, event_type, occurred_at_ms, received_at_ms,
+      streaming_text, final_text, corrected_text, payload_json
+    ) VALUES (?, 'train-idx-s1', 'user_correction', ?, ?, NULL, '空修正', '', '{}')
+  `).run('ve-no-corr-empty', baseMs + 2 * day, baseMs + 2 * day + 50);
+  // Corrected event with empty prediction (skipped by prediction.length === 0 guard)
+  insertVoiceEvent(database, 'train-idx-s1', {
+    event_id: 've-empty-pred',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 3 * day,
+    streaming_text: null,
+    final_text: null,
+    corrected_text: '无预测文本'
+  });
+  // Valid initial corrections (one using final_text, one falling back to streaming_text)
+  insertVoiceEvent(database, 'train-idx-s1', {
+    event_id: 've-corr-1',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 4 * day,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  insertVoiceEvent(database, 'train-idx-s1', {
+    event_id: 've-corr-2',
+    event_type: 'user_correction',
+    occurred_at_ms: asOfMs,
+    streaming_text: '输入发',
+    final_text: null,
+    corrected_text: '输入法'
+  });
+  // Event after as_of_ms (must not be included)
+  insertVoiceEvent(database, 'train-idx-s1', {
+    event_id: 've-after-cutoff',
+    event_type: 'user_correction',
+    occurred_at_ms: asOfMs + 1,
+    final_text: '未来',
+    corrected_text: '未来修正'
+  });
+
+  // Capture EXPLAIN QUERY PLAN for the actual appendCorrections SELECT query
+  const capturedPlans = [];
+  const spy = {
+    exec(sql) {
+      return database.exec(sql);
+    },
+    prepare(sql) {
+      if (sql.includes('FROM voice_events') && sql.includes('NOT EXISTS')) {
+        capturedPlans.push(
+          database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail)
+        );
+      }
+      return database.prepare(sql);
+    }
+  };
+
+  // Initial generation
+  const first = generateTrainingSamples(spy, {
+    dataset_version: 'ds-partial-idx-v1',
+    as_of_ms: asOfMs,
+    half_life_days: 3
+  }, asOfMs);
+  assert.deepEqual(first, {
+    dataset_version: 'ds-partial-idx-v1',
+    as_of_ms: asOfMs,
+    half_life_days: 3,
+    inserted: 2
+  });
+
+  assert.equal(capturedPlans.length, 1);
+  const planLines = capturedPlans[0];
+  assert.ok(
+    planLines.some(line => line.includes('INDEX idx_voice_events_corrected_occurred')),
+    `expected appendCorrections query plan to use idx_voice_events_corrected_occurred, got: ${planLines.join(' | ')}`
+  );
+  assert.ok(
+    planLines.some(line => line.includes('SEARCH s USING') && line.includes('source_event_id=? AND dataset_version=?')),
+    `expected NOT EXISTS subquery to use training_samples unique index, got: ${planLines.join(' | ')}`
+  );
+  assert.equal(
+    planLines.some(line => line.includes('USE TEMP B-TREE')),
+    false,
+    `expected no temp B-tree in appendCorrections query plan, got: ${planLines.join(' | ')}`
+  );
+
+  // Incremental rerun with no new corrections returns inserted: 0
+  const rerunEmpty = generateTrainingSamples(database, {
+    dataset_version: 'ds-partial-idx-v1'
+  }, asOfMs + 1000);
+  assert.deepEqual(rerunEmpty, {
+    dataset_version: 'ds-partial-idx-v1',
+    as_of_ms: asOfMs,
+    half_life_days: 3,
+    inserted: 0
+  });
+
+  // Late-arriving correction with older occurred_at_ms is inserted with exact weight and ordering
+  insertVoiceEvent(database, 'train-idx-s1', {
+    event_id: 've-corr-late',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 7 * day,
+    final_text: '迟到',
+    corrected_text: '迟到修正'
+  });
+
+  const rerunLate = generateTrainingSamples(database, {
+    dataset_version: 'ds-partial-idx-v1'
+  }, asOfMs + 2000);
+  assert.deepEqual(rerunLate, {
+    dataset_version: 'ds-partial-idx-v1',
+    as_of_ms: asOfMs,
+    half_life_days: 3,
+    inserted: 1
+  });
+
+  const samples = listTrainingSamples(database, { datasetVersion: 'ds-partial-idx-v1' });
+  assert.deepEqual(
+    samples.map(s => ({
+      source_event_id: s.source_event_id,
+      sample_at_ms: s.sample_at_ms,
+      prediction: s.prediction,
+      target: s.target,
+      time_weight: s.time_weight
+    })),
+    [
+      {
+        source_event_id: 've-corr-1',
+        sample_at_ms: baseMs + 4 * day,
+        prediction: '记住',
+        target: '机杼',
+        time_weight: 0.25
+      },
+      {
+        source_event_id: 've-corr-late',
+        sample_at_ms: baseMs + 7 * day,
+        prediction: '迟到',
+        target: '迟到修正',
+        time_weight: 0.5
+      },
+      {
+        source_event_id: 've-corr-2',
+        sample_at_ms: asOfMs,
+        prediction: '输入发',
+        target: '输入法',
+        time_weight: 1
+      }
+    ]
+  );
+
+  // Subsequent rerun is again idempotent
+  assert.equal(generateTrainingSamples(database, { dataset_version: 'ds-partial-idx-v1' }, asOfMs + 3000).inserted, 0);
+
+  // A different dataset_version still imports all three corrections independently
+  const otherDataset = generateTrainingSamples(database, {
+    dataset_version: 'ds-partial-idx-v2',
+    as_of_ms: asOfMs,
+    half_life_days: 3
+  }, asOfMs + 4000);
+  assert.equal(otherDataset.inserted, 3);
 });
