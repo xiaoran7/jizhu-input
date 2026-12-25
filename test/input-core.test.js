@@ -57,4 +57,24 @@ test('packed wordfreq buckets preserve frequency order and exclude priority dupl
       assert.equal(bucket, daily.filter(word => word.at(index) === letter).join(' '));
     }
   }
+
+  const boundsMatch = header.match(/inline constexpr std::size_t englishCommonByFirst\[26\] = \{([^}]*)\};/);
+  assert.ok(boundsMatch, 'expected englishCommonByFirst[26] boundary array in generated header');
+  const bounds = JSON.parse(`[${boundsMatch[1]}]`);
+  assert.equal(bounds.length, 26);
+  const firstBuckets = parseArray(header, 'englishByFirst');
+  const common = new Set(words.slice(0, 5000));
+  for (const [i, bound] of bounds.entries()) {
+    const letter = String.fromCharCode(97 + i);
+    const bucket = firstBuckets[i];
+    const expectedCommon = daily.filter(word => word[0] === letter && common.has(word)).join(' ');
+    const expectedTail = daily.filter(word => word[0] === letter && !common.has(word)).join(' ');
+    assert.equal(bound, expectedCommon.length);
+    assert.equal(bucket.slice(0, bound), expectedCommon);
+    const actualTail = bound === 0 ? bucket : (bound < bucket.length ? bucket.slice(bound + 1) : '');
+    assert.equal(actualTail, expectedTail);
+    if (bound > 0 && bound < bucket.length) assert.equal(bucket[bound], ' ');
+  }
+  assert.ok(firstBuckets['s'.charCodeAt(0) - 97].slice(0, bounds['s'.charCodeAt(0) - 97]).split(' ').includes('state'));
+  assert.ok(!firstBuckets['t'.charCodeAt(0) - 97].slice(0, bounds['t'.charCodeAt(0) - 97]).split(' ').includes('tehran'));
 });

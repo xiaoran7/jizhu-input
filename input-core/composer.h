@@ -276,8 +276,7 @@ private:
             }
             choices_.push_back({{std::move(text), "english", std::string(spelling)}, -1});
         };
-        for (bool correction : {false, true}) {
-            if (correction && lower.size() < 3) break;
+        auto offerPriority = [&](bool correction) {
             if (!noLearning_) {
                 for (const auto& item : habits_) {
                     if (item.kind == "english") offer(item.spelling, item.text, correction);
@@ -288,9 +287,7 @@ private:
                 offer(word, word, correction);
                 if (choices_.size() == pageSize) return;
             }
-        }
-
-        if (lower.find('\'') != lower.npos) return;
+        };
         // A single edit of a word of at least three letters preserves its first
         // or last letter. Only scan the second bucket for changed initials.
         auto scan = [&](std::string_view bucket, bool correction, bool changedInitial) {
@@ -302,9 +299,33 @@ private:
                 bucket.remove_prefix(end + 1);
             }
         };
-        const auto first = englishByFirst[lower.front() - 'a'];
-        scan(first, false, false);
+        const bool hasApostrophe = lower.find('\'') != lower.npos;
+        const size_t firstIndex = hasApostrophe ? 0 : static_cast<size_t>(lower.front() - 'a');
+        const auto first = hasApostrophe ? std::string_view{} : englishByFirst[firstIndex];
+        const size_t commonEnd = hasApostrophe ? 0 : englishCommonByFirst[firstIndex];
+        const auto commonFirst = first.substr(0, commonEnd);
+        const auto tailFirst = commonEnd == 0
+            ? first
+            : (commonEnd < first.size() ? first.substr(commonEnd + 1) : std::string_view{});
+
+        // 1. Exact prefix matches from personal habits and priority completions.
+        offerPriority(false);
+        if (choices_.size() == pageSize) return;
+        // 2. Exact prefix matches from the common-frequency tier of englishByFirst.
+        if (!hasApostrophe) {
+            scan(commonFirst, false, false);
+            if (choices_.size() == pageSize) return;
+        }
+        // 3. Single-edit typo corrections from personal habits and priority completions.
+        if (lower.size() >= 3) {
+            offerPriority(true);
+            if (choices_.size() == pageSize) return;
+        }
+        if (hasApostrophe) return;
+        // 4. Exact prefix matches from the remaining tail slice of englishByFirst.
+        scan(tailFirst, false, false);
         if (lower.size() < 3 || choices_.size() == pageSize) return;
+        // 5. Single-edit typo corrections from englishByFirst and englishByLast.
         scan(first, true, false);
         scan(englishByLast[lower.back() - 'a'], true, true);
     }
