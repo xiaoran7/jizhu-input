@@ -1,0 +1,387 @@
+package dev.tanner.jizhu;
+
+import android.content.res.Configuration;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/** Pure-Java hardware key router and collapsed-view policy for physical keyboards. */
+final class HardwareKeyRouter {
+    private static final int SHORTCUT_META_MASK =
+            KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON;
+
+    enum ActionType {
+        PASS_THROUGH,
+        CONSUME,
+        STEP,
+        PRESS_SPACE,
+        PUNCTUATION,
+        FLUSH_RAW,
+        BACKSPACE,
+        ENTER,
+        RESET,
+        SWITCH_LANGUAGE,
+        FINISH_RECORDING,
+        CONFIRM_VOICE,
+        CANCEL_VOICE,
+        REPLACE_DRAFT
+    }
+
+    record Action(ActionType type, int key, int index, String text) {
+        static Action passThrough() { return new Action(ActionType.PASS_THROUGH, 0, -1, ""); }
+        static Action consume() { return new Action(ActionType.CONSUME, 0, -1, ""); }
+        static Action step(int key, int index) { return new Action(ActionType.STEP, key, index, ""); }
+        static Action pressSpace() { return new Action(ActionType.PRESS_SPACE, 0, -1, ""); }
+        static Action punctuation(String text) { return new Action(ActionType.PUNCTUATION, 0, -1, text); }
+        static Action flushRaw() { return new Action(ActionType.FLUSH_RAW, 0, -1, ""); }
+        static Action backspace() { return new Action(ActionType.BACKSPACE, 0, -1, ""); }
+        static Action enter() { return new Action(ActionType.ENTER, 0, -1, ""); }
+        static Action reset() { return new Action(ActionType.RESET, 0, -1, ""); }
+        static Action switchLanguage() { return new Action(ActionType.SWITCH_LANGUAGE, 0, -1, ""); }
+        static Action finishRecording() { return new Action(ActionType.FINISH_RECORDING, 0, -1, ""); }
+        static Action confirmVoice() { return new Action(ActionType.CONFIRM_VOICE, 0, -1, ""); }
+        static Action cancelVoice() { return new Action(ActionType.CANCEL_VOICE, 0, -1, ""); }
+        static Action replaceDraft(String text) { return new Action(ActionType.REPLACE_DRAFT, 0, -1, text); }
+    }
+
+    record Context(
+            InputPolicy policy,
+            boolean chinese,
+            boolean rimeBlocked,
+            boolean composing,
+            boolean hasPending,
+            int candidateCount,
+            boolean chineseMarks,
+            boolean afterDigit,
+            boolean hasRecording,
+            boolean hasTranscript,
+            boolean listening
+    ) {
+        boolean directOnly() {
+            return policy != null && policy.directOnly();
+        }
+    }
+
+    private final Set<Integer> interceptedKeys = new HashSet<>();
+    private int pendingShiftKeyCode;
+    private boolean doubleQuoteOpen;
+    private boolean singleQuoteOpen;
+
+    void reset() {
+        interceptedKeys.clear();
+        pendingShiftKeyCode = 0;
+        resetQuotes();
+    }
+
+    void resetQuotes() {
+        doubleQuoteOpen = false;
+        singleQuoteOpen = false;
+    }
+
+    static boolean isHardwareKeyboardActive(int hardKeyboardHidden) {
+        return hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO;
+    }
+
+    static boolean shouldShowInputView(boolean hardwareKeyboardActive, boolean directOnly,
+                                       boolean composing, boolean hasPending,
+                                       boolean hasRecording, boolean hasTranscript,
+                                       boolean softKeyboardRequested) {
+        if (!hardwareKeyboardActive) return true;
+        if (softKeyboardRequested) return true;
+        return composing || hasPending || hasRecording || hasTranscript || !directOnly;
+    }
+
+    static boolean shouldCollapseSoftKeys(boolean hardwareKeyboardActive,
+                                          boolean softKeyboardRequested,
+                                          boolean showingPanel) {
+        return showingPanel || (hardwareKeyboardActive && !softKeyboardRequested);
+    }
+
+    static boolean hasShortcutModifier(int metaState) {
+        return (metaState & SHORTCUT_META_MASK) != 0;
+    }
+
+    static boolean isPrintableChar(int unicodeChar) {
+        if (unicodeChar <= 0) return false;
+        if ((unicodeChar & KeyCharacterMap.COMBINING_ACCENT) != 0) return false;
+        return !Character.isISOControl(unicodeChar);
+    }
+
+    Action onKeyDown(Context ctx, int keyCode, int unicodeChar, int metaState, int repeatCount) {
+        if (ctx == null) return Action.passThrough();
+        boolean shortcut = hasShortcutModifier(metaState);
+        if (shortcut) {
+            pendingShiftKeyCode = 0;
+            return Action.passThrough();
+        }
+        if (isShiftKey(keyCode)) {
+            if (!ctx.directOnly() && !ctx.rimeBlocked() && !ctx.hasRecording() && repeatCount == 0) {
+                pendingShiftKeyCode = keyCode;
+            } else {
+                pendingShiftKeyCode = 0;
+            }
+            return Action.passThrough();
+        }
+        pendingShiftKeyCode = 0;
+        if (isNonShiftModifierKey(keyCode)) {
+            return Action.passThrough();
+        }
+        if (ctx.directOnly() || ctx.rimeBlocked()) {
+            return Action.passThrough();
+        }
+
+        boolean shiftPressed = (metaState & KeyEvent.META_SHIFT_ON) != 0;
+        if (shiftPressed && keyCode == KeyEvent.KEYCODE_SPACE && !ctx.hasRecording()) {
+            return intercept(keyCode, Action.switchLanguage());
+        }
+
+        if (ctx.hasRecording()) {
+            return routeRecordingKeyDown(ctx, keyCode, unicodeChar);
+        }
+        if (ctx.hasPending()) {
+            return routePendingKeyDown(ctx, keyCode, unicodeChar);
+        }
+        if (ctx.composing()) {
+            return routeComposingKeyDown(ctx, keyCode, unicodeChar, shiftPressed);
+        }
+        if (ctx.hasTranscript()) {
+            return routeTranscriptKeyDown(ctx, keyCode, unicodeChar);
+        }
+        return routeIdleKeyDown(ctx, keyCode, unicodeChar);
+    }
+
+    Action onKeyUp(Context ctx, int keyCode, int metaState) {
+        if (interceptedKeys.remove(keyCode)) {
+            return Action.consume();
+        }
+        if (pendingShiftKeyCode != 0 && keyCode == pendingShiftKeyCode) {
+            pendingShiftKeyCode = 0;
+            if (ctx != null && !ctx.directOnly() && !ctx.rimeBlocked()
+                    && !ctx.hasRecording() && !hasShortcutModifier(metaState)) {
+                return Action.switchLanguage();
+            }
+        }
+        return Action.passThrough();
+    }
+
+    private Action routeRecordingKeyDown(Context ctx, int keyCode, int unicodeChar) {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            return intercept(keyCode, Action.cancelVoice());
+        }
+        if (isEnterKey(keyCode)) {
+            return intercept(keyCode, ctx.listening() ? Action.finishRecording() : Action.consume());
+        }
+        if (keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_DEL
+                || isNavigationOrEditKey(keyCode) || isPrintableChar(unicodeChar)) {
+            return intercept(keyCode, Action.consume());
+        }
+        return Action.passThrough();
+    }
+
+    private Action routePendingKeyDown(Context ctx, int keyCode, int unicodeChar) {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            return intercept(keyCode, Action.reset());
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            return intercept(keyCode, Action.backspace());
+        }
+        if (isEnterKey(keyCode)) {
+            return intercept(keyCode, Action.flushRaw());
+        }
+        if (keyCode == KeyEvent.KEYCODE_SPACE) {
+            return intercept(keyCode, Action.pressSpace());
+        }
+        if (isAsciiLetter(unicodeChar)) {
+            return intercept(keyCode, Action.step(unicodeChar, -1));
+        }
+        if (isPrintableChar(unicodeChar)) {
+            String mapped = mapPunctuation(unicodeChar, ctx.chineseMarks(), false);
+            return intercept(keyCode, Action.punctuation(mapped));
+        }
+        return Action.passThrough();
+    }
+
+    private Action routeComposingKeyDown(Context ctx, int keyCode, int unicodeChar, boolean shiftPressed) {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            return intercept(keyCode, Action.reset());
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            return intercept(keyCode, Action.step(Rime.BACKSPACE, -1));
+        }
+        if (isEnterKey(keyCode)) {
+            return intercept(keyCode, Action.flushRaw());
+        }
+        if (keyCode == KeyEvent.KEYCODE_SPACE) {
+            return intercept(keyCode, Action.pressSpace());
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            return intercept(keyCode, Action.step(Rime.LEFT, -1));
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            return intercept(keyCode, Action.step(Rime.RIGHT, -1));
+        }
+        if (keyCode == KeyEvent.KEYCODE_PAGE_UP
+                || unicodeChar == '-'
+                || (unicodeChar == 0 && keyCode == KeyEvent.KEYCODE_MINUS && !shiftPressed)) {
+            return intercept(keyCode, Action.step(Rime.PREVIOUS, -1));
+        }
+        if (keyCode == KeyEvent.KEYCODE_PAGE_DOWN
+                || unicodeChar == '='
+                || (unicodeChar == 0 && keyCode == KeyEvent.KEYCODE_EQUALS && !shiftPressed)) {
+            return intercept(keyCode, Action.step(Rime.NEXT, -1));
+        }
+        if (unicodeChar >= '1' && unicodeChar <= '9') {
+            int index = unicodeChar - '1';
+            if (index < ctx.candidateCount()) {
+                return intercept(keyCode, Action.step(0, index));
+            }
+            return intercept(keyCode, Action.consume());
+        }
+        if (isAsciiLetter(unicodeChar) || unicodeChar == '\'') {
+            return intercept(keyCode, Action.step(unicodeChar, -1));
+        }
+        if (isPrintableChar(unicodeChar)) {
+            String mapped = mapPunctuation(unicodeChar, ctx.chineseMarks(), false);
+            return intercept(keyCode, Action.punctuation(mapped));
+        }
+        if (isNavigationOrEditKey(keyCode)) {
+            return intercept(keyCode, Action.consume());
+        }
+        return Action.passThrough();
+    }
+
+    private Action routeTranscriptKeyDown(Context ctx, int keyCode, int unicodeChar) {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            return intercept(keyCode, Action.cancelVoice());
+        }
+        if (isEnterKey(keyCode)) {
+            return intercept(keyCode, Action.confirmVoice());
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            return intercept(keyCode, Action.replaceDraft(""));
+        }
+        if (keyCode == KeyEvent.KEYCODE_SPACE) {
+            return intercept(keyCode, Action.pressSpace());
+        }
+        if (isAsciiLetter(unicodeChar)) {
+            if (ctx.chinese()) {
+                return intercept(keyCode, Action.step(unicodeChar, -1));
+            }
+            return intercept(keyCode, Action.replaceDraft(String.valueOf((char) unicodeChar)));
+        }
+        if (isPrintableChar(unicodeChar)) {
+            if (ctx.chineseMarks()) {
+                String mapped = mapChinesePunctuation(unicodeChar, ctx.afterDigit());
+                if (mapped != null) {
+                    return intercept(keyCode, Action.punctuation(mapped));
+                }
+            }
+            return intercept(keyCode, Action.replaceDraft(new String(Character.toChars(unicodeChar))));
+        }
+        if (isNavigationOrEditKey(keyCode)) {
+            return intercept(keyCode, Action.consume());
+        }
+        return Action.passThrough();
+    }
+
+    private Action routeIdleKeyDown(Context ctx, int keyCode, int unicodeChar) {
+        if (!ctx.chinese()) {
+            return Action.passThrough();
+        }
+        if (isAsciiLetter(unicodeChar)) {
+            return intercept(keyCode, Action.step(unicodeChar, -1));
+        }
+        if (ctx.chineseMarks() && isPrintableChar(unicodeChar)) {
+            String mapped = mapChinesePunctuation(unicodeChar, ctx.afterDigit());
+            if (mapped != null) {
+                return intercept(keyCode, Action.punctuation(mapped));
+            }
+        }
+        return Action.passThrough();
+    }
+
+    private Action intercept(int keyCode, Action action) {
+        interceptedKeys.add(keyCode);
+        return action;
+    }
+
+    private String mapPunctuation(int unicodeChar, boolean chineseMarks, boolean afterDigit) {
+        if (chineseMarks) {
+            String mapped = mapChinesePunctuation(unicodeChar, afterDigit);
+            if (mapped != null) return mapped;
+        }
+        return new String(Character.toChars(unicodeChar));
+    }
+
+    private String mapChinesePunctuation(int unicodeChar, boolean afterDigit) {
+        return switch (unicodeChar) {
+            case ',' -> "，";
+            case '.' -> afterDigit ? null : "。";
+            case '?' -> "？";
+            case '!' -> "！";
+            case ':' -> "：";
+            case ';' -> "；";
+            case '(' -> "（";
+            case ')' -> "）";
+            case '<' -> "《";
+            case '>' -> "》";
+            case '[' -> "【";
+            case ']' -> "】";
+            case '\\' -> "、";
+            case '^' -> "……";
+            case '_' -> "——";
+            case '$' -> "￥";
+            case '~' -> "～";
+            case '"' -> {
+                String quote = doubleQuoteOpen ? "”" : "“";
+                doubleQuoteOpen = !doubleQuoteOpen;
+                yield quote;
+            }
+            case '\'' -> {
+                String quote = singleQuoteOpen ? "’" : "‘";
+                singleQuoteOpen = !singleQuoteOpen;
+                yield quote;
+            }
+            default -> null;
+        };
+    }
+
+    private static boolean isAsciiLetter(int unicodeChar) {
+        return (unicodeChar >= 'a' && unicodeChar <= 'z')
+                || (unicodeChar >= 'A' && unicodeChar <= 'Z');
+    }
+
+    private static boolean isShiftKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT;
+    }
+
+    private static boolean isNonShiftModifierKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_CTRL_LEFT
+                || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT
+                || keyCode == KeyEvent.KEYCODE_ALT_LEFT
+                || keyCode == KeyEvent.KEYCODE_ALT_RIGHT
+                || keyCode == KeyEvent.KEYCODE_META_LEFT
+                || keyCode == KeyEvent.KEYCODE_META_RIGHT
+                || keyCode == KeyEvent.KEYCODE_SYM
+                || keyCode == KeyEvent.KEYCODE_FUNCTION;
+    }
+
+    private static boolean isEnterKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER;
+    }
+
+    private static boolean isNavigationOrEditKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_DPAD_UP
+                || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                || keyCode == KeyEvent.KEYCODE_MOVE_HOME
+                || keyCode == KeyEvent.KEYCODE_MOVE_END
+                || keyCode == KeyEvent.KEYCODE_PAGE_UP
+                || keyCode == KeyEvent.KEYCODE_PAGE_DOWN
+                || keyCode == KeyEvent.KEYCODE_TAB
+                || keyCode == KeyEvent.KEYCODE_FORWARD_DEL;
+    }
+}

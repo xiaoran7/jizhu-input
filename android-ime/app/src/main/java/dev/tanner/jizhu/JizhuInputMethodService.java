@@ -103,6 +103,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     private EditText draft;
     private boolean listening;
     private final DictationState dictation = new DictationState();
+    private final HardwareKeyRouter hardwareKeys = new HardwareKeyRouter();
+    private boolean softKeyboardRequested;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -146,8 +148,10 @@ public final class JizhuInputMethodService extends InputMethodService {
         session = UUID.randomUUID().toString();
         selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
         showingPanel = shift = locked = moreSymbols = false;
+        softKeyboardRequested = false;
         symbols = numeric;
         cancelKeyInteractions();
+        hardwareKeys.reset();
         if (DictationState.shouldCancelOnStartInput(restarting, policy.directOnly(), sameField)) {
             cancelVoice();
         } else if (DictationState.shouldClearCompositionOnStartInput(
@@ -159,6 +163,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             suggestion = null;
             refresh();
         }
+        updateInputViewShown();
         if (keys != null) updateKeyboard();
     }
 
@@ -185,6 +190,8 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onFinishInputView(boolean finishingInput) {
         cancelKeyInteractions();
+        hardwareKeys.reset();
+        softKeyboardRequested = false;
         switch (DictationState.finishViewAction(finishingInput, recording != null, transcript != null)) {
             case CANCEL_ALL -> cancelVoice();
             case STOP_RECORDING -> stopRecording();
@@ -196,6 +203,8 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onFinishInput() {
         cancelKeyInteractions();
+        hardwareKeys.reset();
+        softKeyboardRequested = false;
         cancelVoice();
         activeField = null;
         super.onFinishInput();
@@ -214,6 +223,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void reset() {
         latin = afterDigit = false;
+        hardwareKeys.resetQuotes();
         boolean wasBlocked = rimeBlocked;
         clearRime(false);
         if (wasBlocked != rimeBlocked && keys != null) updateKeyboard();
@@ -227,6 +237,118 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public boolean onEvaluateFullscreenMode() { return false; }
+
+    @Override public boolean onEvaluateInputViewShown() {
+        if (super.onEvaluateInputViewShown()) return true;
+        return HardwareKeyRouter.shouldShowInputView(
+                isHardwareKeyboardActive(),
+                policy.directOnly(),
+                state.active(),
+                !pending.isEmpty(),
+                recording != null,
+                transcript != null,
+                softKeyboardRequested);
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        hardwareKeys.reset();
+        softKeyboardRequested = false;
+        updateInputViewShown();
+        refresh();
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (event == null) return super.onKeyDown(keyCode, null);
+        HardwareKeyRouter.Action action = hardwareKeys.onKeyDown(
+                hardwareKeyContext(),
+                keyCode,
+                event.getUnicodeChar(),
+                event.getMetaState(),
+                event.getRepeatCount());
+        if (action.type() == HardwareKeyRouter.ActionType.PASS_THROUGH) {
+            updateAfterDigitOnPassthrough(keyCode, event.getUnicodeChar(), event.getMetaState());
+            return super.onKeyDown(keyCode, event);
+        }
+        dispatchHardwareAction(action);
+        return true;
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (event == null) return super.onKeyUp(keyCode, null);
+        HardwareKeyRouter.Action action = hardwareKeys.onKeyUp(
+                hardwareKeyContext(),
+                keyCode,
+                event.getMetaState());
+        if (action.type() == HardwareKeyRouter.ActionType.PASS_THROUGH) {
+            return super.onKeyUp(keyCode, event);
+        }
+        dispatchHardwareAction(action);
+        return true;
+    }
+
+    private boolean isHardwareKeyboardActive() {
+        Configuration config = getResources().getConfiguration();
+        return config != null && HardwareKeyRouter.isHardwareKeyboardActive(config.hardKeyboardHidden);
+    }
+
+    private HardwareKeyRouter.Context hardwareKeyContext() {
+        return new HardwareKeyRouter.Context(
+                policy,
+                chinese(),
+                rimeBlocked,
+                state.active(),
+                !pending.isEmpty(),
+                state.words().length,
+                chineseMarks(),
+                afterDigit,
+                recording != null,
+                transcript != null,
+                listening);
+    }
+
+    private void updateAfterDigitOnPassthrough(int keyCode, int unicodeChar, int metaState) {
+        if (!chinese() || state.active() || !pending.isEmpty() || HardwareKeyRouter.hasShortcutModifier(metaState)) {
+            return;
+        }
+        boolean digit = unicodeChar >= '0' && unicodeChar <= '9';
+        if (digit || HardwareKeyRouter.isPrintableChar(unicodeChar)
+                || keyCode == KeyEvent.KEYCODE_SPACE
+                || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+                || keyCode == KeyEvent.KEYCODE_DEL) {
+            if (afterDigit != digit) {
+                afterDigit = digit;
+                updateControls();
+            }
+        }
+    }
+
+    private void dispatchHardwareAction(HardwareKeyRouter.Action action) {
+        switch (action.type()) {
+            case PASS_THROUGH, CONSUME -> {}
+            case STEP -> {
+                step(action.key(), action.index());
+                if (state.active() && !isInputViewShown()) updateInputViewShown();
+            }
+            case PRESS_SPACE -> pressSpace();
+            case PUNCTUATION -> punctuation(action.text());
+            case FLUSH_RAW -> flushRaw();
+            case BACKSPACE -> backspace();
+            case ENTER -> enter();
+            case RESET -> reset();
+            case SWITCH_LANGUAGE -> {
+                switchLanguage();
+                if (!isInputViewShown()) updateInputViewShown();
+            }
+            case FINISH_RECORDING -> {
+                if (recording != null && listening) recording.finish();
+            }
+            case CONFIRM_VOICE -> confirmVoice();
+            case CANCEL_VOICE -> cancelVoice();
+            case REPLACE_DRAFT -> replaceDraft(action.text());
+        }
+    }
 
     private void applyKeyboardInsets(View root, WindowInsets insets) {
         WindowInsetsHelper.Edges edges = WindowInsetsHelper.keyboardInsets(insets);
@@ -442,7 +564,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (policy.persistsLanguagePreference()) preferChinese = fieldChinese;
         symbols = moreSymbols = shift = locked = false;
         reset();
-        updateKeyboard();
+        if (keys != null) updateKeyboard();
     }
 
     private TextView hinted(LinearLayout line, Button key, List<Runnable> resetters,
@@ -663,6 +785,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void updateControls() {
+        if (enterKey == null || comma == null || period == null) return;
         String label = enterLabel();
         if (!TextUtils.equals(label, enterKey.getContentDescription())) {
             if (label.equals("换行")) ui.keyIcon(enterKey, R.drawable.ic_enter, 0);
@@ -840,7 +963,9 @@ public final class JizhuInputMethodService extends InputMethodService {
             draft.setEnabled(viewState.draftEnabled());
         }
         if (keys != null) {
-            keys.setVisibility(showingPanel ? View.GONE : toAndroidVisibility(viewState.keysVisibility()));
+            boolean collapseKeys = HardwareKeyRouter.shouldCollapseSoftKeys(
+                    isHardwareKeyboardActive(), softKeyboardRequested, showingPanel);
+            keys.setVisibility(collapseKeys ? View.GONE : toAndroidVisibility(viewState.keysVisibility()));
         }
     }
 
