@@ -92,14 +92,8 @@ jobs:
       - name: Check JavaScript syntax
         run: npm run check
 
-      - name: Check text hygiene
-        shell: bash
-        run: |
-          if node -e 'const fs = require("node:fs"); const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")); process.exit(pkg.scripts && Object.prototype.hasOwnProperty.call(pkg.scripts, "check:hygiene") ? 0 : 1)'; then
-            npm run check:hygiene
-          else
-            echo "Skipping npm run check:hygiene (not defined in package.json yet)."
-          fi
+      - name: Check text and Markdown hygiene
+        run: npm run check:hygiene
 
       - name: Run Node test suite
         run: npm test
