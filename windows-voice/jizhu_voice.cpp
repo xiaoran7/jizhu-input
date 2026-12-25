@@ -394,50 +394,52 @@ int runTsfWorker(const Options& options) {
     std::optional<uint64_t> pendingStart;
     bool exitRequested = false;
 
+    enum class CommandResult { command, empty, interrupted };
+    auto readCommand = [&](WorkerCommand& cmd, const auto& readLine, bool emptyExits) -> CommandResult {
+        std::string line;
+        const auto status = readLine(line);
+        if (status == PipeReader::Status::empty) {
+            if (emptyExits) {
+                exitRequested = true;
+                return CommandResult::interrupted;
+            }
+            return CommandResult::empty;
+        }
+        if (status != PipeReader::Status::line) {
+            exitRequested = true;
+            return CommandResult::interrupted;
+        }
+        cmd = parseWorkerCommand(line);
+        if (cmd.kind == WorkerCommandKind::shutdown) {
+            exitRequested = true;
+            return CommandResult::interrupted;
+        }
+        if (cmd.kind == WorkerCommandKind::start) {
+            pendingStart = cmd.id;
+            return CommandResult::interrupted;
+        }
+        return CommandResult::command;
+    };
+
     while (!exitRequested && std::cout.good()) {
-        uint64_t sessionId = 0;
-        if (pendingStart) {
-            sessionId = *pendingStart;
-            pendingStart.reset();
-        } else {
+        if (!pendingStart) {
             const ULONGLONG deadline = GetTickCount64() + options.idleReleaseMs;
-            std::string line;
-            while (!sessionId && !exitRequested) {
-                const auto status = reader.waitLineUntil(line, deadline, true);
-                if (status != PipeReader::Status::line) {
-                    exitRequested = true;
-                    break;
-                }
-                const auto cmd = parseWorkerCommand(line);
-                if (cmd.kind == WorkerCommandKind::shutdown) {
-                    exitRequested = true;
-                    break;
-                }
-                if (cmd.kind == WorkerCommandKind::start) {
-                    sessionId = cmd.id;
-                }
+            while (!pendingStart && !exitRequested) {
+                WorkerCommand cmd;
+                readCommand(cmd, [&](std::string& line) { return reader.waitLineUntil(line, deadline, true); }, true);
             }
         }
-        if (exitRequested || !sessionId) break;
+        if (exitRequested || !pendingStart) break;
+        const uint64_t sessionId = *pendingStart;
+        pendingStart.reset();
 
         auto pollSession = [&]() -> Control {
-            std::string line;
             for (;;) {
-                const auto status = reader.pollLine(line);
-                if (status == PipeReader::Status::empty) return Control::listen;
-                if (status == PipeReader::Status::eof) {
-                    exitRequested = true;
-                    return Control::cancel;
-                }
-                const auto cmd = parseWorkerCommand(line);
-                if (cmd.kind == WorkerCommandKind::shutdown) {
-                    exitRequested = true;
-                    return Control::cancel;
-                }
-                if (cmd.kind == WorkerCommandKind::start) {
-                    pendingStart = cmd.id;
-                    return Control::cancel;
-                }
+                WorkerCommand cmd;
+                const auto result =
+                    readCommand(cmd, [&](std::string& line) { return reader.pollLine(line); }, false);
+                if (result == CommandResult::empty) return Control::listen;
+                if (result != CommandResult::command) return Control::cancel;
                 if (cmd.id != sessionId) continue;
                 if (cmd.kind == WorkerCommandKind::cancel) return Control::cancel;
                 if (cmd.kind == WorkerCommandKind::stop) return Control::stop;
@@ -459,20 +461,10 @@ int runTsfWorker(const Options& options) {
             if (!std::cout.good()) break;
 
             std::optional<std::string> corrected;
-            std::string line;
             while (!exitRequested && !pendingStart && !corrected) {
-                const auto status = reader.waitLineUntil(line, 0, false);
-                if (status != PipeReader::Status::line) {
-                    exitRequested = true;
-                    break;
-                }
-                const auto cmd = parseWorkerCommand(line);
-                if (cmd.kind == WorkerCommandKind::shutdown) {
-                    exitRequested = true;
-                    break;
-                }
-                if (cmd.kind == WorkerCommandKind::start) {
-                    pendingStart = cmd.id;
+                WorkerCommand cmd;
+                if (readCommand(cmd, [&](std::string& line) { return reader.waitLineUntil(line, 0, false); }, true) !=
+                    CommandResult::command) {
                     break;
                 }
                 if (cmd.id != sessionId) continue;

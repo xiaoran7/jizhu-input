@@ -1,0 +1,126 @@
+#pragma once
+
+#include "../../windows-voice/dictation_error.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+namespace jizhu {
+
+enum class DictationPhase { loading, recording, stopping, editing, saving, error };
+
+constexpr bool dictationPhaseVisible(DictationPhase phase) noexcept {
+    return phase != DictationPhase::saving && phase != DictationPhase::error;
+}
+
+using WorkerReply = voice::WorkerReply;
+
+inline bool parseSessionId(std::string_view token, std::uint64_t& out) noexcept {
+    return voice::parseSessionId(token, out);
+}
+
+inline bool parseReply(std::string_view line, WorkerReply& out) noexcept {
+    return voice::parseWorkerReply(line, out);
+}
+
+enum class DictationErrorKind {
+    fatal,
+    saveFailed,
+    emptyRecognition,
+    workerFailed,
+};
+
+template <typename OnDraft, typename OnSaved, typename OnError>
+bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uint64_t session,
+                            bool& reusedWorker, OnDraft&& onDraft, OnSaved&& onSaved, OnError&& onError) {
+    auto reportError = [&](DictationErrorKind kind, voice::ErrorCode code) {
+        if constexpr (std::is_invocable_v<OnError&, DictationErrorKind, voice::ErrorCode>) {
+            onError(kind, code);
+        } else {
+            onError(kind);
+        }
+    };
+    bool visibleChanged = false;
+    std::size_t end = 0;
+    while ((end = buffer.find('\n')) != std::string::npos) {
+        auto line = buffer.substr(0, end);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        buffer.erase(0, end + 1);
+        WorkerReply reply;
+        if (!parseReply(line, reply)) continue;
+        if (reply.fatal) {
+            reportError(DictationErrorKind::fatal, reply.error);
+            return false;
+        }
+        if (reply.id != session) continue;
+        if (phase == DictationPhase::saving) {
+            if (reply.verb == "saved") onSaved();
+            else reportError(DictationErrorKind::saveFailed, reply.error);
+            return false;
+        }
+        if (reply.verb == "ready") {
+            if (phase == DictationPhase::loading) {
+                phase = DictationPhase::recording;
+                reusedWorker = false;
+                visibleChanged = true;
+            }
+        } else if (reply.verb == "partial" || reply.verb == "final") {
+            const bool isFinal = reply.verb == "final";
+            if (!onDraft(reply.payload, isFinal)) return false;
+            if (isFinal) phase = DictationPhase::editing;
+            visibleChanged = true;
+        } else if (reply.verb == "error") {
+            const bool empty = reply.error == voice::ErrorCode::empty_speech;
+            reportError(empty ? DictationErrorKind::emptyRecognition : DictationErrorKind::workerFailed, reply.error);
+            return false;
+        }
+    }
+    return visibleChanged && dictationPhaseVisible(phase);
+}
+
+struct DictationDisplayView {
+    bool visible = false;
+    std::wstring status;
+    std::wstring hint;
+    std::size_t caret = std::wstring::npos;
+};
+
+inline bool isLowSurrogateCodeUnit(wchar_t ch) noexcept {
+    const auto unit = static_cast<std::uint32_t>(ch);
+    return unit >= 0xDC00u && unit <= 0xDFFFu;
+}
+
+inline DictationDisplayView buildDictationDisplay(DictationPhase phase, const std::wstring& draft,
+                                                  std::size_t cursor, bool retry) {
+    if (!dictationPhaseVisible(phase)) return {};
+    if (phase == DictationPhase::loading) {
+        return {true, L"正在加载语音模型", L"Esc 取消", std::wstring::npos};
+    }
+    const std::size_t clampedCursor = std::min(cursor, draft.size());
+    std::size_t begin = clampedCursor > 50 ? clampedCursor - 50 : 0;
+    if (begin && begin < draft.size() && isLowSurrogateCodeUnit(draft[begin])) ++begin;
+    std::wstring text = begin ? L"…" : L"";
+    text += draft.substr(begin, clampedCursor - begin);
+    if (phase == DictationPhase::editing) {
+        const std::size_t caret = text.size();
+        auto end = std::min(clampedCursor + 50, draft.size());
+        if (end < draft.size() && isLowSurrogateCodeUnit(draft[end])) ++end;
+        text += draft.substr(clampedCursor, end - clampedCursor);
+        if (end < draft.size()) text += L"…";
+        return {true, std::move(text),
+                retry ? L"上屏失败    Enter 重试    Esc 取消"
+                      : L"← → 改稿    Enter 上屏    Esc 取消",
+                caret};
+    }
+    if (text.empty()) text = L"正在听…";
+    return {true, std::move(text),
+            phase == DictationPhase::stopping ? L"正在识别…    Esc 取消"
+                                              : L"Enter 说完了    Esc 取消",
+            std::wstring::npos};
+}
+
+}  // namespace jizhu
