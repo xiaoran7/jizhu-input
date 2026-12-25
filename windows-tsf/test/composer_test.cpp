@@ -1481,7 +1481,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(SetKeyboardState(state));
     assert(popup().empty());
     // A complete mouse click or wheel event while Shift is held (without changing selection or focus)
-    // must cancel Shift tap via the thread-local WH_MOUSE hook even when buttons are released before Shift up.
+    // must cancel Shift tap via the thread-local WH_GETMESSAGE hook even when buttons are released before Shift up.
     auto pumpMouse = [&](int expected) {
         MSG msg{};
         int seen = 0;
