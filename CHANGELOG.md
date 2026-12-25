@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Android 软键盘新增纯 Java 状态机 `KeyTouch.HintedKeyState` 驱动 26 个字母键与逗号键的触摸交互：`Ui.attachHintedKey` 在 `ACTION_DOWN` 校验启用态并补充波纹热点与点击音效，在 `ACTION_MOVE` 超出位移容差时取消待触发轻按/长按、清除按压态并收起预览弹窗（移回键内不再重臂），长按超时校验可见/挂载态与代数后收起预览并触发 `LONG_PRESS` 触觉反馈，视图卸载自动重置且保留 TalkBack `performClick()` 路径；候选栏选词、翻页、取消及 `reset()` 均先取消未抬手按键以防误插入多余字符，分词撇号键先结算待输入字母以保持连打顺序，并补充 `KeyTouchTest` 单元测试。
 - README 新增英文项目简介、平台与离线输入能力说明及构建入口索引，保留现有中文操作说明、架构和第三方署名。
 - 新增 `.github/workflows/ci.yml` Node 24 GitHub Actions 工作流（在 `pull_request` 与 `main` 分支 `push` 时运行 `node-ci` 作业，固定 Action 完整提交 SHA、配置只读 `contents: read` 权限与并发取消策略）；扩展 `package.json` 中的 `npm run check` 以检查 `src/`、`test/`、`input-core/prepare.mjs` 和 `windows-voice/verify.mjs` 下的全部 `.js`/`.mjs` 文件，并在 `AGENTS.md` 补充本地 Node 24 验证命令（`npm run check` 与 `npm test`）。
 - Android 输入法新增包内私有 `WindowInsetsHelper`，按运行时 SDK 级别分流窗口边距与系统栏外观：`MainActivity` 在 API 30+ 通过 `WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()` 读取四边边距（避免 Android 15+ 强制 edge-to-edge 下横屏侧边挖孔遮挡设置页内容），`JizhuInputMethodService` 在 API 30+ 改用 `WindowInsetsController.setSystemBarsAppearance`（视图未挂载时回退至 IME 窗口控制器或一次性挂载监听）替代无条件 `setSystemUiVisibility`，所有 `getSystemWindowInset*()` 与旧系统栏着色调用均收敛至对应旧版 API 分支并移出 `values/themes.xml` 中已废弃的 `android:statusBarColor`/`android:navigationBarColor`，同时补充 `WindowInsetsHelperTest` 单元测试。

@@ -213,6 +213,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void reset() {
+        cancelKeyInteractions();
         latin = afterDigit = false;
         boolean wasBlocked = rimeBlocked;
         clearRime(false);
@@ -273,7 +274,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         toolbar.setPadding(ui.dp(8), 0, ui.dp(4), 0);
         initToolbar(landscape);
         root.addView(toolbar, -1, ui.dp(toolbarHeightDp));
-        candidateStrip = new CandidateStrip(ui, root, landscape, key -> step(key, -1), this::reset);
+        candidateStrip = new CandidateStrip(ui, root, landscape, key -> step(key, -1), this::reset,
+                this::cancelKeyInteractions, settlePendingKeys);
         keys = ui.column();
         keys.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View v) {}
@@ -459,7 +461,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         hint.setTextColor(0xff9298a5);
         hint.setGravity(Gravity.CENTER);
         cell.addView(hint, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-        resetters.add(ui.attachHintedKey(key, tap, keyPreview, settlePendingKeys));
+        int driftSlop = Math.max(touchSlop * 2, ui.dp(KeyTouch.BACKSPACE_DRIFT_SLOP_DP));
+        resetters.add(ui.attachHintedKey(key, tap, keyPreview, driftSlop, settlePendingKeys));
         key.setOnLongClickListener(v -> {
             String mark = hint.getText().toString();
             if (mark.equals("'") && state.active()) step('\'', -1);
