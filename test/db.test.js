@@ -381,6 +381,11 @@ test('statistics and overview queries use covering indexes on raw fallback and r
       `expected full-day overview query plan not to scan ${rawTable}`
     );
   }
+  assert.equal(
+    rollupPlans.some(p => p.sql.includes('UNION ALL')),
+    false,
+    'expected full-day rollup-only fast path to avoid UNION ALL'
+  );
 });
 
 test('statistics and overview handle empty ranges, NULL fields, kind variants, match rate, and negative timestamps', t => {
@@ -1042,6 +1047,9 @@ test('rollup queries match raw-table ground truth across full-day, partial-day, 
     { name: 'left boundary + full days', fromMs: d0 + 12 * HOUR, toMs: d3 },
     { name: 'full days + right boundary', fromMs: d1, toMs: d3 + 12 * HOUR },
     { name: 'both left and right boundaries', fromMs: d0 + 12 * HOUR, toMs: d3 + 12 * HOUR },
+    { name: 'empty left boundary + full days', fromMs: d0 + 23 * HOUR + 30 * 60_000, toMs: d2 },
+    { name: 'full days + empty right boundary', fromMs: d1, toMs: d3 + 1 * HOUR },
+    { name: 'both empty boundaries around full day', fromMs: d0 + 23 * HOUR + 30 * 60_000, toMs: d2 + 500 },
     { name: 'tight boundaries around midnight crossing', fromMs: d0 + 23 * HOUR, toMs: d2 + 2000 },
     // Sub-day windows (raw fallback)
     { name: 'sub-day single UTC day', fromMs: d1 + 1 * HOUR, toMs: d1 + 20 * HOUR },
@@ -1605,4 +1613,62 @@ test('generateTrainingSamples uses partial correction index and NOT EXISTS anti-
     half_life_days: 3
   }, asOfMs + 4000);
   assert.equal(otherDataset.inserted, 3);
+});
+
+test('listTrainingSamples filters by datasetVersion and returns all datasets when unfiltered', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+  createVoiceSession(database, {
+    session_id: 'vs-train-filter',
+    device_id: 'android-01',
+    started_at_ms: baseMs,
+    model_id: 'vosk-zh',
+    model_version: '0.22'
+  });
+  insertVoiceEvent(database, 'vs-train-filter', {
+    event_id: 've-train-1',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 1000,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  generateTrainingSamples(database, {
+    dataset_version: 'ds-v1',
+    as_of_ms: baseMs + 2000,
+    half_life_days: 30
+  });
+  insertVoiceEvent(database, 'vs-train-filter', {
+    event_id: 've-train-2',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 3000,
+    final_text: '测试',
+    corrected_text: '测试修正'
+  });
+  generateTrainingSamples(database, {
+    dataset_version: 'ds-v2',
+    as_of_ms: baseMs + 4000,
+    half_life_days: 45
+  });
+
+  const filteredV1 = listTrainingSamples(database, { datasetVersion: 'ds-v1' });
+  assert.equal(filteredV1.length, 1);
+  assert.equal(filteredV1[0].dataset_version, 'ds-v1');
+  assert.equal(filteredV1[0].model_id, 'vosk-zh');
+  assert.equal(filteredV1[0].model_version, '0.22');
+  assert.equal(filteredV1[0].half_life_days, 30);
+
+  const filteredV2 = listTrainingSamples(database, { datasetVersion: 'ds-v2' });
+  assert.equal(filteredV2.length, 2);
+  assert.ok(filteredV2.every(s => s.dataset_version === 'ds-v2'));
+
+  const unfiltered = listTrainingSamples(database);
+  assert.equal(unfiltered.length, 3);
+  assert.deepEqual(unfiltered.map(s => s.dataset_version).sort(), ['ds-v1', 'ds-v2', 'ds-v2']);
+
+  assert.deepEqual(listTrainingSamples(database, { datasetVersion: 'ds-missing' }), []);
 });

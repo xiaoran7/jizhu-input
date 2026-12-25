@@ -6,6 +6,13 @@ import { calculateTimeWeight, parseTimestamp } from './time-weight.js';
 
 const DAY_MS = 86_400_000;
 const ROLLUP_META_KEY = 'daily_rollups_v1';
+const ACCEPTED_KIND_COUNT_COLUMNS = `
+  COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
+  COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
+  COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
+  COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
+  COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
+`.trim();
 
 export function openDatabase(dataDirectory) {
   fs.mkdirSync(dataDirectory, { recursive: true });
@@ -353,11 +360,7 @@ function ensureDailyRollupsBackfilled(database) {
       SELECT
         occurred_at_ms / 86400000 AS day_key,
         COUNT(*) AS event_count,
-        COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
-        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
-        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
-        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
-        COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
+        ${ACCEPTED_KIND_COUNT_COLUMNS}
       FROM input_events
       WHERE occurred_at_ms >= 0
       GROUP BY occurred_at_ms / 86400000;
@@ -818,26 +821,18 @@ export function listVoiceEvents(database, sessionId, { fromMs = 0, toMs = Date.n
 
 export function listTrainingSamples(database, { datasetVersion = null, limit = 200 } = {}) {
   const hasDatasetVersion = datasetVersion !== null && datasetVersion !== undefined;
-  const rows = hasDatasetVersion
-    ? database.prepare(`
-        SELECT s.*, d.as_of_ms, d.half_life_days, v.model_id, v.model_version
-        FROM training_samples s
-        LEFT JOIN training_datasets d USING (dataset_version)
-        LEFT JOIN voice_events e ON e.event_id = s.source_event_id
-        LEFT JOIN voice_sessions v ON v.session_id = e.session_id
-        WHERE s.dataset_version = ?
-        ORDER BY s.sample_at_ms ASC, s.sample_id ASC
-        LIMIT ?
-      `).all(datasetVersion, limit)
-    : database.prepare(`
-        SELECT s.*, d.as_of_ms, d.half_life_days, v.model_id, v.model_version
-        FROM training_samples s
-        LEFT JOIN training_datasets d USING (dataset_version)
-        LEFT JOIN voice_events e ON e.event_id = s.source_event_id
-        LEFT JOIN voice_sessions v ON v.session_id = e.session_id
-        ORDER BY s.sample_at_ms ASC, s.sample_id ASC
-        LIMIT ?
-      `).all(limit);
+  const whereClause = hasDatasetVersion ? 'WHERE s.dataset_version = ?' : '';
+  const params = hasDatasetVersion ? [datasetVersion, limit] : [limit];
+  const rows = database.prepare(`
+    SELECT s.*, d.as_of_ms, d.half_life_days, v.model_id, v.model_version
+    FROM training_samples s
+    LEFT JOIN training_datasets d USING (dataset_version)
+    LEFT JOIN voice_events e ON e.event_id = s.source_event_id
+    LEFT JOIN voice_sessions v ON v.session_id = e.session_id
+    ${whereClause}
+    ORDER BY s.sample_at_ms ASC, s.sample_id ASC
+    LIMIT ?
+  `).all(...params);
   return rows.map(mapTrainingSample);
 }
 
@@ -895,11 +890,7 @@ function getRawStatistics(database, range) {
       COUNT(*) AS event_count,
       COUNT(DISTINCT device_id) AS device_count,
       COUNT(DISTINCT app_id) AS app_count,
-      COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
+      ${ACCEPTED_KIND_COUNT_COLUMNS}
     FROM input_events
     WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
   `).get(range.from, range.to);
@@ -982,11 +973,7 @@ function queryInputBoundaryCounts(database, dayKey, fromMs, toMs) {
     SELECT
       strftime('%Y-%m-%d', ? * 86400, 'unixepoch') AS day,
       COUNT(*) AS event_count,
-      COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'correction') AS correction_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'personal') AS personal_count,
-      COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'mixed') AS mixed_count
+      ${ACCEPTED_KIND_COUNT_COLUMNS}
     FROM input_events
     WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
   `).get(dayKey, fromMs, toMs);
@@ -1038,6 +1025,66 @@ function queryDistinctAcrossRollupAndBoundaries(database, { rollupTable, rawTabl
   return database.prepare(`SELECT COUNT(*) AS count FROM (${parts.join(' UNION ')})`).get(...params).count;
 }
 
+function accumulateInputRollupRows(rows) {
+  let eventCount = 0;
+  let candidateAcceptedCount = 0;
+  let completionCount = 0;
+  let correctionCount = 0;
+  let personalCount = 0;
+  let mixedCount = 0;
+  const daily = [];
+
+  for (const row of rows) {
+    if (!row || row.event_count <= 0) continue;
+    eventCount += row.event_count;
+    candidateAcceptedCount += row.candidate_accepted_count;
+    completionCount += row.completion_count;
+    correctionCount += row.correction_count;
+    personalCount += row.personal_count;
+    mixedCount += row.mixed_count;
+    daily.push({ day: row.day, event_count: row.event_count });
+  }
+
+  return {
+    event_count: eventCount,
+    candidate_accepted_count: candidateAcceptedCount,
+    completion_count: completionCount,
+    correction_count: correctionCount,
+    personal_count: personalCount,
+    mixed_count: mixedCount,
+    daily
+  };
+}
+
+function accumulateVoiceRollupRows(rows) {
+  let eventCount = 0;
+  let correctionCount = 0;
+  let exactMatchSum = 0;
+  let exactMatchCount = 0;
+  const voiceDaily = [];
+
+  for (const row of rows) {
+    if (!row || row.event_count <= 0) continue;
+    eventCount += row.event_count;
+    correctionCount += row.correction_count;
+    exactMatchSum += row.exact_match_sum;
+    exactMatchCount += row.exact_match_count;
+    voiceDaily.push({
+      day: row.day,
+      session_count: row.session_count,
+      transcript_count: row.transcript_count,
+      correction_count: row.correction_count
+    });
+  }
+
+  return {
+    event_count: eventCount,
+    correction_count: correctionCount,
+    exact_final_match_rate: exactMatchCount > 0 ? exactMatchSum / exactMatchCount : null,
+    voice_daily: voiceDaily
+  };
+}
+
 export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) {
   const range = { from: Number(fromMs), to: Number(toMs) };
   if (!Number.isFinite(range.from) || !Number.isFinite(range.to)) {
@@ -1069,42 +1116,7 @@ export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) 
   const rightInput = window.hasRightBoundary
     ? queryInputBoundaryCounts(database, window.fullEndDayExclusive, window.fullEndMs, range.to)
     : null;
-
-  let inputEventCount = 0;
-  let candidateAcceptedCount = 0;
-  let completionCount = 0;
-  let correctionCount = 0;
-  let personalCount = 0;
-  let mixedCount = 0;
-  const daily = [];
-
-  if (leftInput && leftInput.event_count > 0) {
-    inputEventCount += leftInput.event_count;
-    candidateAcceptedCount += leftInput.candidate_accepted_count;
-    completionCount += leftInput.completion_count;
-    correctionCount += leftInput.correction_count;
-    personalCount += leftInput.personal_count;
-    mixedCount += leftInput.mixed_count;
-    daily.push({ day: leftInput.day, event_count: leftInput.event_count });
-  }
-  for (const row of inputRollupRows) {
-    inputEventCount += row.event_count;
-    candidateAcceptedCount += row.candidate_accepted_count;
-    completionCount += row.completion_count;
-    correctionCount += row.correction_count;
-    personalCount += row.personal_count;
-    mixedCount += row.mixed_count;
-    daily.push({ day: row.day, event_count: row.event_count });
-  }
-  if (rightInput && rightInput.event_count > 0) {
-    inputEventCount += rightInput.event_count;
-    candidateAcceptedCount += rightInput.candidate_accepted_count;
-    completionCount += rightInput.completion_count;
-    correctionCount += rightInput.correction_count;
-    personalCount += rightInput.personal_count;
-    mixedCount += rightInput.mixed_count;
-    daily.push({ day: rightInput.day, event_count: rightInput.event_count });
-  }
+  const inputTotals = accumulateInputRollupRows([leftInput, ...inputRollupRows, rightInput]);
 
   const deviceCount = queryDistinctAcrossRollupAndBoundaries(database, {
     rollupTable: 'input_daily_devices',
@@ -1142,49 +1154,7 @@ export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) 
   const rightVoice = window.hasRightBoundary
     ? queryVoiceBoundaryCounts(database, window.fullEndDayExclusive, window.fullEndMs, range.to)
     : null;
-
-  let voiceEventCount = 0;
-  let voiceCorrectionCount = 0;
-  let exactMatchSum = 0;
-  let exactMatchCount = 0;
-  const voiceDaily = [];
-
-  if (leftVoice && leftVoice.event_count > 0) {
-    voiceEventCount += leftVoice.event_count;
-    voiceCorrectionCount += leftVoice.correction_count;
-    exactMatchSum += leftVoice.exact_match_sum;
-    exactMatchCount += leftVoice.exact_match_count;
-    voiceDaily.push({
-      day: leftVoice.day,
-      session_count: leftVoice.session_count,
-      transcript_count: leftVoice.transcript_count,
-      correction_count: leftVoice.correction_count
-    });
-  }
-  for (const row of voiceRollupRows) {
-    voiceEventCount += row.event_count;
-    voiceCorrectionCount += row.correction_count;
-    exactMatchSum += row.exact_match_sum;
-    exactMatchCount += row.exact_match_count;
-    voiceDaily.push({
-      day: row.day,
-      session_count: row.session_count,
-      transcript_count: row.transcript_count,
-      correction_count: row.correction_count
-    });
-  }
-  if (rightVoice && rightVoice.event_count > 0) {
-    voiceEventCount += rightVoice.event_count;
-    voiceCorrectionCount += rightVoice.correction_count;
-    exactMatchSum += rightVoice.exact_match_sum;
-    exactMatchCount += rightVoice.exact_match_count;
-    voiceDaily.push({
-      day: rightVoice.day,
-      session_count: rightVoice.session_count,
-      transcript_count: rightVoice.transcript_count,
-      correction_count: rightVoice.correction_count
-    });
-  }
+  const voiceTotals = accumulateVoiceRollupRows([leftVoice, ...voiceRollupRows, rightVoice]);
 
   const voiceSessionCount = queryDistinctAcrossRollupAndBoundaries(database, {
     rollupTable: 'voice_daily_sessions',
@@ -1198,24 +1168,36 @@ export function getStatistics(database, { fromMs = 0, toMs = Date.now() } = {}) 
     from_ms: range.from,
     to_ms: range.to,
     input: {
-      event_count: inputEventCount,
+      event_count: inputTotals.event_count,
       device_count: deviceCount,
       app_count: appCount,
-      candidate_accepted_count: candidateAcceptedCount,
-      completion_count: completionCount,
-      correction_count: correctionCount,
-      personal_count: personalCount,
-      mixed_count: mixedCount
+      candidate_accepted_count: inputTotals.candidate_accepted_count,
+      completion_count: inputTotals.completion_count,
+      correction_count: inputTotals.correction_count,
+      personal_count: inputTotals.personal_count,
+      mixed_count: inputTotals.mixed_count
     },
     voice: {
-      event_count: voiceEventCount,
+      event_count: voiceTotals.event_count,
       session_count: voiceSessionCount,
-      correction_count: voiceCorrectionCount,
-      exact_final_match_rate: exactMatchCount > 0 ? exactMatchSum / exactMatchCount : null
+      correction_count: voiceTotals.correction_count,
+      exact_final_match_rate: voiceTotals.exact_final_match_rate
     },
-    daily,
-    voice_daily: voiceDaily
+    daily: inputTotals.daily,
+    voice_daily: voiceTotals.voice_daily
   };
+}
+
+function buildModelBoundarySelect({ rawTable, countCol, lastTimeCol, rawTimeCol }) {
+  return `
+    SELECT model_id, COALESCE(model_version, '') AS model_version,
+      COUNT(*) AS ${countCol},
+      MAX(${rawTimeCol}) AS ${lastTimeCol}
+    FROM ${rawTable}
+    WHERE ${rawTimeCol} >= ? AND ${rawTimeCol} < ?
+      AND model_id IS NOT NULL
+    GROUP BY model_id, COALESCE(model_version, '')
+  `;
 }
 
 function queryModelRollups(database, { rollupTable, rawTable, countCol, lastTimeCol, rawTimeCol, window, range }) {
@@ -1233,51 +1215,26 @@ function queryModelRollups(database, { rollupTable, rawTable, countCol, lastTime
     `).all(range.from, range.to);
   }
 
-  if (!window.hasLeftBoundary && !window.hasRightBoundary) {
-    return database.prepare(`
-      SELECT
-        model_id,
-        NULLIF(model_version, '') AS model_version,
-        SUM(${countCol}) AS ${countCol},
-        MAX(${lastTimeCol}) AS ${lastTimeCol}
+  const params = [window.fullStartDay, window.fullEndDayExclusive];
+  let sourceSql = `${rollupTable}
+    WHERE day_key >= ? AND day_key < ?`;
+
+  if (window.hasLeftBoundary || window.hasRightBoundary) {
+    const boundarySelect = buildModelBoundarySelect({ rawTable, countCol, lastTimeCol, rawTimeCol });
+    const parts = [`
+      SELECT model_id, model_version, ${countCol}, ${lastTimeCol}
       FROM ${rollupTable}
       WHERE day_key >= ? AND day_key < ?
-      GROUP BY model_id, model_version
-      ORDER BY ${lastTimeCol} DESC, model_id ASC, NULLIF(model_version, '') ASC
-      LIMIT 100
-    `).all(window.fullStartDay, window.fullEndDayExclusive);
-  }
-
-  const parts = [`
-    SELECT model_id, model_version, ${countCol}, ${lastTimeCol}
-    FROM ${rollupTable}
-    WHERE day_key >= ? AND day_key < ?
-  `];
-  const params = [window.fullStartDay, window.fullEndDayExclusive];
-
-  if (window.hasLeftBoundary) {
-    parts.push(`
-      SELECT model_id, COALESCE(model_version, '') AS model_version,
-        COUNT(*) AS ${countCol},
-        MAX(${rawTimeCol}) AS ${lastTimeCol}
-      FROM ${rawTable}
-      WHERE ${rawTimeCol} >= ? AND ${rawTimeCol} < ?
-        AND model_id IS NOT NULL
-      GROUP BY model_id, COALESCE(model_version, '')
-    `);
-    params.push(range.from, window.fullStartMs);
-  }
-  if (window.hasRightBoundary) {
-    parts.push(`
-      SELECT model_id, COALESCE(model_version, '') AS model_version,
-        COUNT(*) AS ${countCol},
-        MAX(${rawTimeCol}) AS ${lastTimeCol}
-      FROM ${rawTable}
-      WHERE ${rawTimeCol} >= ? AND ${rawTimeCol} < ?
-        AND model_id IS NOT NULL
-      GROUP BY model_id, COALESCE(model_version, '')
-    `);
-    params.push(window.fullEndMs, range.to);
+    `];
+    if (window.hasLeftBoundary) {
+      parts.push(boundarySelect);
+      params.push(range.from, window.fullStartMs);
+    }
+    if (window.hasRightBoundary) {
+      parts.push(boundarySelect);
+      params.push(window.fullEndMs, range.to);
+    }
+    sourceSql = `(${parts.join(' UNION ALL ')})`;
   }
 
   return database.prepare(`
@@ -1286,7 +1243,7 @@ function queryModelRollups(database, { rollupTable, rawTable, countCol, lastTime
       NULLIF(model_version, '') AS model_version,
       SUM(${countCol}) AS ${countCol},
       MAX(${lastTimeCol}) AS ${lastTimeCol}
-    FROM (${parts.join(' UNION ALL ')})
+    FROM ${sourceSql}
     GROUP BY model_id, model_version
     ORDER BY ${lastTimeCol} DESC, model_id ASC, NULLIF(model_version, '') ASC
     LIMIT 100
