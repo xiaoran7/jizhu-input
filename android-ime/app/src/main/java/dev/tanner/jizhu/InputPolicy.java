@@ -29,6 +29,15 @@ record InputPolicy(Mode mode, boolean noLearning) {
             return new LayerState(variant, variant != NumericVariant.NONE, false, false);
         }
 
+        LayerState onStartInput(int inputType, boolean uiModeOnlyConfigChange, boolean restarting,
+                                boolean policyChanged) {
+            NumericVariant nextVariant = numericVariant(inputType);
+            if (uiModeOnlyConfigChange && restarting && !policyChanged && nextVariant == variant) {
+                return this;
+            }
+            return startInput(inputType);
+        }
+
         boolean showNumeric() {
             return numericPad && variant != null && variant != NumericVariant.NONE;
         }

@@ -263,6 +263,30 @@ public class InputPolicyTest {
         assertTrue(textBackToLetters.showLetters());
     }
 
+    @Test public void uiModeOnlyConfigRestartPreservesNumericAbcLayerWithoutWeakeningResets() {
+        int phoneType = InputType.TYPE_CLASS_PHONE;
+        int numberType = InputType.TYPE_CLASS_NUMBER;
+        InputPolicy.LayerState phoneAbc = InputPolicy.LayerState.startInput(phoneType).exitNumericPad();
+        assertEquals(InputPolicy.NumericVariant.PHONE, phoneAbc.variant());
+        assertFalse(phoneAbc.showNumeric());
+        assertTrue(phoneAbc.showLetters());
+
+        // Switching light/dark mode (uiMode-only config restart) on the same numeric variant keeps ABC layer.
+        InputPolicy.LayerState afterThemeSwitch = phoneAbc.onStartInput(phoneType, true, true, false);
+        assertEquals(phoneAbc, afterThemeSwitch);
+        assertFalse(afterThemeSwitch.showNumeric());
+        assertTrue(afterThemeSwitch.showLetters());
+
+        // Real field switch (restarting == false), non-uiMode restart, policy change, or numeric variant change
+        // must reset back to the incoming field's default numeric keypad.
+        assertTrue(phoneAbc.onStartInput(phoneType, true, false, false).showNumeric());
+        assertTrue(phoneAbc.onStartInput(phoneType, false, true, false).showNumeric());
+        assertTrue(phoneAbc.onStartInput(phoneType, true, true, true).showNumeric());
+        InputPolicy.LayerState switchedVariant = phoneAbc.onStartInput(numberType, true, true, false);
+        assertEquals(InputPolicy.NumericVariant.NUMBER, switchedVariant.variant());
+        assertTrue(switchedVariant.showNumeric());
+    }
+
     @Test public void modeLabelDistinguishesDirectChineseEnglishAndPrivateNoLearning() {
         InputPolicy direct = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
         assertEquals("直接输入", direct.modeLabel(false, true, false));

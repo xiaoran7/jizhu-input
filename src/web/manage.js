@@ -1,5 +1,6 @@
 const find = selector => document.querySelector(selector);
 const login = find('#login');
+const tokenInput = find('#token');
 const connect = find('#connect');
 const refresh = find('#refresh');
 const auto = find('#auto');
@@ -103,6 +104,57 @@ function connected(ready) {
   for (const selector of ['nav', '#actions', '#dashboard']) find(selector).hidden = !ready;
 }
 
+function setTokenError(invalid) {
+  if (invalid) {
+    tokenInput.setAttribute('aria-invalid', 'true');
+    tokenInput.setAttribute('aria-describedby', 'message');
+  } else {
+    tokenInput.removeAttribute('aria-invalid');
+    tokenInput.removeAttribute('aria-describedby');
+  }
+}
+
+function canFocus(element) {
+  return !!element && element.isConnected && !element.disabled && !element.closest('[hidden]');
+}
+
+function captureFocus() {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return null;
+  if (active.dataset?.deviceId !== undefined) return { type: 'device', deviceId: active.dataset.deviceId };
+  if (active.dataset?.habitIndex !== undefined) return { type: 'habit', index: Number(active.dataset.habitIndex) };
+  if (active.id) return { type: 'id', id: active.id };
+  return null;
+}
+
+function restoreFocus(target, force = false) {
+  const active = document.activeElement;
+  if (!force && active && active !== document.body && active !== document.documentElement && canFocus(active)) return;
+  let candidate = null;
+  if (target?.type === 'device') {
+    candidate = [...find('#devices').querySelectorAll('input[role="switch"]')]
+      .find(input => input.dataset.deviceId === target.deviceId) || find('#devices-heading');
+    if (!canFocus(candidate)) candidate = find('#devices-heading');
+  } else if (target?.type === 'habit') {
+    const buttons = [...find('#habits').querySelectorAll('button[data-habit-index]')];
+    candidate = buttons.length ? buttons[Math.min(target.index, buttons.length - 1)] : find('#habits-heading');
+    if (!canFocus(candidate)) candidate = find('#habits-heading');
+  } else if (target?.type === 'id') {
+    candidate = find('#' + target.id);
+    if (target.id === 'run' && !canFocus(candidate)) {
+      candidate = canFocus(auto) ? auto : refresh;
+    } else if (target.id === 'undo-btn' && !canFocus(candidate)) {
+      const buttons = [...find('#habits').querySelectorAll('button[data-habit-index]')];
+      candidate = buttons.length ? buttons[0] : find('#habits-heading');
+      if (!canFocus(candidate)) candidate = find('#habits-heading');
+    }
+  }
+  if (!canFocus(candidate)) {
+    candidate = login.hidden ? refresh : tokenInput;
+  }
+  if (canFocus(candidate)) candidate.focus();
+}
+
 function syncRunButton(data) {
   const running = Boolean(data?.running);
   const configured = Boolean(data?.configured);
@@ -169,12 +221,13 @@ function logout() {
   clearPendingUndo();
   resetPersistentControls();
   login.reset();
+  setTokenError(false);
   message.textContent = '';
   updateStatus();
   syncRunButton(null);
   connected(false);
   for (const selector of ['#summary', '#date', '#devices', '#habits']) find(selector).replaceChildren();
-  find('#token').focus();
+  tokenInput.focus();
 }
 
 function date(ms) {
@@ -205,10 +258,10 @@ function rows(selector, items, columns, empty, cells) {
     cell.colSpan = columns;
     cell.textContent = empty;
   }
-  for (const item of items) {
+  items.forEach((item, index) => {
     const row = body.insertRow();
-    for (const value of cells(item)) row.insertCell().append(value);
-  }
+    for (const value of cells(item, index)) row.insertCell().append(value);
+  });
 }
 
 function render(data) {
@@ -220,13 +273,11 @@ function render(data) {
   syncRunButton(data);
   find('#summary').textContent = data.summary || 'AI 会从近 30 天重复确认的中英文词中挑选强化词。';
   find('#date').textContent = data.generated_ms ? date(data.generated_ms) : '';
-  message.textContent = data.configured
-    ? (data.error || '')
-    : '服务端尚未配置梦游模型，请在服务端完成模型地址与模型名称配置后重启服务。';
-  rows('#habits', data.habits, 4, '总结后，强化词会在设备下次同步时生效。', word => {
+  rows('#habits', data.habits, 4, '总结后，强化词会在设备下次同步时生效。', (word, index) => {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '移除';
+    remove.dataset.habitIndex = String(index);
     remove.disabled = Boolean(data.running);
     remove.setAttribute('aria-label', '移除 ' + word.text);
     remove.onclick = () => request('/remove', { spelling: word.spelling, text: word.text }, {
@@ -240,6 +291,7 @@ function render(data) {
   rows('#devices', data.devices, 3, '在手机或 Windows 中填写本站地址和令牌，开启选词同步或梦游。', device => {
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
+    toggle.dataset.deviceId = device.device_id;
     toggle.setAttribute('role', 'switch');
     toggle.setAttribute('aria-label', device.device_id + ' 接收强化词');
     toggle.checked = !!device.enabled;
@@ -253,6 +305,9 @@ function render(data) {
   if (data.running) startPolling();
   else stopPolling();
   updateStatus();
+  return data.configured
+    ? (data.error || '')
+    : '服务端尚未配置梦游模型，请在服务端完成模型地址与模型名称配置后重启服务。';
 }
 
 function formatError(response, data) {
@@ -268,6 +323,12 @@ async function request(path = '', body, options = {}) {
   const { control = null, toggle = null, statusText = '', silent = false, removedWord = null, restored = false } = options;
   const isMutation = body !== undefined;
   const epoch = sessionEpoch;
+  const wasDisconnected = !login.hidden;
+  const focusTarget = silent ? null : captureFocus();
+  let nextFocus = focusTarget;
+  let forceFocus = false;
+  let nextMessage = null;
+  let ignoredRead = false;
   if (isMutation) {
     abortInFlightReads();
     activeMutations++;
@@ -296,10 +357,15 @@ async function request(path = '', body, options = {}) {
     if (epoch !== sessionEpoch) return;
     if (response.status === 401) {
       logout();
+      setTokenError(true);
+      tokenInput.focus();
       message.textContent = '令牌无效，请重新输入。';
       return;
     }
-    if (!isMutation && (signal?.aborted || seq < minReadSeq)) return;
+    if (!isMutation && (signal?.aborted || seq < minReadSeq)) {
+      ignoredRead = true;
+      return;
+    }
     const contentType = response.headers.get('content-type') || '';
     const isJson = contentType.split(';', 1)[0].trim().toLowerCase() === 'application/json';
     let data = null;
@@ -311,7 +377,10 @@ async function request(path = '', body, options = {}) {
       }
     }
     if (epoch !== sessionEpoch) return;
-    if (!isMutation && (signal?.aborted || seq < minReadSeq)) return;
+    if (!isMutation && (signal?.aborted || seq < minReadSeq)) {
+      ignoredRead = true;
+      return;
+    }
     if (response.ok && data) {
       if (isMutation) {
         minReadSeq = ++requestSeq;
@@ -329,22 +398,38 @@ async function request(path = '', body, options = {}) {
         if (isStaleVersion(data)) {
           renderUndoBanner(lastData);
         } else {
-          render(data);
+          nextMessage = render(data);
         }
       } else {
-        if (isStaleVersion(data)) return;
+        if (isStaleVersion(data)) {
+          ignoredRead = true;
+          return;
+        }
         minReadSeq = Math.max(minReadSeq, seq);
-        render(data);
+        if (silent) {
+          const pollFocus = captureFocus();
+          nextMessage = render(data);
+          if (pollFocus) restoreFocus(pollFocus);
+        } else {
+          nextMessage = render(data);
+          if (wasDisconnected) {
+            nextFocus = { type: 'id', id: 'refresh' };
+            forceFocus = true;
+          }
+        }
       }
     } else {
       if (toggle) toggle.checked = !toggle.checked;
-      message.textContent = formatError(response, data);
+      nextMessage = formatError(response, data);
     }
   } catch {
     if (epoch !== sessionEpoch) return;
-    if (!isMutation && (signal?.aborted || seq < minReadSeq)) return;
+    if (!isMutation && (signal?.aborted || seq < minReadSeq)) {
+      ignoredRead = true;
+      return;
+    }
     if (toggle) toggle.checked = !toggle.checked;
-    message.textContent = '连接失败，请刷新核对状态。';
+    nextMessage = '连接失败，请刷新核对状态。';
   } finally {
     if (epoch === sessionEpoch) {
       if (isMutation) activeMutations = Math.max(0, activeMutations - 1);
@@ -359,20 +444,24 @@ async function request(path = '', body, options = {}) {
         activeRequests = Math.max(0, activeRequests - 1);
         if (activeRequests === 0) activeStatusText = '';
         updateStatus();
+        if (!ignoredRead) restoreFocus(nextFocus, forceFocus);
       }
+      if (nextMessage !== null) message.textContent = nextMessage;
     }
   }
 }
 
+tokenInput.oninput = () => setTokenError(false);
 login.onsubmit = event => {
   event.preventDefault();
+  setTokenError(false);
   advanceSessionEpoch();
   stopPolling();
   lastData = null;
   activeRequests = 0;
   activeStatusText = '';
   resetPersistentControls();
-  token = find('#token').value.trim();
+  token = tokenInput.value.trim();
   login.reset();
   request('', undefined, { control: connect, statusText: '正在连接…' });
 };

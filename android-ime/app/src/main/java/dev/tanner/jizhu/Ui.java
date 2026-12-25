@@ -19,19 +19,15 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class Ui {
-    static final int INK = 0xff392d30;
-    static final int PAPER = 0xfffffdfa;
-    static final int ROSE = 0xffe8d8d2;
-    static final int GOLD = 0xfff4d89c;
-    static final int MUTED = 0xff796861;
-    static final int LINE = 0xffeee4dc;
-    static final int BORDER = 0xffd9ccc4;
-    static final int GOLD_BORDER = 0xff8c5e14;
-    static final int RIPPLE_DARK = 0x33392d30;
-    static final int RIPPLE_LIGHT = 0x40fffdfa;
     final Context context;
+    final ImePalette palette;
 
-    Ui(Context context) { this.context = context; }
+    Ui(Context context) { this(context, ImePalette.from(context)); }
+
+    Ui(Context context, ImePalette palette) {
+        this.context = context;
+        this.palette = palette;
+    }
 
     int dp(int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
@@ -87,7 +83,7 @@ final class Ui {
     TextView label(String text, int size) {
         TextView label = new TextView(context);
         label.setText(text);
-        label.setTextColor(INK);
+        label.setTextColor(palette.ink);
         label.setTextSize(size);
         label.setGravity(Gravity.CENTER_VERTICAL);
         return label;
@@ -96,7 +92,7 @@ final class Ui {
     TextView imeLabel(String text, int nominalSp, int containerHeightDp) {
         TextView label = new TextView(context);
         label.setText(text);
-        label.setTextColor(INK);
+        label.setTextColor(palette.ink);
         applyImeTextSize(label, nominalSp, containerHeightDp);
         label.setGravity(Gravity.CENTER_VERTICAL);
         return label;
@@ -108,8 +104,10 @@ final class Ui {
         return label;
     }
 
-    void icon(TextView label, int resource) {
-        label.setCompoundDrawablesRelativeWithIntrinsicBounds(resource, 0, 0, 0);
+    void icon(TextView label, int resource, int tint) {
+        var icon = context.getDrawable(resource).mutate();
+        if (tint != 0) icon.setTint(tint);
+        label.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null);
         label.setCompoundDrawablePadding(dp(6));
     }
 
@@ -127,9 +125,9 @@ final class Ui {
     }
 
     RippleDrawable ripple(int color, int radius, int strokeDp, int strokeColor) {
-        int tint = color == INK ? RIPPLE_LIGHT : RIPPLE_DARK;
+        int tint = palette.rippleColorFor(color);
         return new RippleDrawable(ColorStateList.valueOf(tint),
-                surface(color, radius, strokeDp, strokeColor), surface(INK, radius));
+                surface(color, radius, strokeDp, strokeColor), surface(0xffffffff, radius));
     }
 
     static final class KeyButton extends Button {
@@ -175,8 +173,9 @@ final class Ui {
     }
 
     private void configureIconButton(ImageButton button, int resource, String description,
-                                     int color, View.OnClickListener action) {
+                                     int color, int tint, View.OnClickListener action) {
         button.setImageResource(resource);
+        if (tint != 0) button.setImageTintList(ColorStateList.valueOf(tint));
         button.setContentDescription(description);
         button.setBackground(ripple(color, 10));
         button.setPadding(0, 0, 0, 0);
@@ -184,14 +183,22 @@ final class Ui {
     }
 
     ImageButton iconButton(int resource, String description, int color, View.OnClickListener action) {
+        return iconButton(resource, description, color, palette.textColorFor(color), action);
+    }
+
+    ImageButton iconButton(int resource, String description, int color, int tint, View.OnClickListener action) {
         var button = new ImageButton(context);
-        configureIconButton(button, resource, description, color, action);
+        configureIconButton(button, resource, description, color, tint, action);
         return button;
     }
 
     KeyImageButton keyIconButton(int resource, String description, int color, View.OnClickListener action) {
+        return keyIconButton(resource, description, color, palette.textColorFor(color), action);
+    }
+
+    KeyImageButton keyIconButton(int resource, String description, int color, int tint, View.OnClickListener action) {
         var button = new KeyImageButton(context);
-        configureIconButton(button, resource, description, color, action);
+        configureIconButton(button, resource, description, color, tint, action);
         return button;
     }
 
@@ -199,14 +206,14 @@ final class Ui {
         button.setAllCaps(false);
         button.setStateListAnimator(null);
         button.setText(title);
-        button.setTextColor(color == INK ? PAPER : INK);
+        button.setTextColor(palette.textColorFor(color));
         button.setTypeface(Typeface.SANS_SERIF);
         button.setMinWidth(0);
         button.setMinHeight(0);
         button.setMinimumWidth(0);
         button.setMinimumHeight(0);
         button.setPadding(0, 0, 0, 0);
-        button.setBackground(ripple(color, color == INK ? 14 : 10));
+        button.setBackground(ripple(color, color == palette.ink ? 14 : 10));
         button.setTag(color);
         button.setOnClickListener(action);
     }
@@ -256,8 +263,8 @@ final class Ui {
 
     void setButtonColor(Button button, int color) {
         if (button.getTag() instanceof Integer current && current == color) return;
-        button.setTextColor(color == INK ? PAPER : INK);
-        button.setBackground(ripple(color, color == INK ? 14 : 10));
+        button.setTextColor(palette.textColorFor(color));
+        button.setBackground(ripple(color, color == palette.ink ? 14 : 10));
         button.setTag(color);
     }
 
