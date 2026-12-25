@@ -1,0 +1,394 @@
+package dev.tanner.jizhu;
+
+import android.content.res.Configuration;
+import android.text.InputType;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.inputmethod.InputMethod;
+
+import org.junit.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static dev.tanner.jizhu.HardwareKeyRouter.Action;
+import static dev.tanner.jizhu.HardwareKeyRouter.ActionType;
+import static dev.tanner.jizhu.HardwareKeyRouter.Context;
+import static org.junit.Assert.*;
+
+public class HardwareKeyRouterTest {
+    private static final InputPolicy CHINESE_POLICY = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+    private static final InputPolicy DIRECT_POLICY = InputPolicy.classify(
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
+
+    private static Context chineseIdle() {
+        return new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, false, false, false);
+    }
+
+    private static Context chineseComposing(int candidateCount) {
+        return new Context(CHINESE_POLICY, true, false, true, false, candidateCount, true, false, false, false, false);
+    }
+
+    private static Context englishIdle() {
+        return new Context(CHINESE_POLICY, false, false, false, false, 0, false, false, false, false, false);
+    }
+
+    private static Context dictationDraft(boolean chinese) {
+        return new Context(CHINESE_POLICY, chinese, false, false, false, 0, chinese, false, false, true, false);
+    }
+
+    private static Context dictationRecording(boolean listening) {
+        return new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, true, false, listening);
+    }
+
+    @Test public void chineseCompositionRoutesLettersCandidatesPagingCaretAndCommits() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context idle = chineseIdle();
+
+        // Typing 'n' starts composition and consumes matching key-up.
+        Action letter = router.onKeyDown(idle, KeyEvent.KEYCODE_N, 'n', 0, 0);
+        assertEquals(ActionType.STEP, letter.type());
+        assertEquals('n', letter.key());
+        assertEquals(-1, letter.index());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(idle, KeyEvent.KEYCODE_N, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(idle, KeyEvent.KEYCODE_N, 0).type());
+
+        // Apostrophe feeds Rime during active composition.
+        Context composing = chineseComposing(5);
+        Action apostrophe = router.onKeyDown(composing, KeyEvent.KEYCODE_APOSTROPHE, '\'', 0, 0);
+        assertEquals(ActionType.STEP, apostrophe.type());
+        assertEquals('\'', apostrophe.key());
+
+        // Uppercase letter feeds Rime for mixed acronyms.
+        Action upper = router.onKeyDown(composing, KeyEvent.KEYCODE_A, 'A', KeyEvent.META_SHIFT_ON, 0);
+        assertEquals(ActionType.STEP, upper.type());
+        assertEquals('A', upper.key());
+
+        // Digits 1-5 select visible candidates 0-4; 6-9 are consumed without leaking.
+        Action pick1 = router.onKeyDown(composing, KeyEvent.KEYCODE_1, '1', 0, 0);
+        assertEquals(ActionType.STEP, pick1.type());
+        assertEquals(0, pick1.key());
+        assertEquals(0, pick1.index());
+
+        Action pick5 = router.onKeyDown(composing, KeyEvent.KEYCODE_5, '5', 0, 0);
+        assertEquals(ActionType.STEP, pick5.type());
+        assertEquals(0, pick5.key());
+        assertEquals(4, pick5.index());
+
+        Action outOfRange = router.onKeyDown(composing, KeyEvent.KEYCODE_9, '9', 0, 0);
+        assertEquals(ActionType.CONSUME, outOfRange.type());
+
+        // Space, Enter, Backspace, Escape.
+        assertEquals(ActionType.PRESS_SPACE, router.onKeyDown(composing, KeyEvent.KEYCODE_SPACE, ' ', 0, 0).type());
+        assertEquals(ActionType.FLUSH_RAW, router.onKeyDown(composing, KeyEvent.KEYCODE_ENTER, '\n', 0, 0).type());
+        assertEquals(ActionType.FLUSH_RAW, router.onKeyDown(composing, KeyEvent.KEYCODE_NUMPAD_ENTER, '\n', 0, 0).type());
+
+        Action backspace = router.onKeyDown(composing, KeyEvent.KEYCODE_DEL, 0, 0, 0);
+        assertEquals(ActionType.STEP, backspace.type());
+        assertEquals(Rime.BACKSPACE, backspace.key());
+
+        assertEquals(ActionType.RESET, router.onKeyDown(composing, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+
+        // Caret movement with Left and Right.
+        Action left = router.onKeyDown(composing, KeyEvent.KEYCODE_DPAD_LEFT, 0, 0, 0);
+        assertEquals(ActionType.STEP, left.type());
+        assertEquals(Rime.LEFT, left.key());
+
+        Action right = router.onKeyDown(composing, KeyEvent.KEYCODE_DPAD_RIGHT, 0, 0, 0);
+        assertEquals(ActionType.STEP, right.type());
+        assertEquals(Rime.RIGHT, right.key());
+
+        // Candidate paging with PageUp, PageDown, '-', and '='.
+        assertEquals(Rime.PREVIOUS, router.onKeyDown(composing, KeyEvent.KEYCODE_PAGE_UP, 0, 0, 0).key());
+        assertEquals(Rime.NEXT, router.onKeyDown(composing, KeyEvent.KEYCODE_PAGE_DOWN, 0, 0, 0).key());
+        assertEquals(Rime.PREVIOUS, router.onKeyDown(composing, KeyEvent.KEYCODE_MINUS, '-', 0, 0).key());
+        assertEquals(Rime.NEXT, router.onKeyDown(composing, KeyEvent.KEYCODE_EQUALS, '=', 0, 0).key());
+    }
+
+    @Test public void fullWidthChinesePunctuationAndDecimalPointWork() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context idle = chineseIdle();
+
+        assertEquals("，", router.onKeyDown(idle, KeyEvent.KEYCODE_COMMA, ',', 0, 0).text());
+        assertEquals("。", router.onKeyDown(idle, KeyEvent.KEYCODE_PERIOD, '.', 0, 0).text());
+        assertEquals("？", router.onKeyDown(idle, KeyEvent.KEYCODE_SLASH, '?', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("！", router.onKeyDown(idle, KeyEvent.KEYCODE_1, '!', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("：", router.onKeyDown(idle, KeyEvent.KEYCODE_SEMICOLON, ':', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("；", router.onKeyDown(idle, KeyEvent.KEYCODE_SEMICOLON, ';', 0, 0).text());
+        assertEquals("（", router.onKeyDown(idle, KeyEvent.KEYCODE_9, '(', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("）", router.onKeyDown(idle, KeyEvent.KEYCODE_0, ')', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("《", router.onKeyDown(idle, KeyEvent.KEYCODE_COMMA, '<', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("》", router.onKeyDown(idle, KeyEvent.KEYCODE_PERIOD, '>', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("【", router.onKeyDown(idle, KeyEvent.KEYCODE_LEFT_BRACKET, '[', 0, 0).text());
+        assertEquals("】", router.onKeyDown(idle, KeyEvent.KEYCODE_RIGHT_BRACKET, ']', 0, 0).text());
+        assertEquals("、", router.onKeyDown(idle, KeyEvent.KEYCODE_BACKSLASH, '\\', 0, 0).text());
+        assertEquals("……", router.onKeyDown(idle, KeyEvent.KEYCODE_6, '^', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("——", router.onKeyDown(idle, KeyEvent.KEYCODE_MINUS, '_', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("￥", router.onKeyDown(idle, KeyEvent.KEYCODE_4, '$', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("～", router.onKeyDown(idle, KeyEvent.KEYCODE_GRAVE, '~', KeyEvent.META_SHIFT_ON, 0).text());
+
+        // Paired quotes alternate open and close, and resetQuotes() resets to open.
+        assertEquals("“", router.onKeyDown(idle, KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("”", router.onKeyDown(idle, KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON, 0).text());
+        assertEquals("‘", router.onKeyDown(idle, KeyEvent.KEYCODE_APOSTROPHE, '\'', 0, 0).text());
+        assertEquals("’", router.onKeyDown(idle, KeyEvent.KEYCODE_APOSTROPHE, '\'', 0, 0).text());
+        assertEquals("“", router.onKeyDown(idle, KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON, 0).text());
+        router.resetQuotes();
+        assertEquals("“", router.onKeyDown(idle, KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON, 0).text());
+
+        // Decimal point after digit passes through in idle Chinese mode.
+        Context afterDigit = new Context(
+                CHINESE_POLICY, true, false, false, false, 0, true, true, false, false, false);
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(afterDigit, KeyEvent.KEYCODE_PERIOD, '.', 0, 0).type());
+
+        // Shift+1 during composition emits '！' instead of selecting candidate 1.
+        Context composing = chineseComposing(5);
+        Action bang = router.onKeyDown(composing, KeyEvent.KEYCODE_1, '!', KeyEvent.META_SHIFT_ON, 0);
+        assertEquals(ActionType.PUNCTUATION, bang.type());
+        assertEquals("！", bang.text());
+
+        // English mode leaves ASCII punctuation untouched when idle.
+        Context english = englishIdle();
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(english, KeyEvent.KEYCODE_COMMA, ',', 0, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(english, KeyEvent.KEYCODE_A, 'a', 0, 0).type());
+    }
+
+    @Test public void languageToggleSupportsShiftSpaceAndSingleTapShiftOnly() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context idle = chineseIdle();
+
+        // Shift+Space switches language on key-down and consumes space key-up.
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        Action shiftSpace = router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 0);
+        assertEquals(ActionType.SWITCH_LANGUAGE, shiftSpace.type());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(idle, KeyEvent.KEYCODE_SPACE, KeyEvent.META_SHIFT_ON).type());
+        // Releasing Shift after Shift+Space must NOT trigger a second language toggle.
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+
+        // Single-tap Shift release with no intervening key toggles language.
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_RIGHT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.SWITCH_LANGUAGE, router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_RIGHT, 0).type());
+
+        // Holding Shift until repeat cancels single-tap toggle.
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 1).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+
+        // Intervening letter press cancels single-tap toggle.
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.STEP, router.onKeyDown(idle, KeyEvent.KEYCODE_A, 'A', KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(idle, KeyEvent.KEYCODE_A, KeyEvent.META_SHIFT_ON).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+    }
+
+    @Test public void shiftSpaceAutoRepeatSwitchesLanguageOnlyOnceAndConsumesKeyUp() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context idle = chineseIdle();
+
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.SWITCH_LANGUAGE,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 0).type());
+        // Held Shift+Space auto-repeats are consumed without toggling again.
+        assertEquals(ActionType.CONSUME,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 1).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 2).type());
+        // Matching Space release is consumed once; Shift release does not trigger a second toggle.
+        assertEquals(ActionType.CONSUME,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SPACE, KeyEvent.META_SHIFT_ON).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SPACE, KeyEvent.META_SHIFT_ON).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+
+        // A fresh Shift+Space press toggles again.
+        assertEquals(ActionType.SWITCH_LANGUAGE,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SPACE, KeyEvent.META_SHIFT_ON).type());
+    }
+
+    @Test public void shortcutModifiersAndSystemKeysAlwaysPassThrough() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context composing = chineseComposing(4);
+        Context draft = dictationDraft(true);
+
+        // Ctrl+C, Ctrl+V, Alt+Tab, Meta+L pass through even during composition and dictation.
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(composing, KeyEvent.KEYCODE_C, 'c', KeyEvent.META_CTRL_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(composing, KeyEvent.KEYCODE_V, 'v', KeyEvent.META_CTRL_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(composing, KeyEvent.KEYCODE_TAB, '\t', KeyEvent.META_ALT_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(draft, KeyEvent.KEYCODE_L, 'l', KeyEvent.META_META_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(composing, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON).type());
+
+        // System/media keys pass through without intercepting.
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(composing, KeyEvent.KEYCODE_VOLUME_UP, 0, 0, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(draft, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0, 0, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(chineseIdle(), KeyEvent.KEYCODE_BACK, 0, 0, 0).type());
+
+        // Combining dead keys are not treated as printable characters.
+        assertFalse(HardwareKeyRouter.isPrintableChar(KeyCharacterMap.COMBINING_ACCENT | '^'));
+    }
+
+    @Test public void directOnlyAndRimeBlockedPassThroughAllKeys() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context direct = new Context(DIRECT_POLICY, false, false, false, false, 0, false, false, false, false, false);
+        Context blocked = new Context(CHINESE_POLICY, false, true, false, false, 0, false, false, false, false, false);
+
+        for (Context ctx : new Context[]{direct, blocked}) {
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(ctx, KeyEvent.KEYCODE_A, 'a', 0, 0).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(ctx, KeyEvent.KEYCODE_COMMA, ',', 0, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(ctx, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(ctx, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(ctx, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+        }
+    }
+
+    @Test public void dictationRecordingAndDraftEditingRouteToDictationActions() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+
+        // While recording and loading model, Enter is consumed safely; once listening, Enter finishes recording.
+        Context loading = dictationRecording(false);
+        assertEquals(ActionType.CONSUME, router.onKeyDown(loading, KeyEvent.KEYCODE_ENTER, '\n', 0, 0).type());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(loading, KeyEvent.KEYCODE_ENTER, 0).type());
+
+        Context listening = dictationRecording(true);
+        assertEquals(ActionType.FINISH_RECORDING, router.onKeyDown(listening, KeyEvent.KEYCODE_ENTER, '\n', 0, 0).type());
+        assertEquals(ActionType.CANCEL_VOICE, router.onKeyDown(listening, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+        assertEquals(ActionType.CONSUME, router.onKeyDown(listening, KeyEvent.KEYCODE_A, 'a', 0, 0).type());
+
+        // While editing a dictation draft in Chinese mode: letters compose via Rime, punctuation maps,
+        // digits/Backspace/Enter/Escape operate on draft and dictation actions.
+        Context chineseDraft = dictationDraft(true);
+        assertEquals(ActionType.STEP, router.onKeyDown(chineseDraft, KeyEvent.KEYCODE_N, 'n', 0, 0).type());
+        Action comma = router.onKeyDown(chineseDraft, KeyEvent.KEYCODE_COMMA, ',', 0, 0);
+        assertEquals(ActionType.PUNCTUATION, comma.type());
+        assertEquals("，", comma.text());
+
+        Action digit = router.onKeyDown(chineseDraft, KeyEvent.KEYCODE_5, '5', 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, digit.type());
+        assertEquals("5", digit.text());
+
+        Action del = router.onKeyDown(chineseDraft, KeyEvent.KEYCODE_DEL, 0, 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, del.type());
+        assertEquals("", del.text());
+
+        assertEquals(ActionType.PRESS_SPACE, router.onKeyDown(chineseDraft, KeyEvent.KEYCODE_SPACE, ' ', 0, 0).type());
+        assertEquals(ActionType.CONFIRM_VOICE, router.onKeyDown(chineseDraft, KeyEvent.KEYCODE_ENTER, '\n', 0, 0).type());
+        assertEquals(ActionType.CANCEL_VOICE, router.onKeyDown(chineseDraft, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+
+        // While editing a dictation draft in English mode: letters insert directly into draft.
+        Context englishDraft = dictationDraft(false);
+        Action engLetter = router.onKeyDown(englishDraft, KeyEvent.KEYCODE_H, 'h', 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, engLetter.type());
+        assertEquals("h", engLetter.text());
+    }
+
+    @Test public void pendingRetryAndResetClearTrackedKeyUpState() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false);
+
+        assertEquals(ActionType.FLUSH_RAW, router.onKeyDown(pending, KeyEvent.KEYCODE_ENTER, '\n', 0, 0).type());
+        assertEquals(ActionType.PRESS_SPACE, router.onKeyDown(pending, KeyEvent.KEYCODE_SPACE, ' ', 0, 0).type());
+        assertEquals(ActionType.BACKSPACE, router.onKeyDown(pending, KeyEvent.KEYCODE_DEL, 0, 0, 0).type());
+        assertEquals(ActionType.RESET, router.onKeyDown(pending, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+
+        // Reset clears intercepted keys and pending shift state so subsequent key-ups pass through.
+        router.reset();
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(pending, KeyEvent.KEYCODE_ENTER, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(pending, KeyEvent.KEYCODE_SPACE, 0).type());
+    }
+
+    @Test public void collapsedInputViewPolicyMatchesHardwareKeyboardState() {
+        assertTrue(HardwareKeyRouter.isHardwareKeyboardActive(Configuration.HARDKEYBOARDHIDDEN_NO));
+        assertFalse(HardwareKeyRouter.isHardwareKeyboardActive(Configuration.HARDKEYBOARDHIDDEN_YES));
+        assertFalse(HardwareKeyRouter.isHardwareKeyboardActive(Configuration.HARDKEYBOARDHIDDEN_UNDEFINED));
+
+        // Software-only device always shows input view and never collapses soft keys unless symbol panel is open.
+        assertTrue(HardwareKeyRouter.shouldShowInputView(false, true, false, false, false, false, false));
+        assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(false, false, false));
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(false, false, true));
+
+        // Hardware keyboard attached: show compact bar for non-direct mode or active composition/retry/dictation.
+        assertTrue(HardwareKeyRouter.shouldShowInputView(true, false, false, false, false, false, false));
+        assertFalse(HardwareKeyRouter.shouldShowInputView(true, true, false, false, false, false, false));
+        assertTrue(HardwareKeyRouter.shouldShowInputView(true, true, true, false, false, false, false));
+        assertTrue(HardwareKeyRouter.shouldShowInputView(true, true, false, true, false, false, false));
+        assertTrue(HardwareKeyRouter.shouldShowInputView(true, true, false, false, true, false, false));
+        assertTrue(HardwareKeyRouter.shouldShowInputView(true, true, false, false, false, true, false));
+        assertTrue(HardwareKeyRouter.shouldShowInputView(true, true, false, false, false, false, true));
+
+        // Hardware keyboard collapses soft keys unless user explicitly opened soft keyboard.
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, false, false));
+        assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, true, false));
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, true, true));
+    }
+
+    @Test public void explicitShowInputRequestExpandsSoftKeysAndSyncsRefresh() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        AtomicInteger refreshCount = new AtomicInteger();
+
+        assertFalse(router.isSoftKeyboardRequested());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Implicit show request (flags == 0) keeps soft keys collapsed and does not force refresh.
+        assertTrue(router.onShowInputRequested(0, false, () -> true, refreshCount::incrementAndGet));
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(0, refreshCount.get());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Config-change show request (e.g. hardware keyboard just attached) does not re-expand soft keys.
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT, true, () -> true, refreshCount::incrementAndGet));
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(0, refreshCount.get());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Explicit user show request sets softKeyboardRequested BEFORE super.onShowInputRequested
+        // calls onEvaluateInputViewShown (allowing directOnly fields too), then triggers refresh.
+        boolean shown = router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT,
+                false,
+                () -> HardwareKeyRouter.shouldShowInputView(
+                        true, true, false, false, false, false, router.isSoftKeyboardRequested()),
+                refreshCount::incrementAndGet);
+        assertTrue(shown);
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(1, refreshCount.get());
+        assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Same-field restart without policy change preserves explicit soft-keyboard request;
+        // new field, different field, or policy change resets it.
+        assertFalse(HardwareKeyRouter.shouldResetSoftKeyboardRequest(true, true, false));
+        assertTrue(HardwareKeyRouter.shouldResetSoftKeyboardRequest(false, true, false));
+        assertTrue(HardwareKeyRouter.shouldResetSoftKeyboardRequest(true, false, false));
+        assertTrue(HardwareKeyRouter.shouldResetSoftKeyboardRequest(true, true, true));
+
+        // Clearing on finish/config change collapses soft keys again.
+        router.clearSoftKeyboardRequest();
+        assertFalse(router.isSoftKeyboardRequested());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Rejected super.onShowInputRequested rolls back softKeyboardRequested without refreshing.
+        assertFalse(router.onShowInputRequested(
+                InputMethod.SHOW_FORCED, false, () -> false, refreshCount::incrementAndGet));
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(1, refreshCount.get());
+
+        // Accepted SHOW_FORCED expands soft keys and refreshes.
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_FORCED, false, () -> true, refreshCount::incrementAndGet));
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(2, refreshCount.get());
+        assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+    }
+}

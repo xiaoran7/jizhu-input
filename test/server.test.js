@@ -93,6 +93,16 @@ async function requestJson(baseUrl, pathname, options = {}) {
   return { status: response.status, body: await response.json() };
 }
 
+async function waitForDreamIdle(call) {
+  for (let i = 0; i < 100; i++) {
+    const overview = await call('dream');
+    assert.equal(overview.status, 200);
+    if (!overview.body.running) return overview.body;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('dream job did not finish in time');
+}
+
 test('dream publishes only repeated selections and honors device switches and removals', async t => {
   const token = crypto.randomUUID();
   let evidence;
@@ -121,15 +131,22 @@ test('dream publishes only repeated selections and honors device switches and re
       assert.equal((await call('events', { ...event, device_id, payload })).status, 201);
     }
   }
-  const result = await call('dream/run', {});
-  assert.equal(result.status, 200);
-  assert.equal(result.body.devices.length, 2);
+  const started = await call('dream/run', {});
+  assert.equal(started.status, 202);
+  assert.equal(started.body.running, true);
+  assert.equal(started.body.devices.length, 2);
+  const completed = await waitForDreamIdle(call);
+  assert.equal(completed.running, false);
+  assert.equal(completed.habits.length, 2);
   const chinese = { spelling: 'jizhu', kind: 'pinyin', text: '机杼' };
   const english = { spelling: 'programming', kind: 'english', text: 'programming' };
   assert.deepEqual(evidence.sort((a, b) => a.text.localeCompare(b.text, 'en')),
     [{ ...english, count: 2 }, { ...chinese, count: 2 }]);
   ids = [7];
-  assert.equal((await call('dream/run', {})).status, 502);
+  const badStart = await call('dream/run', {});
+  assert.equal(badStart.status, 202);
+  const badDone = await waitForDreamIdle(call);
+  assert.match(badDone.error, /模型调用失败/);
   const download = async name => (await call('habits?device_id=' + name)).body;
   assert.equal((await download('windows')).version, 1);
   await call('dream/settings', { device_id: 'android', enabled: false });
@@ -138,9 +155,90 @@ test('dream publishes only repeated selections and honors device switches and re
   await call('dream/remove', chinese);
   assert.deepEqual((await download('windows')).habits, [english]);
   ids = [0];
-  await call('dream/run', {});
+  assert.equal((await call('dream/run', {})).status, 202);
+  await waitForDreamIdle(call);
   assert.deepEqual(evidence, [{ ...english, count: 2 }]);
   assert.equal((await call('events')).body.events.length, 12);
+});
+
+test('dream runs asynchronously with 202, blocks conflicting mutations, and restores removed habits transactionally', async t => {
+  const token = crypto.randomUUID();
+  let releaseModel;
+  let lastEvidence = [];
+  const server = await createTestServer(token, async words => {
+    lastEvidence = words;
+    await new Promise(resolve => { releaseModel = resolve; });
+    return { summary: '常用机杼', ids: [0] };
+  });
+  t.after(server.close);
+  const call = (path, data) => requestJson(server.baseUrl, '/v1/input/' + path, {
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    method: data !== undefined ? 'POST' : 'GET',
+    body: data !== undefined ? JSON.stringify(data) : undefined
+  });
+
+  const now = Date.now() - 1000;
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await call('events', {
+      event_type: 'candidate_accepted', device_id: 'windows-01', occurred_at_ms: now + i,
+      payload: { input: 'jizhu', spelling: 'jizhu', candidate: '机杼' }
+    })).status, 201);
+  }
+
+  // Trigger async run: returns 202 immediately while model is still pending.
+  const runRes = await call('dream/run', {});
+  assert.equal(runRes.status, 202);
+  assert.equal(runRes.body.running, true);
+
+  // Concurrent run, remove, and restore return 409 while running.
+  assert.equal((await call('dream/run', {})).status, 409);
+  assert.equal((await call('dream/remove', { spelling: 'jizhu', text: '机杼' })).status, 409);
+  assert.equal((await call('dream/restore', { spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 2 })).status, 409);
+
+  // Release model and confirm polling observes completion.
+  releaseModel();
+  const done = await waitForDreamIdle(call);
+  assert.equal(done.running, false);
+  assert.equal(done.version, 1);
+  assert.equal(done.habits.length, 1);
+  assert.equal(done.habits[0].text, '机杼');
+
+  // Remove habit and verify version increments and download excludes it.
+  const removed = await call('dream/remove', { spelling: 'jizhu', text: '机杼' });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.version, 2);
+  assert.deepEqual(removed.body.habits, []);
+
+  // Invalid restore input returns 400; non-removed habit returns 404.
+  assert.equal((await call('dream/restore', { spelling: 'BAD!', text: '机杼' })).status, 400);
+  assert.equal((await call('dream/restore', { spelling: 'other', text: '其他', kind: 'pinyin' })).status, 404);
+
+  // Restore habit: clears removed_habits, re-inserts into dream.habits, increments version.
+  const restored = await call('dream/restore', { spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 2 });
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.version, 3);
+  assert.equal(restored.body.habits.length, 1);
+  assert.equal(restored.body.habits[0].text, '机杼');
+  assert.equal(restored.body.habits[0].count, 2);
+
+  // Restoring again returns 404 since removed_habits entry was cleared.
+  assert.equal((await call('dream/restore', { spelling: 'jizhu', text: '机杼', kind: 'pinyin' })).status, 404);
+
+  // Subsequent summary includes the restored habit in evidence again.
+  const secondRun = await call('dream/run', {});
+  assert.equal(secondRun.status, 202);
+  releaseModel();
+  await waitForDreamIdle(call);
+  assert.deepEqual(lastEvidence, [{ spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 2 }]);
+});
+
+test('unconfigured loopback dream route returns plain-Chinese 403 without raw env variable names', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+  const res = await requestJson(server.baseUrl, '/v1/input/dream');
+  assert.equal(res.status, 403);
+  assert.equal(res.body.code, 'auth_not_configured');
+  assert.doesNotMatch(res.body.error, /JIZHU_API_TOKEN|JIZHU_DREAM_URL|JIZHU_DREAM_MODEL/);
 });
 
 test('daily summaries honor consent, local 03:00 and the saved attempt across restarts', async t => {
@@ -916,4 +1014,154 @@ test('read-only GET endpoints parse integer millisecond and ISO 8601 from/to que
       assert.equal(badTo.status, 400, `${endpoint}?to=${invalid} should return 400`);
     }
   }
+});
+
+function parseCssBlocks(css) {
+  const rules = [];
+  const media = new Map();
+  let index = 0;
+
+  function skipSpace() {
+    while (index < css.length) {
+      if (/\s/.test(css[index])) {
+        index += 1;
+      } else if (css.startsWith('/*', index)) {
+        const end = css.indexOf('*/', index + 2);
+        index = end === -1 ? css.length : end + 2;
+      } else {
+        break;
+      }
+    }
+  }
+
+  function readBlock() {
+    let depth = 1;
+    const start = index;
+    while (index < css.length && depth > 0) {
+      if (css[index] === '{') depth += 1;
+      else if (css[index] === '}') depth -= 1;
+      index += 1;
+    }
+    return css.slice(start, index - 1);
+  }
+
+  function parseDeclarations(body) {
+    const declarations = new Map();
+    for (const part of body.split(';')) {
+      const colon = part.indexOf(':');
+      if (colon === -1) continue;
+      const property = part.slice(0, colon).trim().toLowerCase();
+      const value = part.slice(colon + 1).trim();
+      if (property && value) declarations.set(property, value);
+    }
+    return declarations;
+  }
+
+  while (index < css.length) {
+    skipSpace();
+    if (index >= css.length) break;
+    const brace = css.indexOf('{', index);
+    if (brace === -1) break;
+    const prelude = css.slice(index, brace).trim();
+    index = brace + 1;
+    const body = readBlock();
+    if (prelude.startsWith('@media')) {
+      const condition = prelude.slice('@media'.length).trim();
+      media.set(condition, parseCssBlocks(body).rules);
+    } else {
+      rules.push({ selector: prelude, declarations: parseDeclarations(body) });
+    }
+  }
+
+  return { rules, media };
+}
+
+function resolveCssValue(value, tokens) {
+  if (!value) return value;
+  return value.replace(/var\(\s*(--[a-z0-9-]+)\s*\)/gi, (_, name) => {
+    assert.ok(tokens.has(name), `CSS token ${name} must be defined in :root`);
+    return tokens.get(name);
+  });
+}
+
+function contrastRatio(firstColor, secondColor) {
+  const named = new Map([['white', '#ffffff'], ['black', '#000000']]);
+  const toRgb = color => {
+    const normalized = (named.get(color.toLowerCase()) ?? color).trim().toLowerCase();
+    assert.match(normalized, /^#[0-9a-f]{6}$/, `expected 6-digit hex color, got ${color}`);
+    return [0, 2, 4].map(offset => parseInt(normalized.slice(1 + offset, 3 + offset), 16) / 255);
+  };
+  const luminance = color => {
+    const [r, g, b] = toRgb(color).map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const l1 = luminance(firstColor);
+  const l2 = luminance(secondColor);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+test('manage.css meets WCAG 2.2 SC 1.4.11 contrast for switches, token input, focus outlines, and forced-colors', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+
+  const response = await fetch(`${server.baseUrl}/manage.css`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/css\b/i);
+  const css = await response.text();
+
+  const parsed = parseCssBlocks(css);
+  const findRule = (rules, selector) => {
+    const rule = rules.find(entry => entry.selector === selector);
+    assert.ok(rule, `expected CSS rule for selector "${selector}"`);
+    return rule.declarations;
+  };
+
+  const root = findRule(parsed.rules, ':root');
+  const tokens = new Map([...root.entries()].filter(([key]) => key.startsWith('--')));
+  assert.equal(tokens.get('--rule'), '#c6b4a4');
+  assert.equal(tokens.get('--control-border'), '#8a7868');
+  assert.equal(tokens.get('--switch-off'), '#87796d');
+  assert.equal(tokens.get('--accent'), '#865d24');
+
+  const pageBg = resolveCssValue(root.get('background'), tokens);
+  const textColor = resolveCssValue(root.get('color'), tokens);
+
+  const switchRule = findRule(parsed.rules, 'input[role=switch]');
+  const switchThumbRule = findRule(parsed.rules, 'input[role=switch]::before');
+  const switchCheckedRule = findRule(parsed.rules, 'input[role=switch]:checked');
+  assert.equal(switchRule.get('background'), 'var(--switch-off)');
+  assert.equal(switchCheckedRule.get('background'), 'var(--accent)');
+
+  const switchOffBg = resolveCssValue(switchRule.get('background'), tokens);
+  const switchOnBg = resolveCssValue(switchCheckedRule.get('background'), tokens);
+  const switchThumbBg = resolveCssValue(switchThumbRule.get('background'), tokens);
+
+  assert.ok(contrastRatio(switchOffBg, pageBg) >= 3, 'unchecked switch track vs page background must be >= 3:1');
+  assert.ok(contrastRatio(switchOffBg, switchThumbBg) >= 3, 'unchecked switch track vs thumb must be >= 3:1');
+  assert.ok(contrastRatio(switchOnBg, pageBg) >= 3, 'checked switch track vs page background must be >= 3:1');
+  assert.ok(contrastRatio(switchOnBg, switchThumbBg) >= 3, 'checked switch track vs thumb must be >= 3:1');
+
+  const tokenRule = findRule(parsed.rules, '#token');
+  assert.equal(tokenRule.get('border'), '1px solid var(--control-border)');
+  assert.equal(tokenRule.get('background'), '#ffffff');
+  const tokenBorderColor = resolveCssValue(tokenRule.get('border').split(/\s+/).at(-1), tokens);
+  const tokenBg = resolveCssValue(tokenRule.get('background'), tokens);
+
+  assert.ok(contrastRatio(tokenBorderColor, pageBg) >= 3, '#token border vs page background must be >= 3:1');
+  assert.ok(contrastRatio(tokenBorderColor, tokenBg) >= 3, '#token border vs input fill must be >= 3:1');
+  assert.ok(contrastRatio(textColor, tokenBg) >= 4.5, '#token text vs input fill must be >= 4.5:1');
+
+  const focusRule = findRule(parsed.rules, 'input:focus-visible, button:focus-visible');
+  assert.equal(focusRule.get('outline'), '2px solid var(--accent)');
+  const focusColor = resolveCssValue(focusRule.get('outline').split(/\s+/).at(-1), tokens);
+  assert.ok(contrastRatio(focusColor, pageBg) >= 3, 'focus outline vs page background must be >= 3:1');
+
+  const forcedColorsRules = parsed.media.get('(forced-colors: active)');
+  assert.ok(forcedColorsRules, 'expected @media (forced-colors: active) fallback block');
+  const fcSwitch = findRule(forcedColorsRules, 'input[role=switch]');
+  const fcThumb = findRule(forcedColorsRules, 'input[role=switch]::before');
+  const fcThumbChecked = findRule(forcedColorsRules, 'input[role=switch]:checked::before');
+  assert.equal(fcSwitch.get('border'), '1px solid ButtonText');
+  assert.equal(fcThumb.get('background'), 'ButtonText');
+  assert.equal(fcThumbChecked.get('background'), 'SelectedItem');
 });
