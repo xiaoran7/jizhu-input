@@ -1,9 +1,11 @@
 package dev.tanner.jizhu;
 
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 
 final class ImePalette {
+    static final int HANDLED_CONFIG_CHANGES = ActivityInfo.CONFIG_UI_MODE;
     static final ImePalette LIGHT = new ImePalette(
             false,
             new int[]{0xfff5f9ff, 0xffe8effd, 0xfff6f6ff},
@@ -196,6 +198,14 @@ final class ImePalette {
 
     static boolean isNightMode(int uiMode) {
         return (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    static boolean isUiModeOnlyConfigDiff(int configDiff) {
+        return configDiff == ActivityInfo.CONFIG_UI_MODE;
+    }
+
+    static boolean isHandledConfigDiff(int configDiff, int handledConfigChanges) {
+        return (configDiff & ~handledConfigChanges) == 0;
     }
 
     static ImePalette of(boolean night) {

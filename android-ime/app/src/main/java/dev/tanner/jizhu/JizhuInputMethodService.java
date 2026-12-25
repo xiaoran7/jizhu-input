@@ -40,7 +40,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     private static final String[] CHINESE_SYMBOLS = {SYMBOLS[0], SYMBOLS[1], "（）*：；？！"};
     private static final String[] MORE_CHINESE_SYMBOLS = {SYMBOLS[0], "“”‘’、《》【】～", MORE_SYMBOLS[2]};
     private Ui ui;
+    private Configuration lastConfig;
     private boolean nightMode;
+    private boolean preservingUiModeComposition;
     private Symbols panel;
     private boolean showingPanel;
     private final List<TextView> hints = new ArrayList<>();
@@ -102,7 +104,9 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onCreate() {
         super.onCreate();
-        nightMode = ImePalette.isNightMode(getResources().getConfiguration().uiMode);
+        Configuration initialConfig = getResources().getConfiguration();
+        lastConfig = new Configuration(initialConfig);
+        nightMode = ImePalette.isNightMode(initialConfig.uiMode);
         ui = new Ui(this, ImePalette.of(nightMode));
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         Rime.prepare(getApplicationContext(), version -> {
@@ -140,11 +144,17 @@ public final class JizhuInputMethodService extends InputMethodService {
         boolean policyChanged = !nextPolicy.equals(previousPolicy);
         boolean numeric = InputPolicy.isNumericClass(inputType);
         passwordField = policy.directOnly() && KeyTouch.isPasswordInputType(inputType);
+        cancelKeyInteractions();
+        if (DictationState.shouldPreserveOnUiModeConfigRestart(
+                preservingUiModeComposition, restarting, policy.directOnly(), policyChanged)) {
+            snapshotDraft();
+            if (keys != null) updateKeyboard();
+            return;
+        }
         session = UUID.randomUUID().toString();
         selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
         showingPanel = shift = locked = moreSymbols = false;
         symbols = numeric;
-        cancelKeyInteractions();
         if (DictationState.shouldCancelOnStartInput(restarting, policy.directOnly(), sameField)) {
             cancelVoice();
         } else if (DictationState.shouldClearCompositionOnStartInput(
@@ -182,11 +192,15 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onFinishInputView(boolean finishingInput) {
         cancelKeyInteractions();
-        switch (DictationState.finishViewAction(finishingInput, recording != null, transcript != null)) {
-            case CANCEL_ALL -> cancelVoice();
-            case STOP_RECORDING -> stopRecording();
-            case PRESERVE -> snapshotDraft();
-            case NONE -> reset();
+        if (DictationState.shouldPreserveOnFinishInputView(preservingUiModeComposition, finishingInput)) {
+            snapshotDraft();
+        } else {
+            switch (DictationState.finishViewAction(finishingInput, recording != null, transcript != null)) {
+                case CANCEL_ALL -> cancelVoice();
+                case STOP_RECORDING -> stopRecording();
+                case PRESERVE -> snapshotDraft();
+                case NONE -> reset();
+            }
         }
         super.onFinishInputView(finishingInput);
     }
@@ -232,7 +246,15 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
+        int diff = lastConfig == null ? 0 : lastConfig.diff(newConfig);
+        lastConfig = new Configuration(newConfig);
+        boolean previousPreserving = preservingUiModeComposition;
+        preservingUiModeComposition = ImePalette.isUiModeOnlyConfigDiff(diff);
+        try {
+            super.onConfigurationChanged(newConfig);
+        } finally {
+            preservingUiModeComposition = previousPreserving;
+        }
         boolean nextNight = ImePalette.isNightMode(newConfig.uiMode);
         if (nextNight != nightMode) {
             nightMode = nextNight;

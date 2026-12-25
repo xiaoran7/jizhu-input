@@ -1,8 +1,17 @@
 package dev.tanner.jizhu;
 
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 
 import org.junit.Test;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+
+import java.io.File;
+import java.util.Arrays;
+import java.util.List;
+
+import javax.xml.parsers.DocumentBuilderFactory;
 
 import static org.junit.Assert.*;
 
@@ -71,6 +80,101 @@ public class ImePaletteTest {
         int[] darkDream = ImePalette.DARK.dreamGradient();
         darkDream[0] = 0;
         assertEquals(0xff6d4aff, ImePalette.DARK.dreamGradient()[0]);
+    }
+
+    @Test public void methodXmlDeclaresUiModeConfigChangesAndPreservesActiveRimeCompositionOnThemeSwitch() throws Exception {
+        // 1. Verify res/xml/method.xml declares android:configChanges including uiMode so Android 12-16+
+        //    ImsConfigurationTracker does not invoke InputMethodService.resetStateForNewConfiguration().
+        int declaredConfigChanges = parseDeclaredMethodConfigChanges();
+        assertTrue("res/xml/method.xml must declare uiMode in android:configChanges",
+                (declaredConfigChanges & ActivityInfo.CONFIG_UI_MODE) == ActivityInfo.CONFIG_UI_MODE);
+        assertEquals(ImePalette.HANDLED_CONFIG_CHANGES, declaredConfigChanges);
+
+        // 2. Verify config diff classification: only pure CONFIG_UI_MODE is treated as uiMode-only.
+        assertTrue(ImePalette.isUiModeOnlyConfigDiff(ActivityInfo.CONFIG_UI_MODE));
+        assertTrue(ImePalette.isHandledConfigDiff(ActivityInfo.CONFIG_UI_MODE, declaredConfigChanges));
+        assertFalse(ImePalette.isUiModeOnlyConfigDiff(0));
+        assertFalse(ImePalette.isUiModeOnlyConfigDiff(ActivityInfo.CONFIG_ORIENTATION));
+        assertFalse(ImePalette.isUiModeOnlyConfigDiff(ActivityInfo.CONFIG_UI_MODE | ActivityInfo.CONFIG_ORIENTATION));
+        assertFalse(ImePalette.isHandledConfigDiff(ActivityInfo.CONFIG_ORIENTATION, declaredConfigChanges));
+        assertFalse(ImePalette.isHandledConfigDiff(
+                ActivityInfo.CONFIG_UI_MODE | ActivityInfo.CONFIG_ORIENTATION, declaredConfigChanges));
+
+        // 3. Regression: active normal Rime composition (no dictation recording or transcript) switching
+        //    from light to dark (and back) on a uiMode-only configuration change.
+        Rime.State activeComposition = new Rime.State(
+                "ni", "ni", "", new String[]{"你", "泥"}, false, true, "", "chinese", "ni");
+        assertTrue(activeComposition.active());
+        boolean hasRecording = false;
+        boolean hasTranscript = false;
+        boolean directOnly = false;
+        boolean policyChanged = false;
+        boolean sameField = true;
+
+        // API 31+ (Android 12-16+): ImsConfigurationTracker checks (diff & ~handledConfigChanges) == 0
+        // and skips resetStateForNewConfiguration() / doStartInput(..., true) altogether.
+        int uiModeOnlyDiff = ActivityInfo.CONFIG_UI_MODE;
+        boolean frameworkResetsOnApi31Plus = !ImePalette.isHandledConfigDiff(uiModeOnlyDiff, declaredConfigChanges);
+        assertFalse(frameworkResetsOnApi31Plus);
+        ImePalette darkPalette = ImePalette.fromUiMode(Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_YES);
+        assertSame(ImePalette.DARK, darkPalette);
+        Rime.State afterApi31ThemeSwitch = frameworkResetsOnApi31Plus ? Rime.IDLE : activeComposition;
+        assertTrue(afterApi31ThemeSwitch.active());
+        assertEquals("ni", afterApi31ThemeSwitch.preedit());
+        assertArrayEquals(new String[]{"你", "泥"}, afterApi31ThemeSwitch.words());
+
+        // API 26-30 fallback: even when super.onConfigurationChanged synchronously invokes
+        // onFinishInputView(false) and onStartInput(info, true), the uiMode-only guard preserves composition.
+        boolean uiModeOnly = ImePalette.isUiModeOnlyConfigDiff(uiModeOnlyDiff);
+        assertTrue(uiModeOnly);
+        assertTrue(DictationState.shouldPreserveOnFinishInputView(uiModeOnly, false));
+        assertTrue(DictationState.shouldPreserveOnUiModeConfigRestart(uiModeOnly, true, directOnly, policyChanged));
+        ImePalette lightPalette = ImePalette.fromUiMode(Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_NO);
+        assertSame(ImePalette.LIGHT, lightPalette);
+
+        // 4. Non-uiMode configuration change, real field switch, or genuine non-config restartInput
+        //    must still reset normal Rime composition.
+        int combinedDiff = ActivityInfo.CONFIG_UI_MODE | ActivityInfo.CONFIG_ORIENTATION;
+        assertFalse(ImePalette.isHandledConfigDiff(combinedDiff, declaredConfigChanges));
+        assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(
+                ImePalette.isUiModeOnlyConfigDiff(combinedDiff), true, directOnly, policyChanged));
+
+        // Real field switch (restarting == false): resets composition.
+        assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(false, false, directOnly, policyChanged));
+        assertTrue(DictationState.shouldCancelOnStartInput(false, directOnly, false));
+
+        // Genuine restartInput on same field without dictation (uiModeOnly == false): still clears composition.
+        assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(false, true, directOnly, policyChanged));
+        assertTrue(DictationState.shouldClearCompositionOnStartInput(
+                true, directOnly, sameField, hasRecording, hasTranscript, policyChanged));
+    }
+
+    private static int parseDeclaredMethodConfigChanges() throws Exception {
+        File methodXml = new File("src/main/res/xml/method.xml");
+        if (!methodXml.isFile()) {
+            methodXml = new File("android-ime/app/src/main/res/xml/method.xml");
+        }
+        assertTrue("Expected method.xml at " + methodXml.getPath(), methodXml.isFile());
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        Document doc = factory.newDocumentBuilder().parse(methodXml);
+        Element root = doc.getDocumentElement();
+        assertEquals("input-method", root.getTagName());
+        String raw = root.getAttributeNS("http://schemas.android.com/apk/res/android", "configChanges");
+        assertNotNull(raw);
+        List<String> flags = Arrays.stream(raw.split("\\|"))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
+        int mask = 0;
+        for (String flag : flags) {
+            if ("uiMode".equals(flag)) {
+                mask |= ActivityInfo.CONFIG_UI_MODE;
+            } else {
+                fail("Unexpected configChanges flag in method.xml: " + flag);
+            }
+        }
+        return mask;
     }
 
     private static void assertPaletteContrast(String name, ImePalette palette) {
