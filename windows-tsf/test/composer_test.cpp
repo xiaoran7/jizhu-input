@@ -544,9 +544,24 @@ int wmain(int argc, wchar_t** argv) {
         POINT saved{};
         bool restore = GetCursorPos(&saved) != FALSE;
         bool moved = SetCursorPos(point.x, point.y) != FALSE;
+        POINT actual{};
+        bool hasActual = GetCursorPos(&actual) != FALSE;
+        if (moved && (!hasActual || actual.x != point.x || actual.y != point.y)) {
+            SetCursorPos(point.x, point.y);
+            hasActual = GetCursorPos(&actual) != FALSE;
+        }
         assert(SendMessage(window, WM_SETCURSOR, reinterpret_cast<WPARAM>(window),
                            MAKELPARAM(HTCLIENT, WM_MOUSEMOVE)) == TRUE);
-        if (moved) assert(GetCursor() == LoadCursorW(nullptr, expected));
+        HCURSOR current = GetCursor();
+        HCURSOR wanted = LoadCursorW(nullptr, expected);
+        if (moved && current != wanted) {
+            std::cerr << "Cursor mismatch at (" << x << "," << y << ") screen=(" << point.x << "," << point.y
+                      << ") actual="
+                      << (hasActual ? "(" + std::to_string(actual.x) + "," + std::to_string(actual.y) + ")" : "none")
+                      << " bounds=(" << bounds.right << "," << bounds.bottom << ") scale=" << scale
+                      << " current=" << current << " expected=" << wanted << '\n';
+        }
+        if (moved) assert(current == wanted);
         if (restore) SetCursorPos(saved.x, saved.y);
     };
     assert(!(GetWindowLong(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT));
