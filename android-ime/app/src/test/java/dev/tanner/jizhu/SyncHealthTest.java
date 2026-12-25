@@ -280,7 +280,7 @@ public class SyncHealthTest {
         assertEquals(4, uploadOnly.pendingCount());
         assertTrue(JizhuEventReporter.formatSyncBanner(uploadOnly).contains("待上传 4 条"));
 
-        // Combined failure prioritizes PAUSED_AUTH over RETRYING and preserves pending count.
+        // Combined failure: upload RETRYING (503) + dream PAUSED_AUTH (403) keeps each branch's state accurate.
         var dreamAuth = JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.authError(403));
         var combined = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadRetrying, dreamAuth);
         assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_AUTH, combined.state());
@@ -288,9 +288,61 @@ public class SyncHealthTest {
         assertEquals(4, combined.pendingCount());
         assertEquals(JizhuEventReporter.SyncStatus.Scope.BOTH, combined.scope());
         String combinedCopy = JizhuEventReporter.formatSyncBanner(combined);
-        assertTrue(combinedCopy.contains("同步与梦游拉取已暂停"));
-        assertTrue(combinedCopy.contains("HTTP 403"));
-        assertTrue(combinedCopy.contains("待上传 4 条"));
+        assertFalse(combinedCopy.contains("同步与梦游拉取已暂停"));
+        assertTrue(combinedCopy.contains("梦游拉取已暂停：认证失败（HTTP 403）"));
+        assertTrue(combinedCopy.contains("上传失败：服务端暂时不可用，将自动重试（HTTP 503），待上传 4 条"));
         assertEquals("立即重试", JizhuEventReporter.retryButtonLabel(combined));
+
+        // Reverse mixed severity: upload PAUSED_AUTH (401) + dream RETRYING (503) must not report dream as paused.
+        var uploadAuth = JizhuEventReporter.statusForUploadFailure(401, "", 2);
+        var dreamRetrying = JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.transientError(503));
+        var reverseAuthRetry = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadAuth, dreamRetrying);
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_AUTH, reverseAuthRetry.state());
+        assertEquals(401, reverseAuthRetry.httpCode());
+        assertEquals(2, reverseAuthRetry.pendingCount());
+        assertEquals(JizhuEventReporter.SyncStatus.Scope.BOTH, reverseAuthRetry.scope());
+        String reverseCopy = JizhuEventReporter.formatSyncBanner(reverseAuthRetry);
+        assertFalse(reverseCopy.contains("同步与梦游拉取已暂停"));
+        assertFalse(reverseCopy.contains("梦游拉取已暂停"));
+        assertTrue(reverseCopy.contains("上传已暂停：认证失败（HTTP 401），待上传 2 条"));
+        assertTrue(reverseCopy.contains("梦游拉取失败：服务端暂时不可用，将自动重试（HTTP 503）"));
+        assertEquals("立即重试", JizhuEventReporter.retryButtonLabel(reverseAuthRetry));
+
+        // Mixed PAUSED_ERROR + RETRYING in both directions.
+        var uploadPausedError = JizhuEventReporter.statusForUploadFailure(400, "服务端拒绝上传，请检查配置", 3);
+        var dreamNetRetry = JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.transientError(0));
+        var uploadErrorDreamRetry = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadPausedError, dreamNetRetry);
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_ERROR, uploadErrorDreamRetry.state());
+        String uploadErrorDreamRetryCopy = JizhuEventReporter.formatSyncBanner(uploadErrorDreamRetry);
+        assertFalse(uploadErrorDreamRetryCopy.contains("同步与梦游拉取已暂停"));
+        assertFalse(uploadErrorDreamRetryCopy.contains("梦游拉取已暂停"));
+        assertTrue(uploadErrorDreamRetryCopy.contains("上传已暂停：服务端拒绝上传，请检查配置（HTTP 400），待上传 3 条"));
+        assertTrue(uploadErrorDreamRetryCopy.contains("梦游拉取失败：网络连接异常，将自动重试"));
+
+        var dreamPausedError = JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.permanentError(404));
+        var uploadNetRetry = new JizhuEventReporter.SyncStatus(
+                JizhuEventReporter.SyncStatus.State.RETRYING, 0, "网络连接异常，将自动重试",
+                5, JizhuEventReporter.SyncStatus.Scope.UPLOAD);
+        var dreamErrorUploadRetry = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadNetRetry, dreamPausedError);
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_ERROR, dreamErrorUploadRetry.state());
+        String dreamErrorUploadRetryCopy = JizhuEventReporter.formatSyncBanner(dreamErrorUploadRetry);
+        assertFalse(dreamErrorUploadRetryCopy.contains("同步与梦游拉取已暂停"));
+        assertFalse(dreamErrorUploadRetryCopy.contains("上传已暂停"));
+        assertTrue(dreamErrorUploadRetryCopy.contains("梦游拉取已暂停：服务端拒绝请求，请检查配置（HTTP 404）"));
+        assertTrue(dreamErrorUploadRetryCopy.contains("上传失败：网络连接异常，将自动重试，待上传 5 条"));
+
+        // Different paused severities: upload PAUSED_ERROR (400) + dream PAUSED_AUTH (403) keeps both reasons and codes.
+        var pausedMixed = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadPausedError, dreamAuth);
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_AUTH, pausedMixed.state());
+        String pausedMixedCopy = JizhuEventReporter.formatSyncBanner(pausedMixed);
+        assertTrue(pausedMixedCopy.contains("梦游拉取已暂停：认证失败（HTTP 403）"));
+        assertTrue(pausedMixedCopy.contains("上传已暂停：服务端拒绝上传，请检查配置（HTTP 400），待上传 3 条"));
+
+        // Matching PAUSED_AUTH with same HTTP code merges cleanly since both branches are paused for auth.
+        var dreamAuth401 = JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.authError(401));
+        var bothAuth401 = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadAuth, dreamAuth401);
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_AUTH, bothAuth401.state());
+        String bothAuth401Copy = JizhuEventReporter.formatSyncBanner(bothAuth401);
+        assertTrue(bothAuth401Copy.contains("同步与梦游拉取已暂停：认证失败（HTTP 401），待上传 2 条"));
     }
 }

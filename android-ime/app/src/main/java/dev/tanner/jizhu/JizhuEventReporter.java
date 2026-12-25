@@ -59,12 +59,17 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
-    record SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope) {
+    record SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope,
+                      SyncStatus uploadDetail, SyncStatus dreamDetail) {
         enum State { DISABLED, IDLE, RETRYING, PAUSED_AUTH, PAUSED_ERROR }
         enum Scope { NONE, UPLOAD, DREAM, BOTH }
 
         SyncStatus(State state, int httpCode, String reason, int pendingCount) {
-            this(state, httpCode, reason, pendingCount, Scope.NONE);
+            this(state, httpCode, reason, pendingCount, Scope.NONE, null, null);
+        }
+
+        SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope) {
+            this(state, httpCode, reason, pendingCount, scope, null, null);
         }
     }
 
@@ -323,12 +328,38 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             return new SyncStatus(effectiveDream.state(), effectiveDream.httpCode(), effectiveDream.reason(),
                     pending, SyncStatus.Scope.DREAM);
         }
+        SyncStatus uploadSnapshot = new SyncStatus(effectiveUpload.state(), effectiveUpload.httpCode(),
+                effectiveUpload.reason(), pending, SyncStatus.Scope.UPLOAD);
+        SyncStatus dreamSnapshot = new SyncStatus(effectiveDream.state(), effectiveDream.httpCode(),
+                effectiveDream.reason(), 0, SyncStatus.Scope.DREAM);
         SyncStatus primary = uploadSeverity > dreamSeverity
-                ? effectiveUpload
+                ? uploadSnapshot
                 : dreamSeverity > uploadSeverity
-                ? effectiveDream
-                : (effectiveUpload.httpCode() > 0 ? effectiveUpload : effectiveDream);
-        return new SyncStatus(primary.state(), primary.httpCode(), primary.reason(), pending, SyncStatus.Scope.BOTH);
+                ? dreamSnapshot
+                : (uploadSnapshot.httpCode() > 0 ? uploadSnapshot : dreamSnapshot);
+        return new SyncStatus(primary.state(), primary.httpCode(), primary.reason(), pending,
+                SyncStatus.Scope.BOTH, uploadSnapshot, dreamSnapshot);
+    }
+
+    private static String formatBranchBanner(SyncStatus status, boolean combined) {
+        int pending = Math.max(0, status.pendingCount());
+        String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
+        SyncStatus.Scope scope = status.scope() == null ? SyncStatus.Scope.NONE : status.scope();
+        if (scope == SyncStatus.Scope.DREAM) {
+            return switch (status.state()) {
+                case PAUSED_AUTH -> "梦游拉取已暂停：认证失败" + code + "。请更新访问令牌后保存或重试。";
+                case PAUSED_ERROR -> "梦游拉取已暂停：" + status.reason() + code + "。";
+                case RETRYING -> "梦游拉取失败：" + status.reason() + code + "。";
+                case IDLE, DISABLED -> "";
+            };
+        }
+        return switch (status.state()) {
+            case PAUSED_AUTH -> "上传已暂停：认证失败" + code + "，待上传 " + pending + " 条。请更新访问令牌后保存或重试。";
+            case PAUSED_ERROR -> "上传已暂停：" + status.reason() + code + "，待上传 " + pending + " 条。";
+            case RETRYING -> (combined ? "上传失败：" : "") + status.reason() + code + "，待上传 " + pending + " 条。";
+            case IDLE -> pending > 0 ? "待上传 " + pending + " 条记录" : "";
+            case DISABLED -> "";
+        };
     }
 
     static String formatSyncBanner(SyncStatus status) {
@@ -336,28 +367,34 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         int pending = Math.max(0, status.pendingCount());
         String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
         SyncStatus.Scope scope = status.scope() == null ? SyncStatus.Scope.NONE : status.scope();
-        return switch (status.state()) {
-            case PAUSED_AUTH -> switch (scope) {
-                case DREAM -> "梦游拉取已暂停：认证失败" + code + "。请更新访问令牌后保存或重试。";
-                case BOTH -> "同步与梦游拉取已暂停：认证失败" + code
+        if (scope == SyncStatus.Scope.BOTH) {
+            SyncStatus upload = status.uploadDetail();
+            SyncStatus dream = status.dreamDetail();
+            if (upload != null && dream != null) {
+                if (upload.state() == SyncStatus.State.PAUSED_AUTH
+                        && dream.state() == SyncStatus.State.PAUSED_AUTH
+                        && upload.httpCode() == dream.httpCode()) {
+                    return "同步与梦游拉取已暂停：认证失败" + code
+                            + (pending > 0 ? "，待上传 " + pending + " 条" : "") + "。请更新访问令牌后保存或重试。";
+                }
+                int uploadSeverity = stateSeverity(upload.state());
+                int dreamSeverity = stateSeverity(dream.state());
+                boolean uploadFirst = uploadSeverity > dreamSeverity
+                        || (uploadSeverity == dreamSeverity && (upload.httpCode() > 0 || dream.httpCode() == 0));
+                SyncStatus first = uploadFirst ? upload : dream;
+                SyncStatus second = uploadFirst ? dream : upload;
+                return formatBranchBanner(first, true) + "\n" + formatBranchBanner(second, true);
+            }
+            return switch (status.state()) {
+                case PAUSED_AUTH -> "同步与梦游拉取异常：认证失败" + code
                         + (pending > 0 ? "，待上传 " + pending + " 条" : "") + "。请更新访问令牌后保存或重试。";
-                case UPLOAD, NONE -> "上传已暂停：认证失败" + code + "，待上传 " + pending + " 条。请更新访问令牌后保存或重试。";
-            };
-            case PAUSED_ERROR -> switch (scope) {
-                case DREAM -> "梦游拉取已暂停：" + status.reason() + code + "。";
-                case BOTH -> "同步与梦游拉取已暂停：" + status.reason() + code
+                case PAUSED_ERROR, RETRYING -> "同步与梦游拉取异常：" + status.reason() + code
                         + (pending > 0 ? "，待上传 " + pending + " 条" : "") + "。";
-                case UPLOAD, NONE -> "上传已暂停：" + status.reason() + code + "，待上传 " + pending + " 条。";
+                case IDLE -> pending > 0 ? "待上传 " + pending + " 条记录" : "";
+                case DISABLED -> "";
             };
-            case RETRYING -> switch (scope) {
-                case DREAM -> "梦游拉取失败：" + status.reason() + code + "。";
-                case BOTH -> "同步与梦游拉取异常：" + status.reason() + code
-                        + (pending > 0 ? "，待上传 " + pending + " 条" : "") + "。";
-                case UPLOAD, NONE -> status.reason() + code + "，待上传 " + pending + " 条。";
-            };
-            case IDLE -> pending > 0 ? "待上传 " + pending + " 条记录" : "";
-            case DISABLED -> "";
-        };
+        }
+        return formatBranchBanner(status, false);
     }
 
     static String retryButtonLabel(SyncStatus status) {
