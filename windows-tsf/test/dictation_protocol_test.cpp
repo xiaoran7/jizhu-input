@@ -10,6 +10,7 @@ using jizhu::voice::ErrorCode;
 using jizhu::voice::VoiceError;
 using jizhu::voice::WorkerReply;
 using jizhu::voice::errorCodeName;
+using jizhu::voice::errorHint;
 using jizhu::voice::errorMessage;
 using jizhu::voice::parseErrorCode;
 using jizhu::voice::parseWorkerReply;
@@ -161,6 +162,20 @@ void testVoiceErrorException() {
     assert(std::string_view(err.what()) == "cannot open microphone");
 }
 
+void testErrorHintsDistinguishRetryableAndSaveFailure() {
+    const std::wstring retryable = errorHint(true);
+    assert(retryable == L"Enter 重试    Esc 关闭");
+    assert(retryable.find(L"Enter") != std::wstring::npos);
+    assert(retryable.find(L"重试") != std::wstring::npos);
+    assert(retryable.find(L"Esc") != std::wstring::npos);
+
+    const std::wstring dismissOnly = errorHint(false);
+    assert(dismissOnly == L"Esc 关闭");
+    assert(dismissOnly.find(L"Enter") == std::wstring::npos);
+    assert(dismissOnly.find(L"重试") == std::wstring::npos);
+    assert(dismissOnly.find(L"Esc") != std::wstring::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -169,6 +184,7 @@ int main() {
     testLegacyReplyBackwardCompatibility();
     testNonErrorRepliesAndInvalidLines();
     testVoiceErrorException();
+    testErrorHintsDistinguishRetryableAndSaveFailure();
     std::cout << "dictation_protocol_test passed\n";
     return 0;
 }

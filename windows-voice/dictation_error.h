@@ -91,6 +91,10 @@ constexpr const wchar_t* errorMessage(ErrorCode code) noexcept {
     return L"听写失败，请重试";
 }
 
+constexpr const wchar_t* errorHint(bool retryable) noexcept {
+    return retryable ? L"Enter 重试    Esc 关闭" : L"Esc 关闭";
+}
+
 struct WorkerReply {
     std::string_view verb;
     uint64_t id = 0;
