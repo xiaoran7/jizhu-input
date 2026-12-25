@@ -17,6 +17,7 @@ import static dev.tanner.jizhu.Ui.MUTED;
 final class CandidateStrip {
     private final Ui ui;
     private final boolean landscape;
+    private final Runnable beforeAction;
     private final LinearLayout candidates;
     private final List<Button> candidatePool = new ArrayList<>();
     private int activeCandidates;
@@ -32,9 +33,11 @@ final class CandidateStrip {
     private final TextView preeditHint;
     private final Runnable scrollPreedit = this::scrollPreeditToCaret;
 
-    CandidateStrip(Ui ui, LinearLayout root, boolean landscape, IntConsumer step, Runnable reset) {
+    CandidateStrip(Ui ui, LinearLayout root, boolean landscape, IntConsumer step, Runnable reset,
+                   Runnable beforeAction, Runnable beforeApostrophe) {
         this.ui = ui;
         this.landscape = landscape;
+        this.beforeAction = beforeAction;
         int preeditHeightDp = ImeLayout.preeditBarHeightDp(landscape);
         int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
         preeditBar = ui.row();
@@ -61,7 +64,10 @@ final class CandidateStrip {
         preeditHint.setPadding(ui.dp(8), 0, 0, 0);
         preeditHint.setVisibility(View.GONE);
         preeditBar.addView(preeditHint, -2, -1);
-        apostropheKey = ui.imeAutoSizeButton("分词 ’", 0, 13, preeditHeightDp, v -> step.accept('\''));
+        apostropheKey = ui.imeAutoSizeButton("分词 ’", 0, 13, preeditHeightDp, v -> {
+            if (beforeApostrophe != null) beforeApostrophe.run();
+            step.accept('\'');
+        });
         preeditBar.addView(apostropheKey, ui.dp(56), -1);
         root.addView(preeditBar, -1, ui.dp(preeditHeightDp));
         candidateBar = ui.row();
@@ -71,9 +77,18 @@ final class CandidateStrip {
         strip.addView(candidates, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.MATCH_PARENT));
         candidateBar.addView(strip, new LinearLayout.LayoutParams(0, -1, 1));
-        previous = ui.imeAutoSizeButton("‹", 0, 24, candidateHeightDp, v -> step.accept(Rime.PREVIOUS));
-        next = ui.imeAutoSizeButton("›", 0, 24, candidateHeightDp, v -> step.accept(Rime.NEXT));
-        cancel = ui.imeAutoSizeButton("×", 0, 19, candidateHeightDp, v -> reset.run());
+        previous = ui.imeAutoSizeButton("‹", 0, 24, candidateHeightDp, v -> {
+            if (beforeAction != null) beforeAction.run();
+            step.accept(Rime.PREVIOUS);
+        });
+        next = ui.imeAutoSizeButton("›", 0, 24, candidateHeightDp, v -> {
+            if (beforeAction != null) beforeAction.run();
+            step.accept(Rime.NEXT);
+        });
+        cancel = ui.imeAutoSizeButton("×", 0, 19, candidateHeightDp, v -> {
+            if (beforeAction != null) beforeAction.run();
+            reset.run();
+        });
         previous.setContentDescription("上一页");
         next.setContentDescription("下一页");
         cancel.setContentDescription("取消组词");
@@ -109,19 +124,23 @@ final class CandidateStrip {
     }
 
     void choice(String text, int color, View.OnClickListener action) {
+        View.OnClickListener wrapped = action == null ? null : v -> {
+            if (beforeAction != null) beforeAction.run();
+            action.onClick(v);
+        };
         Button button;
         if (activeCandidates < candidatePool.size()) {
             button = candidatePool.get(activeCandidates);
             button.setText(text);
             ui.setButtonColor(button, color);
-            button.setOnClickListener(action);
+            button.setOnClickListener(wrapped);
             button.setEnabled(true);
             if (button.getVisibility() != View.VISIBLE) button.setVisibility(View.VISIBLE);
             button.setPressed(false);
             button.jumpDrawablesToCurrentState();
         } else {
             int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
-            button = ui.imeButton(text, color, 18, candidateHeightDp, action);
+            button = ui.imeButton(text, color, 18, candidateHeightDp, wrapped);
             button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
             var params = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(candidateHeightDp));

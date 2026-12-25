@@ -176,7 +176,10 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
       }
       if (url.pathname.startsWith('/v1/input/dream')) {
         if (!expected) {
-          sendJson(response, 403, { error: '请设置 JIZHU_API_TOKEN 后重启机杼服务' });
+          sendJson(response, 403, {
+            code: 'auth_not_configured',
+            error: '服务端尚未配置访问令牌，请在服务端完成访问令牌配置并重启机杼服务。'
+          });
           return;
         }
         if (request.method === 'GET' && url.pathname === '/v1/input/dream') {
@@ -187,7 +190,8 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
           const input = await readJson(request);
           if (url.pathname === '/v1/input/dream/settings') return sendJson(response, 200, dream.configure(input));
           if (url.pathname === '/v1/input/dream/remove') return sendJson(response, 200, dream.remove(input));
-          if (url.pathname === '/v1/input/dream/run') return sendJson(response, 200, await dream.run());
+          if (url.pathname === '/v1/input/dream/restore') return sendJson(response, 200, dream.restore(input));
+          if (url.pathname === '/v1/input/dream/run') return sendJson(response, 202, dream.start());
         }
       }
 
