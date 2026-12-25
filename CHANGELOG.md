@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Android 输入法将 `selection.db` 数据库版本由 3 升级至 4，并在 `JizhuEventReporter` 的 `onCreate` 与 `onUpgrade`（`oldVersion < 4`）中幂等创建部分索引 `idx_events_voice ON events(voice) WHERE voice = 1`，使听写纠错建议查询（`WHERE voice=1 ORDER BY rowid DESC LIMIT 200`）由全表扫描改为索引检索且不对打字写入（`voice = 0`）增加索引维护开销，同时补充 `JizhuEventReporterSchemaTest` 单元测试验证新建与 1/2/3 版本升级路径及 `EXPLAIN QUERY PLAN`。
 - README 新增英文项目简介、平台与离线输入能力说明及构建入口索引，保留现有中文操作说明、架构和第三方署名。
 - 新增 `.github/workflows/ci.yml` Node 24 GitHub Actions 工作流（在 `pull_request` 与 `main` 分支 `push` 时运行 `node-ci` 作业，固定 Action 完整提交 SHA、配置只读 `contents: read` 权限与并发取消策略）；扩展 `package.json` 中的 `npm run check` 以检查 `src/`、`test/`、`input-core/prepare.mjs` 和 `windows-voice/verify.mjs` 下的全部 `.js`/`.mjs` 文件，并在 `AGENTS.md` 补充本地 Node 24 验证命令（`npm run check` 与 `npm test`）。
 - Android 输入法新增包内私有 `WindowInsetsHelper`，按运行时 SDK 级别分流窗口边距与系统栏外观：`MainActivity` 在 API 30+ 通过 `WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()` 读取四边边距（避免 Android 15+ 强制 edge-to-edge 下横屏侧边挖孔遮挡设置页内容），`JizhuInputMethodService` 在 API 30+ 改用 `WindowInsetsController.setSystemBarsAppearance`（视图未挂载时回退至 IME 窗口控制器或一次性挂载监听）替代无条件 `setSystemUiVisibility`，所有 `getSystemWindowInset*()` 与旧系统栏着色调用均收敛至对应旧版 API 分支并移出 `values/themes.xml` 中已废弃的 `android:statusBarColor`/`android:navigationBarColor`，同时补充 `WindowInsetsHelperTest` 单元测试。
