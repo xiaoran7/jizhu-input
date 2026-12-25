@@ -321,6 +321,133 @@ public class KeyTouchTest {
         assertTrue(shift.shouldRunClick());
     }
 
+    @Test public void hintedKeyTapIgnoresDuplicateDownAndFiresOnceOnUp() {
+        var state = new KeyTouch.HintedKeyState();
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.isActive());
+        assertFalse(state.isPending());
+
+        assertTrue(state.onDown());
+        assertFalse(state.onDown());
+        assertTrue(state.isActive());
+        assertTrue(state.isPending());
+        assertFalse(state.shouldRunClick());
+
+        assertTrue(state.onUp());
+        assertFalse(state.isActive());
+        assertFalse(state.isPending());
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.onUp());
+    }
+
+    @Test public void hintedKeyToleratesMinorDriftAndCancelsOnFarDrift() {
+        var state = new KeyTouch.HintedKeyState();
+        int width = 100;
+        int height = 100;
+        int slop = 48;
+
+        assertTrue(state.onDown());
+        int gen = state.generation();
+
+        // Minor drift within slop keeps tap and long-press pending.
+        assertFalse(state.onMove(-slop, 50f, width, height, slop));
+        assertFalse(state.onMove(50f, height + slop - 1f, width, height, slop));
+        assertTrue(state.isPending());
+        assertEquals(gen, state.generation());
+
+        // Drift beyond slop cancels pending tap and long-press while staying active until up.
+        assertTrue(state.onMove(-slop - 1f, 50f, width, height, slop));
+        assertFalse(state.isPending());
+        assertTrue(state.isActive());
+        assertFalse(state.shouldRunClick());
+        assertFalse(state.onLongPressTimeout(gen));
+
+        // Moving back inside bounds during the same gesture must not re-arm tap or long-press.
+        assertFalse(state.onMove(50f, 50f, width, height, slop));
+        assertFalse(state.isPending());
+        assertFalse(state.onSettle());
+
+        // Lifting after drift does not fire tap and re-enables TalkBack clicks.
+        assertFalse(state.onUp());
+        assertFalse(state.isActive());
+        assertTrue(state.shouldRunClick());
+    }
+
+    @Test public void hintedKeyLongPressEnforcesGenerationAndSuppressesUpTap() {
+        var state = new KeyTouch.HintedKeyState();
+
+        assertTrue(state.onDown());
+        int gen = state.generation();
+        assertFalse(state.onLongPressTimeout(gen - 1));
+        assertTrue(state.isPending());
+
+        assertTrue(state.onLongPressTimeout(gen));
+        assertFalse(state.isPending());
+        assertTrue(state.isActive());
+        assertFalse(state.onLongPressTimeout(gen));
+        assertFalse(state.onSettle());
+
+        // Lifting after long-press must not fire tap.
+        assertFalse(state.onUp());
+        assertFalse(state.isActive());
+        assertTrue(state.shouldRunClick());
+    }
+
+    @Test public void hintedKeyRolloverSettlePreservesOrderAndBlocksDoubleFire() {
+        var keyA = new KeyTouch.HintedKeyState();
+        var keyB = new KeyTouch.HintedKeyState();
+        List<String> dispatched = new ArrayList<>();
+
+        assertTrue(keyA.onDown());
+        int genA = keyA.generation();
+
+        // Second finger presses key B, settling key A before key B runs.
+        assertTrue(keyA.onSettle());
+        dispatched.add("a");
+        assertFalse(keyA.isPending());
+        assertTrue(keyA.isActive());
+        assertFalse(keyA.shouldRunClick());
+        assertFalse(keyA.onLongPressTimeout(genA));
+        assertFalse(keyA.onSettle());
+        assertFalse(keyA.onMove(-100f, 50f, 100, 100, 24));
+
+        assertTrue(keyB.onDown());
+        if (keyB.onUp()) dispatched.add("b");
+
+        // Lifting key A afterwards must not fire again.
+        assertFalse(keyA.onUp());
+        assertFalse(keyA.isActive());
+        assertTrue(keyA.shouldRunClick());
+        assertEquals(List.of("a", "b"), dispatched);
+    }
+
+    @Test public void hintedKeyCancelAndTalkBackClickWorkCleanly() {
+        var state = new KeyTouch.HintedKeyState();
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.onCancel());
+
+        assertTrue(state.onDown());
+        int gen = state.generation();
+        assertFalse(state.shouldRunClick());
+
+        assertTrue(state.onCancel());
+        assertFalse(state.isActive());
+        assertFalse(state.isPending());
+        assertFalse(state.onLongPressTimeout(gen));
+        assertFalse(state.onUp());
+        assertTrue(state.shouldRunClick());
+        assertFalse(state.onCancel());
+
+        // Cancel after drift (active but not pending) still resets active state cleanly.
+        assertTrue(state.onDown());
+        assertTrue(state.onMove(-50f, 50f, 100, 100, 24));
+        assertTrue(state.isActive());
+        assertFalse(state.isPending());
+        assertTrue(state.onCancel());
+        assertFalse(state.isActive());
+        assertTrue(state.shouldRunClick());
+    }
+
     @Test public void passwordInputTypesAreDetectedAccurately() {
         // Text password variations
         assertTrue(KeyTouch.isPasswordInputType(0x00000001 | 0x00000080)); // TYPE_TEXT_VARIATION_PASSWORD
