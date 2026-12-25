@@ -103,18 +103,91 @@ void testHighContrastPaletteMapping() {
     assert((theme.selectedFill == jizhu::PopupColor{255, 0x00, 0xFF, 0xFF}));
     assert((theme.selectedInk == jizhu::PopupColor{255, 0x00, 0x00, 0x00}));
     assert((theme.selectedDigit == jizhu::PopupColor{255, 0x00, 0x00, 0x00}));
-    assert(theme.hoverFill == theme.selectedFill);
-    assert(theme.hoverInk == theme.selectedInk);
-    assert(theme.hoverDigit == theme.selectedDigit);
-    assert(theme.arrowHover == theme.selectedInk);
+    assert((theme.selectedBorder == jizhu::PopupColor{255, 0xFF, 0xFF, 0xFF}));
+    assert(theme.selectedBorderStyle == jizhu::PopupBorderStyle::solid);
+    assert((theme.hoverFill == jizhu::PopupColor{255, 0x00, 0x00, 0x00}));
+    assert((theme.hoverInk == jizhu::PopupColor{255, 0xFF, 0xFF, 0xFF}));
+    assert((theme.hoverDigit == jizhu::PopupColor{255, 0xFF, 0xFF, 0xFF}));
+    assert((theme.hoverBorder == jizhu::PopupColor{255, 0xFF, 0xFF, 0xFF}));
+    assert(theme.hoverBorderStyle == jizhu::PopupBorderStyle::dashed);
+    assert(theme.hoverUnderline);
+    assert(theme.arrowHover == theme.hoverInk);
 
-    // Selected and hovered text/digits must maintain strong contrast on COLOR_HIGHLIGHT.
+    // Selected text/digits on COLOR_HIGHLIGHT and hovered text/digits/border/arrow on COLOR_WINDOW
+    // must each maintain strong contrast using OS-guaranteed pairs.
     assert(contrastRatio(theme.selectedInk, theme.selectedFill) >= 4.5);
     assert(contrastRatio(theme.selectedDigit, theme.selectedFill) >= 4.5);
     assert(contrastRatio(theme.hoverInk, theme.hoverFill) >= 4.5);
     assert(contrastRatio(theme.hoverDigit, theme.hoverFill) >= 4.5);
+    assert(contrastRatio(theme.hoverBorder, theme.hoverFill) >= 3.0);
     assert(contrastRatio(theme.arrowHover, theme.hoverFill) >= 3.0);
     assert(contrastRatio(theme.cardBorder, theme.cardFill) >= 3.0);
+}
+
+void testDistinctSelectedAndHoveredCandidates() {
+    using jizhu::PopupBorderStyle;
+    using jizhu::PopupItemVisual;
+    using jizhu::resolveCandidateVisual;
+
+    auto verifyMode = [](const jizhu::PopupTheme& theme, bool expectNonColorDistinction) {
+        // Simulate candidate 1 keyboard-selected (view.highlighted == 0) while mouse hovers candidate 2.
+        const PopupItemVisual selectedOnly = resolveCandidateVisual(theme, /*selected=*/true, /*hovered=*/false);
+        const PopupItemVisual hoveredOnly = resolveCandidateVisual(theme, /*selected=*/false, /*hovered=*/true);
+        const PopupItemVisual normal = resolveCandidateVisual(theme, /*selected=*/false, /*hovered=*/false);
+        const PopupItemVisual selectedAndHovered =
+            resolveCandidateVisual(theme, /*selected=*/true, /*hovered=*/true);
+
+        assert(selectedOnly != hoveredOnly);
+        assert(selectedOnly != normal);
+        assert(hoveredOnly != normal);
+        assert(selectedAndHovered != hoveredOnly);
+        assert(selectedAndHovered != normal);
+
+        // Keyboard selection must retain its selected fill/text even when also hovered.
+        assert(selectedAndHovered.fill == selectedOnly.fill);
+        assert(selectedAndHovered.text == selectedOnly.text);
+        assert(selectedAndHovered.digit == selectedOnly.digit);
+        assert(selectedAndHovered.borderStyle == selectedOnly.borderStyle);
+
+        if (expectNonColorDistinction) {
+            assert(selectedOnly.borderStyle == PopupBorderStyle::solid);
+            assert(selectedOnly.borderWidth > 0.0f);
+            assert(!selectedOnly.underline);
+            assert(hoveredOnly.borderStyle == PopupBorderStyle::dashed);
+            assert(hoveredOnly.borderWidth > 0.0f);
+            assert(hoveredOnly.underline);
+            assert(selectedOnly.borderStyle != hoveredOnly.borderStyle);
+            assert(selectedAndHovered.underline);
+        }
+    };
+
+    verifyMode(jizhu::lightPopupTheme(), /*expectNonColorDistinction=*/false);
+    verifyMode(jizhu::darkPopupTheme(), /*expectNonColorDistinction=*/false);
+
+    // High Contrast Black-like system colors.
+    const jizhu::PopupTheme hcBlack = jizhu::highContrastPopupTheme({
+        /*window=*/0x00000000u,
+        /*windowText=*/0x00FFFFFFu,
+        /*windowFrame=*/0x00FFFFFFu,
+        /*highlight=*/0x00FFFF00u,
+        /*highlightText=*/0x00000000u,
+        /*grayText=*/0x0000FF00u,
+        /*hotlight=*/0x0000FFFFu,
+    });
+    verifyMode(hcBlack, /*expectNonColorDistinction=*/true);
+
+    // Pathological custom High Contrast theme where highlight/highlightText match window/windowText:
+    // non-color border style (solid vs dashed) and hover underline must still distinguish the two items.
+    const jizhu::PopupTheme hcIdenticalColors = jizhu::highContrastPopupTheme({
+        /*window=*/0x00000000u,
+        /*windowText=*/0x00FFFFFFu,
+        /*windowFrame=*/0x00FFFFFFu,
+        /*highlight=*/0x00000000u,
+        /*highlightText=*/0x00FFFFFFu,
+        /*grayText=*/0x0000FF00u,
+        /*hotlight=*/0x00FFFFFFu,
+    });
+    verifyMode(hcIdenticalColors, /*expectNonColorDistinction=*/true);
 }
 
 void testLightPaletteWcagContrast() {
@@ -169,6 +242,7 @@ int main() {
     testModePrecedenceAndFallback();
     testColorRefConversion();
     testHighContrastPaletteMapping();
+    testDistinctSelectedAndHoveredCandidates();
     testLightPaletteWcagContrast();
     testDarkPaletteWcagContrast();
     std::cout << "Popup theme tests passed\n";

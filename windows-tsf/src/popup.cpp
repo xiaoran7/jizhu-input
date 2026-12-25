@@ -95,7 +95,7 @@ PopupTheme queryPopupTheme() {
 }
 
 void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color border = Color(0u),
-             REAL borderWidth = 1.0f) {
+             REAL borderWidth = 1.0f, PopupBorderStyle borderStyle = PopupBorderStyle::solid) {
     GraphicsPath path;
     const REAL d = 2 * radius;
     path.AddArc(box.X, box.Y, d, d, 180, 90);
@@ -103,10 +103,15 @@ void rounded(Graphics& graphics, RectF box, REAL radius, Color fill, Color borde
     path.AddArc(box.GetRight() - d, box.GetBottom() - d, d, d, 0, 90);
     path.AddArc(box.X, box.GetBottom() - d, d, d, 90, 90);
     path.CloseFigure();
-    SolidBrush brush(fill);
-    graphics.FillPath(&brush, &path);
-    if (border.GetA()) {
+    if (fill.GetA()) {
+        SolidBrush brush(fill);
+        graphics.FillPath(&brush, &path);
+    }
+    if (borderStyle != PopupBorderStyle::none && border.GetA() && borderWidth > 0.0f) {
         Pen pen(border, borderWidth);
+        if (borderStyle == PopupBorderStyle::dashed) {
+            pen.SetDashStyle(DashStyleDash);
+        }
         graphics.DrawPath(&pen, &path);
     }
 }
@@ -272,8 +277,6 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
     rounded(graphics, RectF(0, 0, REAL(width), REAL(height)), 12, toGdiplusColor(theme.cardFill),
             toGdiplusColor(theme.cardBorder), theme.drawShadow ? 1.0f : 2.0f);
     SolidBrush ink(toGdiplusColor(theme.ink)), muted(toGdiplusColor(theme.muted)), accent(toGdiplusColor(theme.accent));
-    SolidBrush selectedInk(toGdiplusColor(theme.selectedInk)), selectedDigit(toGdiplusColor(theme.selectedDigit));
-    SolidBrush hoverInk(toGdiplusColor(theme.hoverInk)), hoverDigit(toGdiplusColor(theme.hoverDigit));
     if (hasTitle) {
         RectF titleBox(padding, titleY, available, heading.cy);
         if (!title.empty()) graphics.DrawString(title.c_str(), -1, &body, titleBox, &format, &ink);
@@ -296,7 +299,13 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
             RectF hit(x + direction * 2 - 13, center - 13, 26, 26);
             if (enabled) target(hit, key);
             const bool isHovered = enabled && key == hover;
-            if (isHovered) rounded(graphics, hit, 7, toGdiplusColor(theme.hoverFill));
+            if (isHovered) {
+                const bool hasBorder = theme.hoverBorderStyle != PopupBorderStyle::none;
+                const RectF pill = hasBorder ? RectF(hit.X + 1.0f, hit.Y + 1.0f, hit.Width - 2.0f, hit.Height - 2.0f)
+                                             : hit;
+                rounded(graphics, pill, hasBorder ? 6.0f : 7.0f, toGdiplusColor(theme.hoverFill),
+                        toGdiplusColor(theme.hoverBorder), hasBorder ? 2.0f : 0.0f, theme.hoverBorderStyle);
+            }
             const PopupColor arrowColor =
                 !enabled ? theme.arrowDisabled : (isHovered ? theme.arrowHover : theme.arrowEnabled);
             Pen pen(toGdiplusColor(arrowColor), 1.6f);
@@ -311,16 +320,28 @@ HBITMAP render(const std::wstring& title, size_t titleCaret, const std::wstring&
     for (size_t i = 0; i < choices.size(); ++i) {
         const auto& [word, box] = choices[i];
         target(box, VK_NUMPAD1 + i);
-        bool selected = i == view.highlighted;
-        bool hovered = hover == VK_NUMPAD1 + i;
-        if (selected) rounded(graphics, box, 8, toGdiplusColor(theme.selectedFill));
-        else if (hovered) rounded(graphics, box, 8, toGdiplusColor(theme.hoverFill));
+        const bool selected = i == view.highlighted;
+        const bool hovered = hover == VK_NUMPAD1 + i;
+        const PopupItemVisual visual = resolveCandidateVisual(theme, selected, hovered);
+        if (visual.hasFill || visual.borderStyle != PopupBorderStyle::none) {
+            const bool hasBorder = visual.borderStyle != PopupBorderStyle::none;
+            const RectF pill =
+                hasBorder ? RectF(box.X + 1.0f, box.Y + 1.0f, box.Width - 2.0f, box.Height - 2.0f) : box;
+            rounded(graphics, pill, hasBorder ? 7.0f : 8.0f,
+                    visual.hasFill ? toGdiplusColor(visual.fill) : Color(0u), toGdiplusColor(visual.border),
+                    visual.borderWidth, visual.borderStyle);
+        }
+        SolidBrush digitBrush(toGdiplusColor(visual.digit));
+        SolidBrush textBrush(toGdiplusColor(visual.text));
         RectF digit(box.X + inset, box.Y, digitWidth, rowHeight);
-        graphics.DrawString(std::to_wstring(i + 1).c_str(), -1, &number, digit, &format,
-                            selected ? &selectedDigit : (hovered ? &hoverDigit : &muted));
+        graphics.DrawString(std::to_wstring(i + 1).c_str(), -1, &number, digit, &format, &digitBrush);
         RectF text(digit.GetRight(), box.Y, box.Width - 2 * inset - digitWidth, rowHeight);
-        graphics.DrawString(word.c_str(), -1, &body, text, &format,
-                            selected ? &selectedInk : (hovered ? &hoverInk : &ink));
+        graphics.DrawString(word.c_str(), -1, &body, text, &format, &textBrush);
+        if (visual.underline && text.Width > 0) {
+            Pen underline(toGdiplusColor(visual.text), 1.5f);
+            const REAL underlineY = box.GetBottom() - 6.0f;
+            graphics.DrawLine(&underline, text.X, underlineY, text.GetRight(), underlineY);
+        }
     }
     HBITMAP bitmap = nullptr;
     frame.GetHBITMAP(Color(0u), &bitmap);

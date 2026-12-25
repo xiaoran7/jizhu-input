@@ -45,6 +45,25 @@ struct PopupThemeQuery {
     HighContrastColors highContrastColors{};
 };
 
+enum class PopupBorderStyle {
+    none,
+    solid,
+    dashed,
+};
+
+struct PopupItemVisual {
+    PopupColor fill{};
+    bool hasFill = false;
+    PopupColor border{};
+    PopupBorderStyle borderStyle = PopupBorderStyle::none;
+    float borderWidth = 0.0f;
+    PopupColor text{};
+    PopupColor digit{};
+    bool underline = false;
+
+    bool operator==(const PopupItemVisual&) const = default;
+};
+
 struct PopupTheme {
     PopupThemeMode mode = PopupThemeMode::light;
     PopupColor cardFill{};
@@ -61,9 +80,14 @@ struct PopupTheme {
     PopupColor hoverFill{};
     PopupColor hoverInk{};
     PopupColor hoverDigit{};
+    PopupColor hoverBorder{};
+    PopupBorderStyle hoverBorderStyle = PopupBorderStyle::none;
+    bool hoverUnderline = false;
     PopupColor selectedFill{};
     PopupColor selectedInk{};
     PopupColor selectedDigit{};
+    PopupColor selectedBorder{};
+    PopupBorderStyle selectedBorderStyle = PopupBorderStyle::none;
 
     bool operator==(const PopupTheme&) const = default;
 };
@@ -85,9 +109,14 @@ constexpr PopupTheme lightPopupTheme() {
         /*hoverFill=*/{255, 251, 238, 214},      // #FBEED6
         /*hoverInk=*/{255, 47, 39, 36},          // #2F2724
         /*hoverDigit=*/{255, 133, 82, 19},       // #855213
+        /*hoverBorder=*/{0, 0, 0, 0},
+        /*hoverBorderStyle=*/PopupBorderStyle::none,
+        /*hoverUnderline=*/false,
         /*selectedFill=*/{255, 255, 228, 167},   // #FFE4A7
         /*selectedInk=*/{255, 47, 39, 36},       // #2F2724
         /*selectedDigit=*/{255, 133, 82, 19},    // #855213
+        /*selectedBorder=*/{0, 0, 0, 0},
+        /*selectedBorderStyle=*/PopupBorderStyle::none,
     };
 }
 
@@ -108,9 +137,14 @@ constexpr PopupTheme darkPopupTheme() {
         /*hoverFill=*/{255, 51, 44, 38},        // #332C26
         /*hoverInk=*/{255, 245, 239, 230},      // #F5EFE6
         /*hoverDigit=*/{255, 242, 184, 87},     // #F2B857
+        /*hoverBorder=*/{0, 0, 0, 0},
+        /*hoverBorderStyle=*/PopupBorderStyle::none,
+        /*hoverUnderline=*/false,
         /*selectedFill=*/{255, 74, 56, 24},     // #4A3818
         /*selectedInk=*/{255, 245, 239, 230},   // #F5EFE6
         /*selectedDigit=*/{255, 242, 184, 87},  // #F2B857
+        /*selectedBorder=*/{0, 0, 0, 0},
+        /*selectedBorderStyle=*/PopupBorderStyle::none,
     };
 }
 
@@ -134,13 +168,57 @@ constexpr PopupTheme highContrastPopupTheme(const HighContrastColors& colors) {
         /*caret=*/windowText,
         /*arrowEnabled=*/windowText,
         /*arrowDisabled=*/grayText,
-        /*arrowHover=*/highlightText,
-        /*hoverFill=*/highlight,
-        /*hoverInk=*/highlightText,
-        /*hoverDigit=*/highlightText,
+        /*arrowHover=*/windowText,
+        /*hoverFill=*/window,
+        /*hoverInk=*/windowText,
+        /*hoverDigit=*/windowText,
+        /*hoverBorder=*/windowText,
+        /*hoverBorderStyle=*/PopupBorderStyle::dashed,
+        /*hoverUnderline=*/true,
         /*selectedFill=*/highlight,
         /*selectedInk=*/highlightText,
         /*selectedDigit=*/highlightText,
+        /*selectedBorder=*/windowFrame,
+        /*selectedBorderStyle=*/PopupBorderStyle::solid,
+    };
+}
+
+constexpr PopupItemVisual resolveCandidateVisual(const PopupTheme& theme, bool selected, bool hovered) {
+    if (selected) {
+        const bool hasBorder = theme.selectedBorderStyle != PopupBorderStyle::none;
+        return {
+            /*fill=*/theme.selectedFill,
+            /*hasFill=*/true,
+            /*border=*/hasBorder ? theme.selectedBorder : PopupColor{0, 0, 0, 0},
+            /*borderStyle=*/theme.selectedBorderStyle,
+            /*borderWidth=*/hasBorder ? 2.0f : 0.0f,
+            /*text=*/theme.selectedInk,
+            /*digit=*/theme.selectedDigit,
+            /*underline=*/hovered && theme.hoverUnderline,
+        };
+    }
+    if (hovered) {
+        const bool hasBorder = theme.hoverBorderStyle != PopupBorderStyle::none;
+        return {
+            /*fill=*/theme.hoverFill,
+            /*hasFill=*/true,
+            /*border=*/hasBorder ? theme.hoverBorder : PopupColor{0, 0, 0, 0},
+            /*borderStyle=*/theme.hoverBorderStyle,
+            /*borderWidth=*/hasBorder ? 2.0f : 0.0f,
+            /*text=*/theme.hoverInk,
+            /*digit=*/theme.hoverDigit,
+            /*underline=*/theme.hoverUnderline,
+        };
+    }
+    return {
+        /*fill=*/theme.cardFill,
+        /*hasFill=*/false,
+        /*border=*/{0, 0, 0, 0},
+        /*borderStyle=*/PopupBorderStyle::none,
+        /*borderWidth=*/0.0f,
+        /*text=*/theme.ink,
+        /*digit=*/theme.muted,
+        /*underline=*/false,
     };
 }
 
