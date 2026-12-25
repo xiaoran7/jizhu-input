@@ -804,7 +804,7 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_OEM_COMMA);
     assert(popup().empty() && first.contents() == L"，你好" + beforeMove);
     const auto afterMove = first.contents();
-    for (WPARAM key : {VK_SPACE, VK_BACK, VK_RETURN, WPARAM('1')}) {
+    for (WPARAM key : std::initializer_list<WPARAM>{VK_SPACE, VK_BACK, VK_RETURN, '1'}) {
         SendMessage(first.field, EM_SETSEL, afterMove.size(), afterMove.size());
         type("SHIJIE");
         SendMessage(first.field, EM_SETSEL, 0, 0);
@@ -1481,7 +1481,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(SetKeyboardState(state));
     assert(popup().empty());
     // A complete mouse click or wheel event while Shift is held (without changing selection or focus)
-    // must cancel Shift tap via the thread-local WH_MOUSE hook even when buttons are released before Shift up.
+    // must cancel Shift tap via the thread-local WH_GETMESSAGE hook even when buttons are released before Shift up.
     auto pumpMouse = [&](int expected) {
         MSG msg{};
         int seen = 0;

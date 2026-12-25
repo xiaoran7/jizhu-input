@@ -648,7 +648,7 @@ void testComposerEnglishRanking() {
     assert(composer.setEnglishMode(true));
 
     auto type = [&](std::string_view letters) {
-        composer.clear(false);
+        composer.clear();
         for (char c : letters) assert(composer.key(c));
         return composer.view();
     };
