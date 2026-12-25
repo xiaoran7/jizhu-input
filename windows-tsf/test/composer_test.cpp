@@ -1534,6 +1534,7 @@ int wmain(int argc, wchar_t** argv) {
     press('H');
     releaseShift(VK_SHIFT, false);
     type("ELLO");
+    assert(popup().find(L"2 纠错") == std::wstring::npos);
     press(VK_OEM_COMMA);
     caps(true);
     type("AI");
@@ -1545,6 +1546,7 @@ int wmain(int argc, wchar_t** argv) {
     type("DON");
     press(VK_OEM_7);
     type("T");
+    assert(popup().find(L"2 纠错") == std::wstring::npos);
     press(VK_OEM_MINUS);
     press(VK_OEM_PLUS);
     shift(true);
@@ -1561,6 +1563,16 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_SPACE);
     assert(first.contents().ends_with(L"nihao Hello,AIs.don't-=!\"[]pinyinhe "));
     assert(fs::file_size(typing) == bytes);
+    caps(true);
+    type("HELLO");
+    assert(popup().find(L"2 纠错") == std::wstring::npos);
+    press(VK_ESCAPE);
+    type("DON");
+    press(VK_OEM_7);
+    type("T");
+    assert(popup().find(L"2 纠错") == std::wstring::npos);
+    press(VK_ESCAPE);
+    caps(false);
     toggle(false);
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"he ，"));
