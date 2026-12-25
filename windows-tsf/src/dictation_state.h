@@ -1,11 +1,13 @@
 #pragma once
 
+#include "../../windows-voice/dictation_error.h"
+
 #include <algorithm>
-#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace jizhu {
 
@@ -15,39 +17,14 @@ constexpr bool dictationPhaseVisible(DictationPhase phase) noexcept {
     return phase != DictationPhase::saving && phase != DictationPhase::error;
 }
 
-inline bool parseSessionId(std::string_view token, std::uint64_t& out) {
-    if (token.empty()) return false;
-    std::uint64_t value = 0;
-    const auto* begin = token.data();
-    const auto* end = begin + token.size();
-    auto [ptr, ec] = std::from_chars(begin, end, value);
-    if (ec != std::errc{} || ptr != end || value == 0) return false;
-    out = value;
-    return true;
+using WorkerReply = voice::WorkerReply;
+
+inline bool parseSessionId(std::string_view token, std::uint64_t& out) noexcept {
+    return voice::parseSessionId(token, out);
 }
 
-struct WorkerReply {
-    std::string_view verb;
-    std::uint64_t id = 0;
-    std::string_view payload;
-    bool fatal = false;
-};
-
-inline bool parseReply(std::string_view line, WorkerReply& out) {
-    if (line.starts_with("jizhu-windows-voice:") || line.starts_with("fatal ")) {
-        out = {line, 0, {}, true};
-        return true;
-    }
-    const auto sp1 = line.find(' ');
-    if (sp1 == std::string_view::npos) return false;
-    const auto verb = line.substr(0, sp1);
-    const auto rest = line.substr(sp1 + 1);
-    const auto sp2 = rest.find(' ');
-    const auto idToken = sp2 == std::string_view::npos ? rest : rest.substr(0, sp2);
-    std::uint64_t id = 0;
-    if (!parseSessionId(idToken, id)) return false;
-    out = {verb, id, sp2 == std::string_view::npos ? std::string_view{} : rest.substr(sp2 + 1), false};
-    return true;
+inline bool parseReply(std::string_view line, WorkerReply& out) noexcept {
+    return voice::parseWorkerReply(line, out);
 }
 
 enum class DictationErrorKind {
@@ -60,6 +37,13 @@ enum class DictationErrorKind {
 template <typename OnDraft, typename OnSaved, typename OnError>
 bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uint64_t session,
                             bool& reusedWorker, OnDraft&& onDraft, OnSaved&& onSaved, OnError&& onError) {
+    auto reportError = [&](DictationErrorKind kind, voice::ErrorCode code) {
+        if constexpr (std::is_invocable_v<OnError&, DictationErrorKind, voice::ErrorCode>) {
+            onError(kind, code);
+        } else {
+            onError(kind);
+        }
+    };
     bool visibleChanged = false;
     std::size_t end = 0;
     while ((end = buffer.find('\n')) != std::string::npos) {
@@ -69,13 +53,13 @@ bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uin
         WorkerReply reply;
         if (!parseReply(line, reply)) continue;
         if (reply.fatal) {
-            onError(DictationErrorKind::fatal);
+            reportError(DictationErrorKind::fatal, reply.error);
             return false;
         }
         if (reply.id != session) continue;
         if (phase == DictationPhase::saving) {
             if (reply.verb == "saved") onSaved();
-            else onError(DictationErrorKind::saveFailed);
+            else reportError(DictationErrorKind::saveFailed, reply.error);
             return false;
         }
         if (reply.verb == "ready") {
@@ -90,8 +74,8 @@ bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uin
             if (isFinal) phase = DictationPhase::editing;
             visibleChanged = true;
         } else if (reply.verb == "error") {
-            const bool empty = reply.payload.find("empty recognition result") != std::string_view::npos;
-            onError(empty ? DictationErrorKind::emptyRecognition : DictationErrorKind::workerFailed);
+            const bool empty = reply.error == voice::ErrorCode::empty_speech;
+            reportError(empty ? DictationErrorKind::emptyRecognition : DictationErrorKind::workerFailed, reply.error);
             return false;
         }
     }

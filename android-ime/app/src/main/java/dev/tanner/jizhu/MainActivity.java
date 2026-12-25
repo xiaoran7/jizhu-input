@@ -34,6 +34,7 @@ import android.widget.TextView;
 
 public final class MainActivity extends Activity {
     static final String EXTRA_MIC_RECOVERY = "mic_recovery";
+    static final String EXTRA_REQUEST_MICROPHONE = "request_microphone";
     private static final int REQUEST_RECORD_AUDIO = 1;
     private static final String PREF_MIC_REQUESTED = "mic_permission_requested";
 
@@ -115,6 +116,25 @@ public final class MainActivity extends Activity {
             micRecoveryHighlight = true;
             scroll.post(() -> scroll.smoothScrollTo(0, trialPanelView.getTop()));
         }
+        if (intent.getBooleanExtra(EXTRA_REQUEST_MICROPHONE, false)) {
+            requestMicrophonePermission();
+        }
+    }
+
+    private void requestMicrophonePermission() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            updateMicrophoneState();
+            return;
+        }
+        boolean hasRequested = preferences.getBoolean(PREF_MIC_REQUESTED, false);
+        boolean showRationale = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
+        if (SetupState.MicPermission.evaluate(false, hasRequested, showRationale)
+                == SetupState.MicPermission.Mode.PERMANENTLY_DENIED) {
+            openAppPermissionSettings();
+            return;
+        }
+        preferences.edit().putBoolean(PREF_MIC_REQUESTED, true).apply();
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
     }
 
     private View header() {
