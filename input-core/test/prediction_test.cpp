@@ -561,6 +561,161 @@ void testComposerNoLearning() {
     assert(composer.view().candidates[0] == "机杼");
 }
 
+void testEnglishCaseAndMode() {
+    // Direct unit tests for englishCase(): require >= 2 uppercase ASCII letters and 0 lowercase letters for caps.
+    assert(jizhu::englishCase("I'", "i'm") == "I'm");
+    assert(jizhu::englishCase("I'", "i'll") == "I'll");
+    assert(jizhu::englishCase("I'", "i've") == "I've");
+    assert(jizhu::englishCase("I'", "i'd") == "I'd");
+    assert(jizhu::englishCase("I'M", "i'm") == "I'M");
+    assert(jizhu::englishCase("I'L", "i'll") == "I'LL");
+    assert(jizhu::englishCase("HE'", "he's") == "HE'S");
+    assert(jizhu::englishCase("DON'T", "don't") == "DON'T");
+    assert(jizhu::englishCase("DON'", "don't") == "DON'T");
+    assert(jizhu::englishCase("WROLD", "world") == "WORLD");
+    assert(jizhu::englishCase("OK", "okay") == "OKAY");
+    assert(jizhu::englishCase("OK", "ok") == "OK");
+    assert(jizhu::englishCase("O'", "o'clock") == "O'clock");
+    assert(jizhu::englishCase("''", "i'm") == "i'm");
+    assert(jizhu::englishCase("''", "word") == "word");
+    assert(jizhu::englishCase("Hel", "hello") == "Hello");
+    assert(jizhu::englishCase("he", "HelpDesk") == "HelpDesk");
+    assert(jizhu::englishCase("I", "i'm") == "I'm");
+
+    // Cross-platform Composer English mode regression tests via FakeRime.
+void testComposerEnglishRanking() {
+    jizhu::Spellings spellings;
+    FakeRime::reset();
+    RimeApi api = FakeRime::makeApi();
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(composer.setEnglishMode(true));
+
+    auto type = [&](std::string_view letters) {
+        composer.clear();
+        for (char letter : letters) assert(composer.key(letter));
+        return composer.view();
+    };
+
+    // Single uppercase + apostrophe ("I'") suggests mixed-case contractions, not all-caps.
+    auto view = type("I'");
+    assert(view.candidates == (std::vector<std::string>{"I'", "I'm", "I'll", "I've", "I'd"}));
+    assert(view.hint == "2 补全 I'm");
+    assert(composer.select(1) && composer.takeCommit() == "I'm");
+    assert(composer.selection().spelling == "i'm");
+
+    // Two or more uppercase letters with apostrophe or typo still trigger all-caps mode.
+    view = type("I'L");
+    assert(view.candidates.size() >= 2 && view.candidates[0] == "I'L" && view.candidates[1] == "I'LL");
+    assert(composer.select(1) && composer.takeCommit() == "I'LL");
+
+    view = type("I'M");
+    assert(!view.candidates.empty() && view.candidates[0] == "I'M");
+
+    view = type("DON'");
+    assert(view.candidates.size() >= 2 && view.candidates[0] == "DON'" && view.candidates[1] == "DON'T");
+    assert(composer.select(1) && composer.takeCommit() == "DON'T");
+
+    view = type("DON'T");
+    assert(!view.candidates.empty() && view.candidates[0] == "DON'T");
+
+    view = type("WROLD");
+    assert(view.candidates.size() >= 2 && view.candidates[1] == "WORLD");
+    assert(view.hint == "2 纠错 WORLD");
+
+    view = type("OK");
+    assert(view.candidates.size() >= 2 && view.candidates[0] == "OK" && view.candidates[1] == "OKAY");
+
+    // Title-case and single uppercase + apostrophe ("O'") preserve mixed case.
+    view = type("Hel");
+    assert(view.candidates.size() >= 3 && view.candidates[0] == "Hel" && view.candidates[1] == "Hello" &&
+           view.candidates[2] == "Help");
+
+    composer.setHabits({{"o'clock", "english", "o'clock"}, {"HelpDesk", "english", "helpdesk"}});
+    view = type("O'");
+    assert(view.candidates.size() >= 2 && view.candidates[0] == "O'" && view.candidates[1] == "O'clock");
+
+    view = type("he");
+    assert(view.candidates.size() >= 2 && view.candidates[0] == "he" && view.candidates[1] == "HelpDesk");
+        for (char c : letters) assert(composer.key(c));
+        return composer.view();
+    };
+
+    // Common-tier exact prefix completions rank ahead of 1-edit typo corrections in slot 2.
+    for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"stat", "state"},
+             {"mar", "market"},
+             {"form", "former"},
+             {"cand", "candidate"},
+             {"Stat", "State"},
+             {"CAND", "CANDIDATE"},
+             {"Breakf", "Breakfast"}}) {
+        auto v = type(input);
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[0] == input);
+        assert(v.candidates[1] == expected);
+        assert(v.hint == std::string("2 补全 ") + expected);
+    }
+
+    // Rare-prefix typos keep priority 1-edit corrections in slot 2 ahead of tail-tier prefix words.
+    for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"teh", "the"},
+             {"WROLD", "WORLD"},
+             {"helo", "hello"},
+             {"restuarant", "restaurant"},
+             {"delivry", "delivery"},
+             {"xreakfast", "breakfast"},
+             {"APPOINTMNET", "APPOINTMENT"}}) {
+        auto v = type(input);
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[0] == input);
+        assert(v.candidates[1] == expected);
+        assert(v.hint == std::string("2 纠错 ") + expected);
+    }
+
+    // Tail-tier exact prefix matches still appear after priority typo corrections.
+    {
+        auto v = type("teh");
+        assert(std::find(v.candidates.begin(), v.candidates.end(), "tehran") != v.candidates.end());
+        auto tailOnly = type("tehr");
+        assert(tailOnly.candidates.size() >= 2);
+        assert(tailOnly.candidates[1] == "tehran");
+        assert(tailOnly.hint == "2 补全 tehran");
+    }
+
+    // Apostrophe inputs preserve priority completions and corrections without out-of-bounds scans.
+    {
+        auto v = type("don'");
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[1] == "don't");
+        assert(v.hint == "2 补全 don't");
+        auto typo = type("don'x");
+        assert(typo.candidates.size() >= 2);
+        assert(typo.candidates[1] == "don't");
+        assert(typo.hint == "2 纠错 don't");
+    }
+
+    // Personal English habits stay ahead of dictionary candidates and respect setNoLearning(true).
+    composer.setHabits({{"StatHub", "english", "stathub"}});
+    {
+        auto v = type("stat");
+        assert(v.candidates.size() >= 3);
+        assert(v.candidates[1] == "StatHub");
+        assert(v.candidates[2] == "state");
+        assert(v.hint == "2 补全 StatHub");
+    }
+    assert(composer.setNoLearning(true));
+    {
+        auto v = type("stat");
+        assert(v.candidates.size() >= 2);
+        assert(v.candidates[1] == "state");
+        assert(v.hint == "2 补全 state");
+        assert(std::find(v.candidates.begin(), v.candidates.end(), "StatHub") == v.candidates.end());
+    }
+    assert(composer.setNoLearning(false));
+    composer.setHabits({});
+}
+
 #ifdef _WIN32
 // The Windows test build places librime and the shared dictionaries next to this executable.
 void testComposer(const std::filesystem::path& folder) {
@@ -591,6 +746,11 @@ void testComposer(const std::filesystem::path& folder) {
         assert(composer.view().hint == "2 纠错 WORLD");
         assert(composer.select(1) && composer.takeCommit() == "WORLD");
         assert(composer.selection().spelling == "world");
+        words = type("I'");
+        assert(words == (std::vector<std::string>{"I'", "I'm", "I'll", "I've", "I'd"}));
+        assert(composer.view().hint == "2 补全 I'm");
+        assert(composer.select(1) && composer.takeCommit() == "I'm");
+        assert(composer.selection().spelling == "i'm");
         assert(type("helo").at(1) == "hello");
         assert(composer.select(0, jizhu::Confirm::space) && composer.takeCommit() == "helo ");
         for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
@@ -659,6 +819,8 @@ int main(int argc, char** argv) {
     testHistoryPredict();
     testSpellingsCorrection();
     testComposerNoLearning();
+    testEnglishCaseAndMode();
+    testComposerEnglishRanking();
 #ifdef _WIN32
     testComposer(std::filesystem::absolute(argv[0]).parent_path());
 #endif
