@@ -30,8 +30,6 @@ final class Symbols {
     }
 
     private static final int PAGE_SIZE = 20;
-    private static final int ACTION = 0xffd5dae5;
-    private static final int BLUE = 0xff286bff;
     private final Ui ui;
     final LinearLayout root;
     private final Button[] tabs = new Button[Category.values().length];
@@ -68,7 +66,7 @@ final class Symbols {
             var line = ui.row();
             grid.addView(line, new LinearLayout.LayoutParams(-1, 0, 1));
             for (int col = 0; col < 4; col++) {
-                var key = ui.imeAutoSizeButton("", 0xfaffffff, 21, cellHeightDp, v -> {
+                var key = ui.imeAutoSizeButton("", ui.palette.key, 21, cellHeightDp, v -> {
                     insert.accept(((Button) v).getText().toString());
                     if (!locked) close.run();
                 });
@@ -79,16 +77,15 @@ final class Symbols {
         }
         var actions = ui.column();
         body.addView(actions, new LinearLayout.LayoutParams(0, -1, 1));
-        lock = ui.imeButton("", ACTION, 18, actionHeightDp, v -> {
+        lock = ui.imeButton("", ui.palette.action, 18, actionHeightDp, v -> {
             locked = !locked;
             render();
         });
-        previous = ui.imeAutoSizeButton("︿", ACTION, 19, actionHeightDp, v -> { page--; render(); });
-        next = ui.imeAutoSizeButton("﹀", ACTION, 19, actionHeightDp, v -> { page++; render(); });
+        previous = ui.imeAutoSizeButton("︿", ui.palette.action, 19, actionHeightDp, v -> { page--; render(); });
+        next = ui.imeAutoSizeButton("﹀", ui.palette.action, 19, actionHeightDp, v -> { page++; render(); });
         previous.setContentDescription("上一页符号");
         next.setContentDescription("下一页符号");
-        var back = ui.imeAutoSizeButton("返回", BLUE, 16, actionHeightDp, v -> close.run());
-        back.setTextColor(0xffffffff);
+        var back = ui.imeAutoSizeButton("返回", ui.palette.shiftActive, 16, actionHeightDp, v -> close.run());
         for (Button key : new Button[]{lock, previous, next, back}) actions.addView(key, cell(-1, 0));
     }
 
@@ -107,7 +104,7 @@ final class Symbols {
     private void show(Category item) {
         category = item;
         page = 0;
-        for (Button tab : tabs) ui.setButtonColor(tab, tab == tabs[item.ordinal()] ? 0xffffffff : 0);
+        for (Button tab : tabs) ui.setButtonColor(tab, tab == tabs[item.ordinal()] ? ui.palette.symbolTabActive : 0);
         scroll.post(() -> {
             var tab = tabs[item.ordinal()];
             scroll.scrollTo(tab.getLeft() - (scroll.getWidth() - tab.getWidth()) / 2, 0);
@@ -116,9 +113,10 @@ final class Symbols {
     }
 
     private void render() {
-        ui.keyIcon(lock, locked ? R.drawable.ic_locked : R.drawable.ic_unlocked, 0);
+        ui.keyIcon(lock, locked ? R.drawable.ic_locked : R.drawable.ic_unlocked,
+                locked ? ui.palette.onShiftActive : ui.palette.text);
         lock.setContentDescription(locked ? "解除符号锁定" : "锁定符号面板");
-        ui.setButtonColor(lock, locked ? BLUE : ACTION);
+        ui.setButtonColor(lock, locked ? ui.palette.shiftActive : ui.palette.action);
         for (int i = 0; i < PAGE_SIZE; i++) {
             int index = page * PAGE_SIZE + i;
             keys[i].setVisibility(index < category.keys.length ? View.VISIBLE : View.INVISIBLE);
