@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#include <optional>
 
 namespace {
 using jizhu::guid_string;
@@ -315,10 +316,15 @@ private:
     }
 
     // A layout change only moves the popup. A different selection cancels the old composition.
-    bool check_selection(TfEditCookie cookie, RECT* caret, RECT* screen = nullptr, bool* caret_clipped = nullptr) {
+    bool check_selection(TfEditCookie cookie, RECT* caret, RECT* screen = nullptr, bool* caret_clipped = nullptr,
+                         std::optional<Selection>* moved = nullptr) {
+        if (moved) moved->reset();
         Selection position;
         if (!input_allowed(context_, cookie, caret, &position, screen, caret_clipped)) return false;
-        if (editor_->composing() && position != selection_) return false;
+        if (editor_->composing() && position != selection_) {
+            if (moved) *moved = position;
+            return false;
+        }
         selection_ = position;
         return true;
     }
@@ -406,10 +412,13 @@ private:
         }
         bool handled = false;
         HRESULT result = edit(context, test ? TF_ES_READ : TF_ES_READWRITE, [&](TfEditCookie cookie) -> HRESULT {
+            std::optional<Selection> moved;
             if (!check_selection(cookie, test ? nullptr : &editor_->caret, test ? nullptr : &editor_->screen,
-                                 test ? nullptr : &editor_->caret_clipped)) {
+                                 test ? nullptr : &editor_->caret_clipped, &moved)) {
                 editor_->reset();
-                return S_FALSE;
+                if (!moved) return S_FALSE;
+                selection_ = *moved;
+                if (!editor_->accepts(key)) return S_FALSE;
             }
             if (test) return S_OK;
             // Retry the pending word before starting another composition in this field.
