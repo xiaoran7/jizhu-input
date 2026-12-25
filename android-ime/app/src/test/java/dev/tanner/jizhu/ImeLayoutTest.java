@@ -172,10 +172,39 @@ public class ImeLayoutTest {
     }
 
     @Test public void controlRowKeepsRoomForSpaceGestures() {
+        assertEquals(10.0f, ImeLayout.controlRowTotalWeight(false), 0.0001f);
+        assertEquals(8.7f, ImeLayout.controlRowTotalWeight(true), 0.0001f);
+
+        float minWidth = ImeLayout.row2LetterWidthDp(360);
         float space = ImeLayout.controlKeyWidthDp(360, false, ImeLayout.SPACE_KEY_WEIGHT);
-        assertTrue(space > 2 * ImeLayout.row2LetterWidthDp(360));
-        assertTrue(ImeLayout.controlKeyWidthDp(360, false, ImeLayout.DREAM_KEY_WEIGHT)
-                >= ImeLayout.row2LetterWidthDp(360));
+        assertTrue("non-direct spacebar must be at least 95dp on 360dp screens", space >= 95.0f);
+        assertEquals(97.2f, space, 0.01f);
+
+        float[] nonDirectWeights = {
+                ImeLayout.SYMBOLS_KEY_WEIGHT,
+                ImeLayout.COMMA_KEY_WEIGHT,
+                ImeLayout.SPACE_KEY_WEIGHT,
+                ImeLayout.PERIOD_KEY_WEIGHT,
+                ImeLayout.LANG_KEY_WEIGHT,
+                ImeLayout.ENTER_KEY_WEIGHT
+        };
+        for (float weight : nonDirectWeights) {
+            assertTrue("non-direct control key weight " + weight + " must be >= " + minWidth + "dp",
+                    ImeLayout.controlKeyWidthDp(360, false, weight) >= minWidth);
+        }
+
+        float[] directWeights = {
+                ImeLayout.SYMBOLS_KEY_WEIGHT,
+                ImeLayout.COMMA_KEY_WEIGHT,
+                ImeLayout.SPACE_KEY_WEIGHT,
+                ImeLayout.PERIOD_KEY_WEIGHT,
+                ImeLayout.ENTER_KEY_WEIGHT
+        };
+        for (float weight : directWeights) {
+            assertTrue("direct control key weight " + weight + " must be >= " + minWidth + "dp",
+                    ImeLayout.controlKeyWidthDp(360, true, weight) >= minWidth);
+        }
+
         assertTrue(ImeLayout.controlKeyWidthDp(360, true, ImeLayout.SPACE_KEY_WEIGHT) > space);
     }
 
