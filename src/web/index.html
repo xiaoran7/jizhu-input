@@ -33,18 +33,18 @@
     <p id="status" role="status" aria-live="polite" hidden></p>
     <div id="dashboard" hidden>
       <div class="summary"><span id="summary"></span><time id="date"></time></div>
-      <h2>强化词</h2>
+      <h2 id="habits-heading" tabindex="-1">强化词</h2>
       <div id="undo-banner" class="undo-banner" role="status" aria-live="polite" hidden>
         <span id="undo-text"></span>
         <button type="button" id="undo-btn">撤销</button>
       </div>
       <table aria-label="强化词">
-        <thead><tr><th>输入</th><th>候选</th><th>确认次数</th><th aria-label="操作"></th></tr></thead>
+        <thead><tr><th scope="col">输入</th><th scope="col">候选</th><th scope="col">确认次数</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
         <tbody id="habits"></tbody>
       </table>
-      <h2>设备</h2>
+      <h2 id="devices-heading" tabindex="-1">设备</h2>
       <table aria-label="设备">
-        <thead><tr><th>设备</th><th>最近联系</th><th>接收强化词</th></tr></thead>
+        <thead><tr><th scope="col">设备</th><th scope="col">最近联系</th><th scope="col">接收强化词</th></tr></thead>
         <tbody id="devices"></tbody>
       </table>
     </div>

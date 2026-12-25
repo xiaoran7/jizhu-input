@@ -267,9 +267,11 @@ private:
         choices_.push_back({{raw_, "english", raw_}, -1});
         if (raw_.size() > 64) return;
         const auto lower = lowerEnglish(raw_);
+        bool exactKnown = false;
         auto offer = [&](std::string_view spelling, std::string_view word, bool correction) {
             const bool prefix = spelling.substr(0, lower.size()) == lower;
             if (correction ? prefix || !oneEdit(lower, spelling) : !prefix) return;
+            if (!correction && spelling == lower) exactKnown = true;
             auto text = englishCase(raw_, std::string(word));
             for (const auto& choice : choices_) {
                 if (choice.value.text == text) return;
@@ -317,14 +319,14 @@ private:
             if (choices_.size() == pageSize) return;
         }
         // 3. Single-edit typo corrections from personal habits and priority completions.
-        if (lower.size() >= 3) {
+        if (!exactKnown && lower.size() >= 3) {
             offerPriority(true);
             if (choices_.size() == pageSize) return;
         }
         if (hasApostrophe) return;
         // 4. Exact prefix matches from the remaining tail slice of englishByFirst.
         scan(tailFirst, false, false);
-        if (lower.size() < 3 || choices_.size() == pageSize) return;
+        if (exactKnown || lower.size() < 3 || choices_.size() == pageSize) return;
         // 5. Single-edit typo corrections from englishByFirst and englishByLast.
         scan(first, true, false);
         scan(englishByLast[lower.back() - 'a'], true, true);

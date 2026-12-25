@@ -98,6 +98,15 @@ final class DictationState {
                 || policyChanged;
     }
 
+    static boolean shouldPreserveOnUiModeConfigRestart(boolean uiModeOnlyConfigChange, boolean restarting,
+                                                       boolean direct, boolean policyChanged) {
+        return uiModeOnlyConfigChange && restarting && !direct && !policyChanged;
+    }
+
+    static boolean shouldPreserveOnFinishInputView(boolean uiModeOnlyConfigChange, boolean finishingInput) {
+        return uiModeOnlyConfigChange && !finishingInput;
+    }
+
     static FinishViewAction finishViewAction(boolean finishingInput, boolean hasRecording, boolean hasTranscript) {
         if (finishingInput) return FinishViewAction.CANCEL_ALL;
         if (hasRecording) return FinishViewAction.STOP_RECORDING;
