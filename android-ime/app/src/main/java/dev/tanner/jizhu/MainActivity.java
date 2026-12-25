@@ -351,40 +351,29 @@ public final class MainActivity extends Activity {
             syncBanner.setVisibility(View.GONE);
             return;
         }
-        int pending = status.pendingCount();
+        String message = JizhuEventReporter.formatSyncBanner(status);
         switch (status.state()) {
-            case PAUSED_AUTH -> {
+            case PAUSED_AUTH, PAUSED_ERROR -> {
                 syncBanner.setBackground(ui.surface(ui.palette.statusErrorBg, 12, 1, ui.palette.statusError));
                 syncBannerText.setTextColor(ui.palette.statusError);
-                String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
-                syncBannerText.setText("上传已暂停：认证失败" + code + "，待上传 " + pending + " 条。请更新访问令牌后保存或重试。");
-                syncRetryButton.setText("重试上传");
-                syncRetryButton.setVisibility(View.VISIBLE);
-                syncBanner.setVisibility(View.VISIBLE);
-            }
-            case PAUSED_ERROR -> {
-                syncBanner.setBackground(ui.surface(ui.palette.statusErrorBg, 12, 1, ui.palette.statusError));
-                syncBannerText.setTextColor(ui.palette.statusError);
-                String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
-                syncBannerText.setText("上传已暂停：" + status.reason() + code + "，待上传 " + pending + " 条。");
-                syncRetryButton.setText("重试上传");
+                syncBannerText.setText(message);
+                syncRetryButton.setText(JizhuEventReporter.retryButtonLabel(status));
                 syncRetryButton.setVisibility(View.VISIBLE);
                 syncBanner.setVisibility(View.VISIBLE);
             }
             case RETRYING -> {
                 syncBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12, 1, ui.palette.statusWarn));
                 syncBannerText.setTextColor(ui.palette.statusWarn);
-                String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
-                syncBannerText.setText(status.reason() + code + "，待上传 " + pending + " 条。");
-                syncRetryButton.setText("立即重试");
+                syncBannerText.setText(message);
+                syncRetryButton.setText(JizhuEventReporter.retryButtonLabel(status));
                 syncRetryButton.setVisibility(View.VISIBLE);
                 syncBanner.setVisibility(View.VISIBLE);
             }
             case IDLE -> {
-                if (pending > 0) {
+                if (!message.isEmpty()) {
                     syncBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12));
                     syncBannerText.setTextColor(ui.palette.muted);
-                    syncBannerText.setText("待上传 " + pending + " 条记录");
+                    syncBannerText.setText(message);
                     syncRetryButton.setVisibility(View.GONE);
                     syncBanner.setVisibility(View.VISIBLE);
                 } else {

@@ -204,4 +204,93 @@ public class SyncHealthTest {
         assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, tooLarge.state());
         assertEquals(200, tooLarge.httpCode());
     }
+
+    @Test public void dreamOnlyModeReportsRetryingPausedAuthAndPausedErrorInsteadOfDisabled() {
+        var dreamOnly = new JizhuEventReporter.Settings("https://sync.example.com", "secret-token",
+                false, false, false, true);
+        var disabledUpload = new JizhuEventReporter.SyncStatus(
+                JizhuEventReporter.SyncStatus.State.DISABLED, 0, "", 0, JizhuEventReporter.SyncStatus.Scope.NONE);
+
+        var idle = JizhuEventReporter.combineSyncStatus(dreamOnly, disabledUpload,
+                JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.ok(DreamHabits.EMPTY)));
+        assertEquals(JizhuEventReporter.SyncStatus.State.IDLE, idle.state());
+        assertEquals("", JizhuEventReporter.formatSyncBanner(idle));
+
+        var retrying503 = JizhuEventReporter.combineSyncStatus(dreamOnly, disabledUpload,
+                JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.transientError(503)));
+        assertEquals(JizhuEventReporter.SyncStatus.State.RETRYING, retrying503.state());
+        assertEquals(503, retrying503.httpCode());
+        assertEquals(JizhuEventReporter.SyncStatus.Scope.DREAM, retrying503.scope());
+        String retryingCopy = JizhuEventReporter.formatSyncBanner(retrying503);
+        assertTrue(retryingCopy.contains("梦游"));
+        assertTrue(retryingCopy.contains("HTTP 503"));
+        assertFalse(retryingCopy.contains("待上传"));
+        assertEquals("立即重试", JizhuEventReporter.retryButtonLabel(retrying503));
+
+        var retryingNet = JizhuEventReporter.combineSyncStatus(dreamOnly, disabledUpload,
+                JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.transientError(0)));
+        assertEquals(JizhuEventReporter.SyncStatus.State.RETRYING, retryingNet.state());
+        assertEquals(0, retryingNet.httpCode());
+        assertFalse(JizhuEventReporter.formatSyncBanner(retryingNet).contains("HTTP "));
+
+        var pausedAuth = JizhuEventReporter.combineSyncStatus(dreamOnly, disabledUpload,
+                JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.authError(401)));
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_AUTH, pausedAuth.state());
+        assertEquals(401, pausedAuth.httpCode());
+        assertEquals(JizhuEventReporter.SyncStatus.Scope.DREAM, pausedAuth.scope());
+        String authCopy = JizhuEventReporter.formatSyncBanner(pausedAuth);
+        assertTrue(authCopy.contains("梦游拉取已暂停"));
+        assertTrue(authCopy.contains("HTTP 401"));
+        assertFalse(authCopy.contains("secret-token"));
+        assertEquals("重试拉取", JizhuEventReporter.retryButtonLabel(pausedAuth));
+
+        var paused404 = JizhuEventReporter.combineSyncStatus(dreamOnly, disabledUpload,
+                JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.permanentError(404)));
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_ERROR, paused404.state());
+        assertEquals(404, paused404.httpCode());
+        assertEquals(JizhuEventReporter.SyncStatus.Scope.DREAM, paused404.scope());
+        assertTrue(JizhuEventReporter.formatSyncBanner(paused404).contains("HTTP 404"));
+        assertEquals("重试拉取", JizhuEventReporter.retryButtonLabel(paused404));
+
+        var pausedMalformed = JizhuEventReporter.combineSyncStatus(dreamOnly, disabledUpload,
+                JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.permanentError(200)));
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_ERROR, pausedMalformed.state());
+        assertEquals(200, pausedMalformed.httpCode());
+        assertTrue(JizhuEventReporter.formatSyncBanner(pausedMalformed).contains("HTTP 200"));
+
+        var allOff = new JizhuEventReporter.Settings("https://sync.example.com", "secret-token",
+                false, false, false, false);
+        var disabled = JizhuEventReporter.combineSyncStatus(allOff, disabledUpload, pausedAuth);
+        assertEquals(JizhuEventReporter.SyncStatus.State.DISABLED, disabled.state());
+        assertEquals("", JizhuEventReporter.formatSyncBanner(disabled));
+    }
+
+    @Test public void combineSyncStatusHandlesUploadOnlyAndCombinedFailures() {
+        var bothEnabled = new JizhuEventReporter.Settings("https://sync.example.com", "secret-token",
+                true, false, false, true);
+        var uploadRetrying = new JizhuEventReporter.SyncStatus(
+                JizhuEventReporter.SyncStatus.State.RETRYING, 503, "服务端暂时不可用，将自动重试",
+                4, JizhuEventReporter.SyncStatus.Scope.UPLOAD);
+        var dreamIdle = new JizhuEventReporter.SyncStatus(
+                JizhuEventReporter.SyncStatus.State.IDLE, 0, "", 0, JizhuEventReporter.SyncStatus.Scope.NONE);
+
+        var uploadOnly = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadRetrying, dreamIdle);
+        assertEquals(JizhuEventReporter.SyncStatus.State.RETRYING, uploadOnly.state());
+        assertEquals(JizhuEventReporter.SyncStatus.Scope.UPLOAD, uploadOnly.scope());
+        assertEquals(4, uploadOnly.pendingCount());
+        assertTrue(JizhuEventReporter.formatSyncBanner(uploadOnly).contains("待上传 4 条"));
+
+        // Combined failure prioritizes PAUSED_AUTH over RETRYING and preserves pending count.
+        var dreamAuth = JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.authError(403));
+        var combined = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadRetrying, dreamAuth);
+        assertEquals(JizhuEventReporter.SyncStatus.State.PAUSED_AUTH, combined.state());
+        assertEquals(403, combined.httpCode());
+        assertEquals(4, combined.pendingCount());
+        assertEquals(JizhuEventReporter.SyncStatus.Scope.BOTH, combined.scope());
+        String combinedCopy = JizhuEventReporter.formatSyncBanner(combined);
+        assertTrue(combinedCopy.contains("同步与梦游拉取已暂停"));
+        assertTrue(combinedCopy.contains("HTTP 403"));
+        assertTrue(combinedCopy.contains("待上传 4 条"));
+        assertEquals("立即重试", JizhuEventReporter.retryButtonLabel(combined));
+    }
 }
