@@ -28,7 +28,13 @@ inline std::string lowerEnglish(std::string word) {
 }
 
 inline std::string englishCase(std::string_view input, std::string word) {
-    const bool caps = input.size() > 1 && input.find_first_of("abcdefghijklmnopqrstuvwxyz") == input.npos;
+    size_t upper = 0;
+    bool hasLower = false;
+    for (char c : input) {
+        if (c >= 'A' && c <= 'Z') ++upper;
+        else if (c >= 'a' && c <= 'z') hasLower = true;
+    }
+    const bool caps = upper >= 2 && !hasLower;
     for (size_t i = 0; i < word.size(); ++i) {
         if (caps || (i < input.size() && input[i] >= 'A' && input[i] <= 'Z')) {
             if (word[i] >= 'a' && word[i] <= 'z') word[i] -= 'a' - 'A';
