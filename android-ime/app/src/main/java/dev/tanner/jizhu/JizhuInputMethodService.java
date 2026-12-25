@@ -577,10 +577,10 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (!key.isEnabled()) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            boolean canSlide = engineVersion != null && state.active() && pending.isEmpty();
-            KeyTouch.SpaceDownAction down = spaceKeyState.onDown(canSlide);
+            KeyTouch.SpaceDownAction down = spaceKeyState.onDown(
+                    () -> settleBeforeKeyDown(key),
+                    () -> engineVersion != null && state.active() && pending.isEmpty());
             if (down == KeyTouch.SpaceDownAction.NONE) return true;
-            settleBeforeKeyDown(key);
             key.drawableHotspotChanged(event.getX(), event.getY());
             key.setPressed(true);
             key.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);

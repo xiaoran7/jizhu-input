@@ -1,5 +1,7 @@
 package dev.tanner.jizhu;
 
+import java.util.function.BooleanSupplier;
+
 final class KeyTouch {
     static final long BACKSPACE_INITIAL_DELAY_MS = 300L;
     static final long BACKSPACE_REPEAT_INTERVAL_MS = 65L;
@@ -232,6 +234,12 @@ final class KeyTouch {
             }
             mode = Mode.SLIDING;
             return SpaceDownAction.START_SLIDE;
+        }
+
+        SpaceDownAction onDown(Runnable settleBeforeDown, BooleanSupplier canSlide) {
+            if (mode != Mode.IDLE) return SpaceDownAction.NONE;
+            if (settleBeforeDown != null) settleBeforeDown.run();
+            return onDown(canSlide.getAsBoolean());
         }
 
         boolean isSlideActive() {

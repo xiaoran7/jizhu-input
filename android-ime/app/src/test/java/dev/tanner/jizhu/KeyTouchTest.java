@@ -193,6 +193,100 @@ public class KeyTouchTest {
         assertTrue(space.shouldRunClick());
     }
 
+    @Test public void spaceKeyCommaRolloverSettlesBeforeSlideCheckAndSurvivesThumbDrift() {
+        var space = new KeyTouch.SpaceKeyState();
+        var gesture = new ImeLayout.SpacebarGesture();
+        List<String> dispatched = new ArrayList<>();
+        boolean[] composing = {true};
+        boolean[] pendingComma = {true};
+
+        // Comma is held during active composition; thumb 2 rolls onto Space.
+        // Settling the comma commits and clears composition before evaluating canSlide.
+        var down = space.onDown(() -> {
+            if (pendingComma[0]) {
+                pendingComma[0] = false;
+                dispatched.add(",");
+                composing[0] = false;
+            }
+        }, () -> composing[0]);
+
+        assertEquals(KeyTouch.SpaceDownAction.DISPATCH_NOW, down);
+        assertFalse(space.isSlideActive());
+        assertTrue(space.isActive());
+        dispatched.add(" ");
+
+        // Thumb drifts horizontally past touchSlop before lifting: must not cancel or double-fire.
+        int touchSlop = 24;
+        int stepDistance = 36;
+        int keyHeight = 100;
+        if (space.isSlideActive()) {
+            gesture.onMoveOrUp(100f + touchSlop + 12f, 50f, keyHeight, touchSlop, stepDistance, false);
+        }
+        boolean click = false;
+        if (space.isSlideActive()) {
+            click = gesture.onMoveOrUp(100f + touchSlop + 12f, 50f, keyHeight, touchSlop, stepDistance, true).click();
+        }
+        assertTrue(space.onUp());
+        if (click) dispatched.add(" ");
+
+        assertFalse(space.isActive());
+        assertTrue(space.shouldRunClick());
+        assertEquals(List.of(",", " "), dispatched);
+    }
+
+    @Test public void spaceKeyLetterRolloverFromIdleEnablesSlideAfterSettlement() {
+        var space = new KeyTouch.SpaceKeyState();
+        List<String> dispatched = new ArrayList<>();
+        boolean[] composing = {false};
+        boolean[] pendingLetter = {true};
+
+        // Letter is held from idle; thumb 2 rolls onto Space.
+        // Settling the letter activates composition before evaluating canSlide.
+        var down = space.onDown(() -> {
+            if (pendingLetter[0]) {
+                pendingLetter[0] = false;
+                dispatched.add("a");
+                composing[0] = true;
+            }
+        }, () -> composing[0]);
+
+        assertEquals(KeyTouch.SpaceDownAction.START_SLIDE, down);
+        assertTrue(space.isSlideActive());
+        assertTrue(space.isActive());
+        assertEquals(List.of("a"), dispatched);
+        assertTrue(space.onUp());
+        assertFalse(space.isActive());
+    }
+
+    @Test public void spaceKeyDuplicateDownWhileActiveSkipsSettlementAndCanSlide() {
+        var space = new KeyTouch.SpaceKeyState();
+        int[] settleCalls = {0};
+        int[] canSlideCalls = {0};
+
+        // Active in SLIDING mode: duplicate ACTION_DOWN returns NONE without settling or checking canSlide.
+        assertEquals(KeyTouch.SpaceDownAction.START_SLIDE, space.onDown(true));
+        assertEquals(KeyTouch.SpaceDownAction.NONE, space.onDown(() -> settleCalls[0]++, () -> {
+            canSlideCalls[0]++;
+            return false;
+        }));
+        assertEquals(0, settleCalls[0]);
+        assertEquals(0, canSlideCalls[0]);
+        assertTrue(space.isSlideActive());
+        assertTrue(space.onUp());
+
+        // Active in IMMEDIATE mode: duplicate ACTION_DOWN also returns NONE without callbacks.
+        assertEquals(KeyTouch.SpaceDownAction.DISPATCH_NOW, space.onDown(false));
+        assertEquals(KeyTouch.SpaceDownAction.NONE, space.onDown(() -> settleCalls[0]++, () -> {
+            canSlideCalls[0]++;
+            return true;
+        }));
+        assertEquals(0, settleCalls[0]);
+        assertEquals(0, canSlideCalls[0]);
+        assertTrue(space.isActive());
+        assertFalse(space.isSlideActive());
+        assertTrue(space.onUp());
+    }
+
     @Test public void shiftKeyDispatchesOnDownCancelsLongPressOnChordAndSupportsCapsLock() {
         var shift = new KeyTouch.ShiftKeyState();
         assertTrue(shift.shouldRunClick());
