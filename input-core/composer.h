@@ -267,17 +267,41 @@ private:
         choices_.push_back({{raw_, "english", raw_}, -1});
         if (raw_.size() > 64) return;
         const auto lower = lowerEnglish(raw_);
+        bool exactKnown = false;
         auto offer = [&](std::string_view spelling, std::string_view word, bool correction) {
             const bool prefix = spelling.substr(0, lower.size()) == lower;
             if (correction ? prefix || !oneEdit(lower, spelling) : !prefix) return;
+            if (!correction && spelling == lower) exactKnown = true;
             auto text = englishCase(raw_, std::string(word));
             for (const auto& choice : choices_) {
                 if (choice.value.text == text) return;
             }
             choices_.push_back({{std::move(text), "english", std::string(spelling)}, -1});
         };
+        const bool hasApostrophe = lower.find('\'') != lower.npos;
+        const auto first = hasApostrophe ? std::string_view{} : englishByFirst[lower.front() - 'a'];
+        // Buckets are frequency-ordered; the bottom 10% contains rare corpus typos
+        // such as "teh" (1 edit from priority word "the"), so only common words in
+        // englishByFirst suppress priority corrections, while scan(first, false, false)
+        // still marks all exact bucket words before daily correction passes.
+        auto inCommonBucket = [](std::string_view bucket, std::string_view target) {
+            size_t pos = 0;
+            while ((pos = bucket.find(target, pos)) != bucket.npos) {
+                if (pos * 10 >= bucket.size() * 9) return false;
+                const bool startOk = pos == 0 || bucket[pos - 1] == ' ';
+                const size_t end = pos + target.size();
+                const bool endOk = end == bucket.size() || bucket[end] == ' ';
+                if (startOk && endOk) return true;
+                pos = end;
+            }
+            return false;
+        };
         for (bool correction : {false, true}) {
-            if (correction && lower.size() < 3) break;
+            if (correction) {
+                if (lower.size() < 3) break;
+                if (!exactKnown && !hasApostrophe && inCommonBucket(first, lower)) exactKnown = true;
+                if (exactKnown) break;
+            }
             if (!noLearning_) {
                 for (const auto& item : habits_) {
                     if (item.kind == "english") offer(item.spelling, item.text, correction);
@@ -290,7 +314,7 @@ private:
             }
         }
 
-        if (lower.find('\'') != lower.npos) return;
+        if (hasApostrophe) return;
         // A single edit of a word of at least three letters preserves its first
         // or last letter. Only scan the second bucket for changed initials.
         auto scan = [&](std::string_view bucket, bool correction, bool changedInitial) {
@@ -302,9 +326,8 @@ private:
                 bucket.remove_prefix(end + 1);
             }
         };
-        const auto first = englishByFirst[lower.front() - 'a'];
         scan(first, false, false);
-        if (lower.size() < 3 || choices_.size() == pageSize) return;
+        if (exactKnown || lower.size() < 3 || choices_.size() == pageSize) return;
         scan(first, true, false);
         scan(englishByLast[lower.back() - 'a'], true, true);
     }

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 共享核心 `Composer::suggestEnglish()` 跟踪 `habits_`（受 `noLearning_` 约束）、`englishCompletions` 与 `englishByFirst` 的精确英文词表命中状态，并在精确命中时跳过全部英文纠错通道，消除合法英文词（含大小写与常见缩约词）误出 "2 纠错" 提示，同时保留前缀补全、混合大小写个人习惯词与拼写错误纠错，并补充 `input-core/test/prediction_test.cpp` 与 `windows-tsf/test/composer_test.cpp` 回归测试。
 - README 新增英文项目简介、平台与离线输入能力说明及构建入口索引，保留现有中文操作说明、架构和第三方署名。
 - 新增 `.github/workflows/ci.yml` Node 24 GitHub Actions 工作流（在 `pull_request` 与 `main` 分支 `push` 时运行 `node-ci` 作业，固定 Action 完整提交 SHA、配置只读 `contents: read` 权限与并发取消策略）；扩展 `package.json` 中的 `npm run check` 以检查 `src/`、`test/`、`input-core/prepare.mjs` 和 `windows-voice/verify.mjs` 下的全部 `.js`/`.mjs` 文件，并在 `AGENTS.md` 补充本地 Node 24 验证命令（`npm run check` 与 `npm test`）。
 - Android 输入法新增包内私有 `WindowInsetsHelper`，按运行时 SDK 级别分流窗口边距与系统栏外观：`MainActivity` 在 API 30+ 通过 `WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()` 读取四边边距（避免 Android 15+ 强制 edge-to-edge 下横屏侧边挖孔遮挡设置页内容），`JizhuInputMethodService` 在 API 30+ 改用 `WindowInsetsController.setSystemBarsAppearance`（视图未挂载时回退至 IME 窗口控制器或一次性挂载监听）替代无条件 `setSystemUiVisibility`，所有 `getSystemWindowInset*()` 与旧系统栏着色调用均收敛至对应旧版 API 分支并移出 `values/themes.xml` 中已废弃的 `android:statusBarColor`/`android:navigationBarColor`，同时补充 `WindowInsetsHelperTest` 单元测试。
