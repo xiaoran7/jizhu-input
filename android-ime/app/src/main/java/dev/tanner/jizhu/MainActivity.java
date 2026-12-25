@@ -31,8 +31,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import static dev.tanner.jizhu.Ui.*;
-
 public final class MainActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 1;
     private static final String PREF_MIC_REQUESTED = "mic_permission_requested";
@@ -155,10 +153,10 @@ public final class MainActivity extends Activity {
         name.setLetterSpacing(0.04f);
         intro.addView(name);
         status = ui.label("", 14);
-        status.setTextColor(MUTED);
+        status.setTextColor(ui.palette.muted);
         status.setPadding(0, ui.dp(6), 0, ui.dp(18));
         intro.addView(status);
-        keyboard = ui.button("", INK, 15, null);
+        keyboard = ui.button("", ui.palette.ink, 15, null);
         keyboard.setPadding(ui.dp(20), 0, ui.dp(20), 0);
         intro.addView(keyboard, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         header.addView(intro, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL));
@@ -167,7 +165,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout panel() {
         var panel = ui.column();
-        panel.setBackground(ui.surface(PAPER, 22));
+        panel.setBackground(ui.surface(ui.palette.paper, 22));
         panel.setPadding(ui.dp(18), ui.dp(16), ui.dp(18), ui.dp(18));
         return panel;
     }
@@ -176,8 +174,8 @@ public final class MainActivity extends Activity {
         var panel = panel();
         var line = ui.row();
         line.addView(ui.heading("键盘试打"), new LinearLayout.LayoutParams(0, -2, 1));
-        microphone = ui.button("允许使用麦克风", GOLD, 14, v -> requestMicrophonePermission());
-        ui.icon(microphone, R.drawable.ic_mic);
+        microphone = ui.button("允许使用麦克风", ui.palette.gold, 14, v -> requestMicrophonePermission());
+        ui.icon(microphone, R.drawable.ic_mic, ui.palette.onGold);
         microphone.setPadding(ui.dp(12), 0, ui.dp(12), 0);
         line.addView(microphone, -2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         panel.addView(line);
@@ -204,7 +202,7 @@ public final class MainActivity extends Activity {
                 "听写在本机识别。确认上屏后保存识别原文、改稿、时间、模型版本、应用和设备标识。开启后将新记录同步到自建服务，录音只在内存中处理。");
 
         var divider = new View(this);
-        divider.setBackgroundColor(LINE);
+        divider.setBackgroundColor(ui.palette.line);
         panel.addView(divider, -1, ui.dp(1));
         EditText address = field("https://", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addField(panel, "服务地址", address);
@@ -221,7 +219,7 @@ public final class MainActivity extends Activity {
         });
         token.setSaveEnabled(false);
         token.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
-        var save = ui.button("保存设置", GOLD, 16, v -> {
+        var save = ui.button("保存设置", ui.palette.gold, 16, v -> {
             try {
                 events.configure(address.getText().toString(), token.getText().toString(),
                         share.isChecked(), voice.isChecked(), english.isChecked(), dream.isChecked());
@@ -244,15 +242,15 @@ public final class MainActivity extends Activity {
         LinearLayout line = ui.row();
         var label = ui.label(title, 16);
         line.addView(label);
-        var help = ui.iconButton(R.drawable.ic_help, "查看" + title + "内容", 0, v ->
+        var help = ui.iconButton(R.drawable.ic_help, "查看" + title + "内容", 0, ui.palette.muted, v ->
                 new AlertDialog.Builder(this).setTitle(title).setMessage(detail).setPositiveButton("知道了", null).show());
         line.addView(help, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP), ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
         var option = new Switch(this);
         option.setContentDescription(title);
         option.setChecked(enabled);
         int[][] states = {{android.R.attr.state_checked}, {}};
-        option.setThumbTintList(new ColorStateList(states, new int[]{INK, PAPER}));
-        option.setTrackTintList(new ColorStateList(states, new int[]{0xffc38b28, 0xff8a7973}));
+        option.setThumbTintList(new ColorStateList(states, new int[]{ui.palette.switchThumbOn, ui.palette.switchThumbOff}));
+        option.setTrackTintList(new ColorStateList(states, new int[]{ui.palette.switchTrackOn, ui.palette.switchTrackOff}));
         line.addView(option, new LinearLayout.LayoutParams(0, ui.dp(52), 1));
         label.setOnClickListener(v -> option.toggle());
         panel.addView(line);
@@ -270,17 +268,17 @@ public final class MainActivity extends Activity {
 
     private EditText field(String hint, int type) {
         var field = new EditText(this);
-        field.setTextColor(INK);
-        field.setHintTextColor(MUTED);
+        field.setTextColor(ui.palette.ink);
+        field.setHintTextColor(ui.palette.muted);
         field.setTextSize(16);
         field.setHint(hint);
         if ((type & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) field.setSingleLine(true);
         field.setInputType(type);
         var background = new StateListDrawable();
-        var focused = ui.surface(PAPER, 12);
-        focused.setStroke(ui.dp(2), 0xffa17751);
+        var focused = ui.surface(ui.palette.paper, 12);
+        focused.setStroke(ui.dp(2), ui.palette.fieldFocusBorder);
         background.addState(new int[]{android.R.attr.state_focused}, focused);
-        background.addState(new int[]{}, ui.surface(0xfff7f2ed, 12));
+        background.addState(new int[]{}, ui.surface(ui.palette.fieldSurface, 12));
         field.setBackground(background);
         field.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), ui.dp(13));
         return field;
@@ -307,7 +305,7 @@ public final class MainActivity extends Activity {
         String current = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
         boolean selected = current != null && current.startsWith(getPackageName() + "/");
         status.setText(selected ? "当前输入法" : enabled ? "已启用，待切换" : "键盘未启用");
-        var dot = ui.surface(selected ? 0xff4e8065 : 0xffad7540, 4);
+        var dot = ui.surface(selected ? ui.palette.statusReady : ui.palette.statusPending, 4);
         dot.setBounds(0, 0, ui.dp(8), ui.dp(8));
         status.setCompoundDrawables(dot, null, null, null);
         status.setCompoundDrawablePadding(ui.dp(7));

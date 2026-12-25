@@ -10,8 +10,6 @@ import android.widget.TextView;
 
 import java.util.function.BooleanSupplier;
 
-import static dev.tanner.jizhu.Ui.*;
-
 final class KeyPreviewPopup implements Ui.KeyPreview {
     private final Ui ui;
     private final View keys;
@@ -28,8 +26,8 @@ final class KeyPreviewPopup implements Ui.KeyPreview {
         text = ui.imeLabel("", 28, Math.max(keyHeightDp + 12, 56));
         text.setGravity(Gravity.CENTER);
         text.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-        text.setTextColor(INK);
-        text.setBackground(ui.surface(PAPER, 12, 1, BORDER));
+        text.setTextColor(ui.palette.previewText);
+        text.setBackground(ui.surface(ui.palette.previewSurface, 12, 1, ui.palette.border));
         text.setElevation(ui.dp(6));
         popup = new PopupWindow(text,
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false);

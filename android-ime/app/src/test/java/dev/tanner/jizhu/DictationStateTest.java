@@ -371,4 +371,20 @@ public class DictationStateTest {
         assertTrue(DictationState.nextMicPermissionRequested(false, true));
         assertFalse(DictationState.nextMicPermissionRequested(false, false));
     }
+
+    @Test public void uiModeOnlyConfigRestartPreservesCompositionWithoutWeakeningRealFieldSwitches() {
+        // Only a synchronous uiMode-only configuration restart on a non-direct field with unchanged policy
+        // is allowed to preserve normal Rime composition.
+        assertTrue(DictationState.shouldPreserveOnUiModeConfigRestart(true, true, false, false));
+        assertTrue(DictationState.shouldPreserveOnFinishInputView(true, false));
+
+        // Any real field switch (restarting == false), non-uiMode restart, direct-only field, policy change,
+        // or finishingInput == true must NOT bypass normal reset/cancellation.
+        assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(false, true, false, false));
+        assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(true, false, false, false));
+        assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(true, true, true, false));
+        assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(true, true, false, true));
+        assertFalse(DictationState.shouldPreserveOnFinishInputView(false, false));
+        assertFalse(DictationState.shouldPreserveOnFinishInputView(true, true));
+    }
 }
