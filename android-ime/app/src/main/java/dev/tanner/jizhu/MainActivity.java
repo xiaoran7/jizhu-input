@@ -34,6 +34,7 @@ import android.widget.TextView;
 
 public final class MainActivity extends Activity {
     static final String EXTRA_MIC_RECOVERY = "mic_recovery";
+    static final String EXTRA_REQUEST_MICROPHONE = "request_microphone";
     private static final int REQUEST_RECORD_AUDIO = 1;
     private static final String PREF_MIC_REQUESTED = "mic_permission_requested";
 
@@ -115,7 +116,7 @@ public final class MainActivity extends Activity {
             micRecoveryHighlight = true;
             scroll.post(() -> scroll.smoothScrollTo(0, trialPanelView.getTop()));
         }
-        if (intent.getBooleanExtra("request_microphone", false)) {
+        if (intent.getBooleanExtra(EXTRA_REQUEST_MICROPHONE, false)) {
             requestMicrophonePermission();
         }
     }

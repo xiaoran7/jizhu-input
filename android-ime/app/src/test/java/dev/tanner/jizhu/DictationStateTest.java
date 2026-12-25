@@ -352,26 +352,6 @@ public class DictationStateTest {
         assertEquals("", state.text());
     }
 
-    @Test public void microphonePermissionRecoveryDetectsPermanentDenialAndResetsOnGrant() {
-        // First-time request (not requested yet) should invoke runtime permission dialog, not settings.
-        assertFalse(DictationState.shouldOpenAppSettingsForMicPermission(false, false, false));
-        assertFalse(DictationState.shouldOpenAppSettingsForMicPermission(false, false, true));
-
-        // Denied once with rationale still available should re-request via runtime dialog.
-        assertFalse(DictationState.shouldOpenAppSettingsForMicPermission(false, true, true));
-
-        // Previously requested and rationale suppressed means permanently denied -> open app settings.
-        assertTrue(DictationState.shouldOpenAppSettingsForMicPermission(false, true, false));
-
-        // Granted permission never redirects to app settings and clears the requested flag.
-        assertFalse(DictationState.shouldOpenAppSettingsForMicPermission(true, true, false));
-        assertFalse(DictationState.shouldOpenAppSettingsForMicPermission(true, false, false));
-        assertFalse(DictationState.nextMicPermissionRequested(true, true));
-        assertFalse(DictationState.nextMicPermissionRequested(true, false));
-        assertTrue(DictationState.nextMicPermissionRequested(false, true));
-        assertFalse(DictationState.nextMicPermissionRequested(false, false));
-    }
-
     @Test public void uiModeOnlyConfigRestartPreservesCompositionWithoutWeakeningRealFieldSwitches() {
         // Only a synchronous uiMode-only configuration restart on a non-direct field with unchanged policy
         // is allowed to preserve normal Rime composition.

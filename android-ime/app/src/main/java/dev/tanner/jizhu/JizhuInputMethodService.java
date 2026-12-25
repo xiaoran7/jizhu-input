@@ -1316,7 +1316,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 candidateStrip.choice(prompt.primaryLabel(), ui.palette.gold, v -> {
                     dismissVoiceError();
                     startActivity(new Intent(this, MainActivity.class)
-                            .putExtra("request_microphone", true)
+                            .putExtra(MainActivity.EXTRA_REQUEST_MICROPHONE, true)
                             .putExtra(MainActivity.EXTRA_MIC_RECOVERY, true)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
                 });

@@ -54,7 +54,7 @@ if ($Test) {
     & $popupLayoutTest
     if ($LASTEXITCODE -ne 0) { throw "Popup layout test failed: $LASTEXITCODE" }
     $dictationProtocolTest = Join-Path $OutputDirectory 'dictation_protocol_test.exe'
-    & g++ -std=c++20 -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\dictation_protocol_test.cpp') -o $dictationProtocolTest
+    & g++ -std=c++20 -Wall -Wextra -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\dictation_protocol_test.cpp') -o $dictationProtocolTest
     if ($LASTEXITCODE -ne 0) { throw 'Dictation protocol test build failed' }
     & $dictationProtocolTest
     if ($LASTEXITCODE -ne 0) { throw "Dictation protocol test failed: $LASTEXITCODE" }
