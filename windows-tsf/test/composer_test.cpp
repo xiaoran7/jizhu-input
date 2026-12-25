@@ -1412,6 +1412,46 @@ int wmain(int argc, wchar_t** argv) {
     manager.current = &second;
     releaseShift(VK_SHIFT, false);
     manager.current = &first;
+    // Shift+Click selection change in the same field must not toggle language.
+    const auto end = first.contents().size();
+    assert(end > 0);
+    SendMessage(first.field, EM_SETSEL, end, end);
+    shift(true);
+    press(VK_LSHIFT);
+    SendMessage(first.field, EM_SETSEL, 0, end);
+    releaseShift(VK_LSHIFT, false);
+    assert(popup().empty());
+    SendMessage(first.field, EM_SETSEL, end, end);
+    // Active mouse buttons cancel Shift tap on press and release.
+    state[VK_LBUTTON] = 128;
+    assert(SetKeyboardState(state));
+    shift(true);
+    press(VK_LSHIFT, false);
+    releaseShift(VK_LSHIFT, false);
+    state[VK_LBUTTON] = 0;
+    assert(SetKeyboardState(state));
+    assert(popup().empty());
+    shift(true);
+    press(VK_LSHIFT);
+    state[VK_LBUTTON] = 128;
+    assert(SetKeyboardState(state));
+    releaseShift(VK_LSHIFT, false);
+    state[VK_LBUTTON] = 0;
+    assert(SetKeyboardState(state));
+    assert(popup().empty());
+    // Host lock (TF_E_SYNCHRONOUS) avoids arming or firing Shift tap on stale selection.
+    first.deny_lock = true;
+    shift(true);
+    press(VK_LSHIFT, false);
+    first.deny_lock = false;
+    releaseShift(VK_LSHIFT, false);
+    assert(popup().empty());
+    shift(true);
+    press(VK_LSHIFT);
+    first.deny_lock = true;
+    releaseShift(VK_LSHIFT, false);
+    first.deny_lock = false;
+    assert(popup().empty());
     toggle(true);
     waitFor([] { return popup().empty(); });
     bytes = fs::file_size(typing);

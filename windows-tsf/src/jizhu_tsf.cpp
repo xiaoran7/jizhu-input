@@ -185,11 +185,13 @@ public:
         client_id_ = client_id;
         keystrokes_ = keystrokes;
         editor->focused = [this, thread_manager] {
+            selection_fresh_ = false;
             if (!context_ || GetFocus() != field_ || !jizhu::focusedContext(thread_manager, context_)) return false;
             if (dictation_ && dictation_->active()) return true;
             HRESULT result = edit(context_, TF_ES_READ, [this](TfEditCookie cookie) {
                 return check_selection(cookie, &editor_->caret, &editor_->screen, &editor_->caret_clipped) ? S_OK : S_FALSE;
             });
+            selection_fresh_ = result == S_OK;
             // The host may already hold a lock during a layout notification.
             return result == S_OK || result == TF_E_SYNCHRONOUS;
         };
@@ -265,6 +267,7 @@ private:
     void change_context(ITfContext* next) {
         if (next == context_ && next && field_ == GetFocus()) return;
         shift_tap_ = false;
+        shift_selection_ = {};
         field_ = GetFocus();
         if (dictation_) dictation_->cancel();
         if (editor_) editor_->reset();
@@ -351,7 +354,9 @@ private:
         const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
         if (shift) {
             const bool composing = editor_->preediting();
-            if (ctrl || other_modifier || (!composing && (editor_->composing() || (dictation_ && dictation_->active())))) {
+            const bool mouse_button = (GetKeyState(VK_LBUTTON) | GetKeyState(VK_RBUTTON) | GetKeyState(VK_MBUTTON)) & 0x8000;
+            if (ctrl || other_modifier || mouse_button ||
+                (!composing && (editor_->composing() || (dictation_ && dictation_->active())))) {
                 shift_tap_ = false;
                 return S_OK;
             }
@@ -359,16 +364,22 @@ private:
                 change_context(nullptr);
                 return S_OK;
             }
+            if (!composing && !selection_fresh_) {
+                shift_tap_ = false;
+                return S_OK;
+            }
             if (!release) {
                 if (!test) {
                     shift_tap_ = !(flags & (1L << 30)) && !shift_tap_;
                     shift_composing_ = composing;
                     shift_started_ = GetTickCount64();
+                    shift_selection_ = selection_;
                 }
                 *eaten = TRUE;
                 return S_OK;
             }
-            if (!shift_tap_ || composing != shift_composing_ || (!composing && GetTickCount64() - shift_started_ > 500)) {
+            if (!shift_tap_ || composing != shift_composing_ ||
+                (!composing && (selection_ != shift_selection_ || GetTickCount64() - shift_started_ > 500))) {
                 shift_tap_ = false;
                 return S_OK;
             }
@@ -444,7 +455,9 @@ private:
     bool shift_tap_ = false;
     bool shift_composing_ = false;
     ULONGLONG shift_started_ = 0;
+    Selection shift_selection_;
     Selection selection_;
+    bool selection_fresh_ = false;
     ITfContext* context_ = nullptr;
     TfClientId client_id_{};
     std::unique_ptr<jizhu::Editor> editor_;
