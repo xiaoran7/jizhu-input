@@ -110,6 +110,9 @@ export function openDatabase(dataDirectory) {
         CASE WHEN corrected_text IS NOT NULL AND length(corrected_text) > 0 THEN 1 ELSE 0 END,
         CASE WHEN final_text IS NOT NULL AND corrected_text IS NOT NULL THEN CASE WHEN final_text = corrected_text THEN 1.0 ELSE 0.0 END END
       );
+    CREATE INDEX IF NOT EXISTS idx_voice_events_corrected_occurred
+      ON voice_events (occurred_at_ms, event_id)
+      WHERE corrected_text IS NOT NULL AND length(corrected_text) > 0;
 
     CREATE TABLE IF NOT EXISTS training_datasets (
       dataset_version TEXT PRIMARY KEY,
@@ -732,9 +735,17 @@ function appendCorrections(database, datasetVersion, asOfMs, halfLifeDays, nowMs
   const corrections = database.prepare(`
     SELECT event_id, occurred_at_ms, final_text, streaming_text, corrected_text
     FROM voice_events
-    WHERE occurred_at_ms <= ? AND corrected_text IS NOT NULL AND length(corrected_text) > 0
+    WHERE occurred_at_ms <= ?
+      AND corrected_text IS NOT NULL
+      AND length(corrected_text) > 0
+      AND NOT EXISTS (
+        SELECT 1
+        FROM training_samples s
+        WHERE s.source_event_id = voice_events.event_id
+          AND s.dataset_version = ?
+      )
     ORDER BY occurred_at_ms ASC
-  `).iterate(asOfMs);
+  `).iterate(asOfMs, datasetVersion);
 
   const insert = database.prepare(`
     INSERT OR IGNORE INTO training_samples (
