@@ -2,6 +2,7 @@ package dev.tanner.jizhu;
 
 import android.content.ComponentCallbacks2;
 
+import org.json.JSONException;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -13,6 +14,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipException;
 
 import static org.junit.Assert.*;
 
@@ -317,5 +319,53 @@ public class DictationTest {
         assertTrue(JizhuInputMethodService.shouldReleaseVoiceModel(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND));
         assertTrue(JizhuInputMethodService.shouldReleaseVoiceModel(ComponentCallbacks2.TRIM_MEMORY_MODERATE));
         assertTrue(JizhuInputMethodService.shouldReleaseVoiceModel(ComponentCallbacks2.TRIM_MEMORY_COMPLETE));
+    }
+
+    @Test public void classifyFailureMapsTypedAndPlatformExceptions() {
+        assertEquals(Dictation.FailureReason.PERMISSION_DENIED,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.PERMISSION_DENIED, "Microphone permission revoked")));
+        assertEquals(Dictation.FailureReason.PERMISSION_DENIED,
+                Dictation.classifyFailure(new SecurityException("RECORD_AUDIO denied")));
+
+        assertEquals(Dictation.FailureReason.MICROPHONE_UNAVAILABLE,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.MICROPHONE_UNAVAILABLE, "Unsupported microphone format")));
+        assertEquals(Dictation.FailureReason.MICROPHONE_UNAVAILABLE,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable")));
+
+        assertEquals(Dictation.FailureReason.AUDIO_READ_FAILED,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.AUDIO_READ_FAILED, "Failed to read PCM")));
+
+        assertEquals(Dictation.FailureReason.MODEL_LOAD_FAILED,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.MODEL_LOAD_FAILED, "Invalid model archive")));
+        assertEquals(Dictation.FailureReason.MODEL_LOAD_FAILED,
+                Dictation.classifyFailure(new ZipException("corrupt zip")));
+        assertEquals(Dictation.FailureReason.MODEL_LOAD_FAILED,
+                Dictation.classifyFailure(new UnsatisfiedLinkError("missing libvosk")));
+
+        assertEquals(Dictation.FailureReason.STORAGE_FAILED,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.STORAGE_FAILED, "No space left on device")));
+        assertEquals(Dictation.FailureReason.STORAGE_FAILED,
+                Dictation.classifyFailure(new IOException("disk full")));
+
+        assertEquals(Dictation.FailureReason.DECODING_FAILED,
+                Dictation.classifyFailure(new JSONException("malformed json")));
+        assertEquals(Dictation.FailureReason.DECODING_FAILED,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.DECODING_FAILED, "Cannot create recognizer")));
+
+        assertEquals(Dictation.FailureReason.EMPTY_SPEECH,
+                Dictation.classifyFailure(new Dictation.FailureException(
+                        Dictation.FailureReason.EMPTY_SPEECH, "empty")));
+
+        assertEquals(Dictation.FailureReason.UNKNOWN,
+                Dictation.classifyFailure(new IllegalStateException("unexpected")));
+        assertEquals(Dictation.FailureReason.UNKNOWN,
+                Dictation.classifyFailure(null));
     }
 }

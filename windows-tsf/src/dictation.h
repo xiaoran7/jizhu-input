@@ -35,7 +35,7 @@ private:
     bool send(const std::string& line);
     void poll();
     void display();
-    void error(const wchar_t* text, bool closeWorkerPipes);
+    void error(const wchar_t* text, bool closeWorkerPipes, bool retryable = true);
     static LRESULT CALLBACK onMessage(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 
     Editor& editor_;
@@ -53,7 +53,7 @@ private:
     std::wstring draft_;
     std::size_t cursor_ = 0;
     bool retry_ = false;
-    ULONGLONG dismiss_ = 0;
+    bool errorRetryable_ = false;
 };
 
 }  // namespace jizhu

@@ -45,7 +45,7 @@ Windows 在普通输入范围内通过 TSF 视图读取选区屏幕位置（包�
 
 ## Android 听写
 
-键盘在取得录音权限后启动 AudioRecord，按 16 kHz 单声道 PCM16 采样，每 100 毫秒向 [Vosk Android 0.3.75](https://github.com/alphacep/vosk-api) 提交一帧。JNA 5.18.1 承接原生调用。构建时校验 [vosk-model-small-cn-0.22](https://alphacephei.com/vosk/models) 压缩包的 SHA-256，首次使用时解压到应用私有目录。停止、取消或切换输入框后释放录音资源。单次限制 90 秒。
+键盘在取得录音权限后启动 AudioRecord，按 16 kHz 单声道 PCM16 采样，每 100 毫秒向 [Vosk Android 0.3.75](https://github.com/alphacep/vosk-api) 提交一帧。JNA 5.18.1 承接原生调用。构建时校验 [vosk-model-small-cn-0.22](https://alphacephei.com/vosk/models) 压缩包的 SHA-256，首次使用时解压到应用私有目录。停止、取消或切换输入框后释放录音资源。单次限制 90 秒。权限缺失、麦克风不可用、PCM 读取中断、模型包/存储异常、空识别和解码失败均分类为类型化 `FailureReason`，在候选条内联呈现中文提示与 "重试"/"去授权"、"关闭" 按钮，点击关闭、切框或任意按键立即恢复普通输入。
 
 上屏成功后，一次听写以一个 SQLite 行保存。行中包含会话、最终文本、可选纠错及结束事件。补传始终沿用原会话和事件 ID，最后一条得到确认后才清空投递地址。音频和实时草稿仅在内存中处理。语音同步与选词同步独立授权。
 
@@ -57,7 +57,7 @@ Windows 在普通输入范围内通过 TSF 视图读取选区屏幕位置（包�
 
 ## Windows 语音入口
 
-TSF 激活时通过 `ITfKeystrokeMgr::PreserveKey` 申请 Ctrl+Alt+J。`OnPreservedKey` 检查输入范围和焦点，用 DLL 所在目录下的 `voice\jizhu-voice.exe --tsf-worker` 启动独立常驻识别进程。子进程只继承控制和预览两条管道的端点，进程内只加载一次 `VoskModel`，每次听写按递增会话 ID 分配轻量 `VoskRecognizer`，并在空闲 3 分钟（可用 `JIZHU_VOICE_IDLE_MS` 覆盖）后自动释放模型退出。取消、失焦或可恢复识别错误后保持子进程热态并忽略过期会话回包；检测到子进程退出或管道中断时在下一次启动自动拉起一次；宿主停用或销毁时发送 `shutdown` 并立即关闭管道，不阻塞 TSF 线程。宿主线程用候选窗定时器读取预览，采集、模型加载和网络操作在子进程内完成。
+TSF 激活时通过 `ITfKeystrokeMgr::PreserveKey` 申请 Ctrl+Alt+J。`OnPreservedKey` 检查输入范围和焦点，用 DLL 所在目录下的 `voice\jizhu-voice.exe --tsf-worker` 启动独立常驻识别进程。子进程只继承控制和预览两条管道的端点，进程内只加载一次 `VoskModel`，每次听写按递增会话 ID 分配轻量 `VoskRecognizer`，并在空闲 3 分钟（可用 `JIZHU_VOICE_IDLE_MS` 覆盖）后自动释放模型退出。子进程在 `fatal`/`error` 回包中输出结构化错误码（如 `model_load_failed`、`microphone_unavailable`、`audio_read_failed`、`config_invalid`、`empty_speech`、`decoding_failed`），TSF 兼容旧版无错误码回包并映射为不含内部目录名的中文提示，录音或识别失败持续展示 "Enter 重试    Esc 关闭" 供用户按 Enter 立即重试，已上屏后的本地保存失败仅展示 "Esc 关闭"（按 Enter 或其他常规键仅关闭提示而不误启新录音），按 Esc、失焦或继续按键即收起。取消、失焦或可恢复识别错误后保持子进程热态并忽略过期会话回包；检测到子进程退出或管道中断时在下一次启动自动拉起一次；宿主停用或销毁时发送 `shutdown` 并立即关闭管道，不阻塞 TSF 线程。宿主线程用候选窗定时器读取预览，采集、模型加载和网络操作在子进程内完成。
 
 拼音、听写快捷键和听写按键在同步编辑会话内读取当前选区的 `GUID_PROP_INPUTSCOPE`。查询各步都需返回 `S_OK`，且值须实现 `ITfInputScope`。列表至少有一项，所有项都须为已知的普通非敏感范围。显式 `IS_DEFAULT` 可用。属性缺失、空列表、自定义语法、未知枚举、混合敏感范围都按拒绝处理，下一次检查发现范围失效即取消未确认的输入。
 

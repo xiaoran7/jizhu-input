@@ -1,4 +1,5 @@
 #include "dictation.h"
+#include "../../windows-voice/dictation_error.h"
 
 #include <commctrl.h>
 #include <algorithm>
@@ -177,7 +178,7 @@ bool Dictation::start(ITfContext* context) {
         return false;
     }
     session_ = nextSession_++;
-    if (!startSession()) error(L"听写程序启动失败，请检查 voice 目录", true);
+    if (!startSession()) error(voice::errorMessage(voice::ErrorCode::worker_launch_failed), true);
     return true;
 }
 
@@ -199,6 +200,7 @@ void Dictation::finishUtterance(bool notifyWorker) {
     draft_.clear();
     cursor_ = 0;
     retry_ = false;
+    errorRetryable_ = false;
     editor_.reset();
 }
 
@@ -220,17 +222,17 @@ bool Dictation::send(const std::string& line) {
     return WriteFile(commands_, line.data(), line.size(), &written, nullptr) && written == line.size();
 }
 
-void Dictation::error(const wchar_t* text, bool closeWorkerPipes) {
+void Dictation::error(const wchar_t* text, bool closeWorkerPipes, bool retryable) {
     if (closeWorkerPipes) closeWorker();
     session_ = 0;
     reusedWorker_ = false;
     phase_ = Phase::error;
-    dismiss_ = GetTickCount64() + 4000;
-    editor_.display(text);
+    errorRetryable_ = retryable;
+    editor_.display(text, voice::errorHint(retryable));
 }
 
 void Dictation::poll() {
-    if (!focused() || (phase_ == Phase::error && GetTickCount64() >= dismiss_)) {
+    if (!focused()) {
         cancel();
         return;
     }
@@ -242,10 +244,11 @@ void Dictation::poll() {
             closeWorker();
             session_ = nextSession_++;
             if (launch() && send("start " + std::to_string(session_) + "\n")) return;
-            error(L"听写程序启动失败，请检查 voice 目录", true);
+            error(voice::errorMessage(voice::ErrorCode::worker_launch_failed), true);
             return;
         }
-        error(phase_ == Phase::saving ? L"文字已上屏，未收到本机保存回执" : L"听写已中断，请检查麦克风和模型", true);
+        const bool saving = phase_ == Phase::saving;
+        error(saving ? L"文字已上屏，未收到本机保存回执" : L"听写已中断，请重试", true, !saving);
         return;
     }
     if (!available) return;
@@ -253,7 +256,8 @@ void Dictation::poll() {
     DWORD read = 0;
     if (!ReadFile(replies_, bytes, std::min<DWORD>(available, sizeof(bytes)), &read, nullptr) ||
         buffer_.size() + read > 65536) {
-        error(L"无法读取听写结果", true);
+        const bool saving = phase_ == Phase::saving;
+        error(saving ? L"文字已上屏，未收到本机保存回执" : L"无法读取听写结果", true, !saving);
         return;
     }
     buffer_.append(bytes, read);
@@ -270,19 +274,19 @@ void Dictation::poll() {
             return true;
         },
         [this]() { finishUtterance(false); },
-        [this](DictationErrorKind kind) {
+        [this](DictationErrorKind kind, voice::ErrorCode code) {
             switch (kind) {
-                case DictationErrorKind::fatal:
-                    error(L"听写失败，请检查麦克风、模型和同步设置", true);
+                case DictationErrorKind::fatal: {
+                    const bool saving = phase_ == Phase::saving;
+                    error(saving ? L"文字已上屏，听写记录保存失败" : voice::errorMessage(code), true, !saving);
                     break;
+                }
                 case DictationErrorKind::saveFailed:
-                    error(L"文字已上屏，听写记录保存失败", false);
+                    error(L"文字已上屏，听写记录保存失败", false, false);
                     break;
                 case DictationErrorKind::emptyRecognition:
-                    error(L"没有听清，请重新听写", false);
-                    break;
                 case DictationErrorKind::workerFailed:
-                    error(L"听写失败，请检查麦克风、模型和同步设置", false);
+                    error(voice::errorMessage(code), false);
                     break;
             }
         });
@@ -299,7 +303,7 @@ void Dictation::display() {
 bool Dictation::accepts(WPARAM key) const {
     if (phase_ == Phase::saving) return false;
     if (key == VK_ESCAPE) return true;
-    if (phase_ == Phase::error) return false;
+    if (phase_ == Phase::error) return errorRetryable_ && key == VK_RETURN;
     if (key == VK_RETURN) return true;
     if (phase_ != Phase::editing) return false;
     return editor_.accepts(key) || (key >= '0' && key <= '9') || (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) ||
@@ -318,6 +322,13 @@ bool Dictation::confirming(WPARAM key) const {
 }
 
 void Dictation::press(WPARAM key) {
+    if (phase_ == Phase::error) {
+        if (key == VK_RETURN && errorRetryable_) {
+            ITfContext* target = context_;
+            if (target) start(target);
+        }
+        return;
+    }
     if (phase_ != Phase::editing) {
         if (phase_ == Phase::recording) {
             phase_ = Phase::stopping;
@@ -396,7 +407,7 @@ void Dictation::press(WPARAM key) {
 
 void Dictation::inserted() {
     if (!send("commit " + std::to_string(session_) + " " + utf8(draft_) + "\n")) {
-        error(L"文字已上屏，听写记录保存失败", true);
+        error(L"文字已上屏，听写记录保存失败", true, false);
         return;
     }
     phase_ = Phase::saving;
