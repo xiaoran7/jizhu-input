@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 
 const EXCLUDED_DIRS = new Set([
@@ -69,17 +69,80 @@ function collectJsFiles(rootDir) {
   return results;
 }
 
-function collectStagedJsFiles(rootDir) {
+function isUnderDir(relPath, dir) {
+  if (dir === '.') {
+    return true;
+  }
+  return relPath.startsWith(`${dir}/`);
+}
+
+function createStagedIndexContext(rootDir) {
+  const output = execFileSync('git', ['ls-files', '-z'], { cwd: rootDir });
+  const indexedFiles = Array.from(
+    new Set(
+      output
+        .toString('utf8')
+        .split('\0')
+        .filter((relPath) => relPath.length > 0)
+        .map((relPath) => relPath.replace(/\\/g, '/'))
+    )
+  );
+  const indexedFileSet = new Set(indexedFiles);
+  const indexedPackages = new Set(
+    indexedFiles.filter((relPath) => path.posix.basename(relPath) === 'package.json')
+  );
+  return {
+    indexedFiles,
+    indexedFileSet,
+    indexedPackages,
+    packageTypeCache: new Map(),
+  };
+}
+
+function collectStagedJsFiles(rootDir, indexContext) {
   const output = execFileSync(
     'git',
-    ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'],
+    ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRD'],
     { cwd: rootDir }
   );
-  return output
+  const stagedPaths = output
     .toString('utf8')
     .split('\0')
-    .filter((relPath) => relPath.length > 0 && !isExcludedPath(relPath) && isJsFile(relPath))
-    .sort((a, b) => a.localeCompare(b));
+    .filter((relPath) => relPath.length > 0)
+    .map((relPath) => relPath.replace(/\\/g, '/'));
+
+  const filesToCheck = new Set();
+  const changedPkgDirs = new Set();
+
+  for (const relPath of stagedPaths) {
+    if (isExcludedPath(relPath)) {
+      continue;
+    }
+    if (isJsFile(relPath) && indexContext.indexedFileSet.has(relPath)) {
+      filesToCheck.add(relPath);
+    } else if (path.posix.basename(relPath) === 'package.json') {
+      changedPkgDirs.add(path.posix.dirname(relPath));
+    }
+  }
+
+  if (changedPkgDirs.size > 0) {
+    for (const relPath of indexContext.indexedFiles) {
+      if (
+        isExcludedPath(relPath) ||
+        path.posix.extname(relPath).toLowerCase() !== '.js'
+      ) {
+        continue;
+      }
+      for (const pkgDir of changedPkgDirs) {
+        if (isUnderDir(relPath, pkgDir)) {
+          filesToCheck.add(relPath);
+          break;
+        }
+      }
+    }
+  }
+
+  return Array.from(filesToCheck).sort((a, b) => a.localeCompare(b));
 }
 
 function checkWorkingTreeFile(rootDir, relPath) {
@@ -95,8 +158,30 @@ function checkWorkingTreeFile(rootDir, relPath) {
   return null;
 }
 
-function detectInputType(rootDir, relPath) {
-  const ext = path.extname(relPath).toLowerCase();
+function getStagedPackageType(rootDir, pkgRelPath, indexContext) {
+  if (indexContext.packageTypeCache.has(pkgRelPath)) {
+    return indexContext.packageTypeCache.get(pkgRelPath);
+  }
+  let inputType = 'commonjs';
+  try {
+    const raw = execFileSync('git', ['show', `:${pkgRelPath}`], {
+      cwd: rootDir,
+      encoding: 'utf8',
+    });
+    const pkg = JSON.parse(raw);
+    if (pkg && pkg.type === 'module') {
+      inputType = 'module';
+    }
+  } catch {
+    inputType = 'commonjs';
+  }
+  indexContext.packageTypeCache.set(pkgRelPath, inputType);
+  return inputType;
+}
+
+function detectStagedInputType(rootDir, relPath, indexContext) {
+  const normalizedPath = relPath.replace(/\\/g, '/');
+  const ext = path.posix.extname(normalizedPath).toLowerCase();
   if (ext === '.mjs') {
     return 'module';
   }
@@ -104,22 +189,16 @@ function detectInputType(rootDir, relPath) {
     return 'commonjs';
   }
 
-  const resolvedRoot = path.resolve(rootDir);
-  let currentDir = path.dirname(path.resolve(resolvedRoot, relPath));
+  let currentDir = path.posix.dirname(normalizedPath);
   while (true) {
-    const pkgPath = path.join(currentDir, 'package.json');
-    if (existsSync(pkgPath)) {
-      try {
-        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-        return pkg && pkg.type === 'module' ? 'module' : 'commonjs';
-      } catch {
-        return 'commonjs';
-      }
+    const pkgRelPath = currentDir === '.' ? 'package.json' : `${currentDir}/package.json`;
+    if (indexContext.indexedPackages.has(pkgRelPath)) {
+      return getStagedPackageType(rootDir, pkgRelPath, indexContext);
     }
-    if (currentDir === resolvedRoot) {
+    if (currentDir === '.') {
       break;
     }
-    const parentDir = path.dirname(currentDir);
+    const parentDir = path.posix.dirname(currentDir);
     if (parentDir === currentDir) {
       break;
     }
@@ -128,20 +207,11 @@ function detectInputType(rootDir, relPath) {
   return 'commonjs';
 }
 
-function checkStagedFile(rootDir, relPath) {
+function checkStagedFile(rootDir, relPath, indexContext) {
   const stagedBytes = execFileSync('git', ['show', `:${relPath}`], {
     cwd: rootDir,
   });
-  const fullPath = path.join(rootDir, relPath);
-
-  if (existsSync(fullPath)) {
-    const diskBytes = readFileSync(fullPath);
-    if (diskBytes.equals(stagedBytes)) {
-      return checkWorkingTreeFile(rootDir, relPath);
-    }
-  }
-
-  const inputType = detectInputType(rootDir, relPath);
+  const inputType = detectStagedInputType(rootDir, relPath, indexContext);
   const result = spawnSync(
     process.execPath,
     ['--check', `--input-type=${inputType}`],
@@ -160,7 +230,8 @@ function checkStagedFile(rootDir, relPath) {
 
 function main() {
   const { staged, root } = parseArgs(process.argv.slice(2));
-  const files = staged ? collectStagedJsFiles(root) : collectJsFiles(root);
+  const indexContext = staged ? createStagedIndexContext(root) : null;
+  const files = staged ? collectStagedJsFiles(root, indexContext) : collectJsFiles(root);
 
   if (files.length === 0) {
     if (!staged) {
@@ -173,7 +244,7 @@ function main() {
   let failed = 0;
   for (const relPath of files) {
     const error = staged
-      ? checkStagedFile(root, relPath)
+      ? checkStagedFile(root, relPath, indexContext)
       : checkWorkingTreeFile(root, relPath);
     if (error) {
       failed += 1;
