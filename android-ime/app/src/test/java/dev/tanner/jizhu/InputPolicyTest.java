@@ -140,6 +140,153 @@ public class InputPolicyTest {
         assertFalse(InputPolicy.isNumericClass(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
     }
 
+    @Test public void numericVariantClassifiesAllNumericFlagsAndVariations() {
+        assertEquals(InputPolicy.NumericVariant.NUMBER,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER));
+        assertEquals(InputPolicy.NumericVariant.NUMBER,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_NORMAL));
+        assertEquals(InputPolicy.NumericVariant.NUMBER_DECIMAL,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL));
+        assertEquals(InputPolicy.NumericVariant.NUMBER_SIGNED,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED));
+        assertEquals(InputPolicy.NumericVariant.NUMBER_SIGNED_DECIMAL,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER
+                        | InputType.TYPE_NUMBER_FLAG_SIGNED
+                        | InputType.TYPE_NUMBER_FLAG_DECIMAL));
+        assertEquals(InputPolicy.NumericVariant.PIN,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD));
+        assertEquals(InputPolicy.NumericVariant.PIN,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_NUMBER
+                        | InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                        | InputType.TYPE_NUMBER_FLAG_DECIMAL
+                        | InputType.TYPE_NUMBER_FLAG_SIGNED));
+        assertEquals(InputPolicy.NumericVariant.PHONE,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_PHONE));
+        assertEquals(InputPolicy.NumericVariant.DATETIME,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_DATETIME));
+        assertEquals(InputPolicy.NumericVariant.DATETIME,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE));
+        assertEquals(InputPolicy.NumericVariant.DATETIME,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(InputType.TYPE_NULL));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_TEXT));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+        assertEquals(InputPolicy.NumericVariant.NONE,
+                InputPolicy.numericVariant(0x00000005));
+
+        int[] samples = {
+                InputType.TYPE_NULL,
+                InputType.TYPE_CLASS_TEXT,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                InputType.TYPE_CLASS_NUMBER,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+                InputType.TYPE_CLASS_PHONE,
+                InputType.TYPE_CLASS_DATETIME,
+                InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME,
+                0x00000005
+        };
+        for (int sample : samples) {
+            assertEquals("inputType=" + sample,
+                    InputPolicy.numericVariant(sample) != InputPolicy.NumericVariant.NONE,
+                    InputPolicy.isNumericClass(sample));
+        }
+    }
+
+    @Test public void numericLayerRoundTripsBetweenNumericPadLettersAnd123Key() {
+        int[] numericTypes = {
+                InputType.TYPE_CLASS_NUMBER,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                InputType.TYPE_CLASS_PHONE,
+                InputType.TYPE_CLASS_DATETIME
+        };
+        for (int inputType : numericTypes) {
+            InputPolicy.NumericVariant expectedVariant = InputPolicy.numericVariant(inputType);
+            InputPolicy.LayerState start = InputPolicy.LayerState.startInput(inputType);
+            assertEquals("inputType=" + inputType, expectedVariant, start.variant());
+            assertTrue("inputType=" + inputType, start.numericPad());
+            assertTrue("inputType=" + inputType, start.showNumeric());
+            assertFalse("inputType=" + inputType, start.symbols());
+            assertFalse("inputType=" + inputType, start.showSymbols());
+            assertFalse("inputType=" + inputType, start.showLetters());
+
+            // Tapping ABC exits dedicated numeric pad to the letter layer.
+            InputPolicy.LayerState afterAbc = start.exitNumericPad();
+            assertEquals(expectedVariant, afterAbc.variant());
+            assertFalse(afterAbc.numericPad());
+            assertFalse(afterAbc.showNumeric());
+            assertFalse(afterAbc.symbols());
+            assertFalse(afterAbc.showSymbols());
+            assertTrue(afterAbc.showLetters());
+
+            // Tapping 123 from the letter layer in the same numeric field restores numericPad and clears symbols.
+            InputPolicy.LayerState after123 = afterAbc.toggleSymbols();
+            assertEquals(expectedVariant, after123.variant());
+            assertTrue(after123.numericPad());
+            assertTrue(after123.showNumeric());
+            assertFalse(after123.symbols());
+            assertFalse(after123.showSymbols());
+            assertFalse(after123.moreSymbols());
+            assertFalse(after123.showLetters());
+
+            // Repeated ABC -> 123 round-trip stays consistent.
+            InputPolicy.LayerState secondRound = after123.exitNumericPad().toggleSymbols();
+            assertEquals(after123, secondRound);
+        }
+
+        // Non-numeric fields keep standard letters <-> symbols toggling via 123 / ABC.
+        InputPolicy.LayerState textStart = InputPolicy.LayerState.startInput(InputType.TYPE_CLASS_TEXT);
+        assertEquals(InputPolicy.NumericVariant.NONE, textStart.variant());
+        assertFalse(textStart.showNumeric());
+        assertTrue(textStart.showLetters());
+
+        InputPolicy.LayerState textSymbols = textStart.toggleSymbols();
+        assertFalse(textSymbols.numericPad());
+        assertFalse(textSymbols.showNumeric());
+        assertTrue(textSymbols.symbols());
+        assertTrue(textSymbols.showSymbols());
+        assertFalse(textSymbols.showLetters());
+
+        InputPolicy.LayerState textMore = textSymbols.toggleMoreSymbols();
+        assertTrue(textMore.moreSymbols());
+
+        InputPolicy.LayerState textBackToLetters = textMore.toggleSymbols();
+        assertFalse(textBackToLetters.numericPad());
+        assertFalse(textBackToLetters.symbols());
+        assertFalse(textBackToLetters.moreSymbols());
+        assertTrue(textBackToLetters.showLetters());
+    }
+
+    @Test public void uiModeOnlyConfigRestartPreservesNumericAbcLayerWithoutWeakeningResets() {
+        int phoneType = InputType.TYPE_CLASS_PHONE;
+        int numberType = InputType.TYPE_CLASS_NUMBER;
+        InputPolicy.LayerState phoneAbc = InputPolicy.LayerState.startInput(phoneType).exitNumericPad();
+        assertEquals(InputPolicy.NumericVariant.PHONE, phoneAbc.variant());
+        assertFalse(phoneAbc.showNumeric());
+        assertTrue(phoneAbc.showLetters());
+
+        // Switching light/dark mode (uiMode-only config restart) on the same numeric variant keeps ABC layer.
+        InputPolicy.LayerState afterThemeSwitch = phoneAbc.onStartInput(phoneType, true, true, false);
+        assertEquals(phoneAbc, afterThemeSwitch);
+        assertFalse(afterThemeSwitch.showNumeric());
+        assertTrue(afterThemeSwitch.showLetters());
+
+        // Real field switch (restarting == false), non-uiMode restart, policy change, or numeric variant change
+        // must reset back to the incoming field's default numeric keypad.
+        assertTrue(phoneAbc.onStartInput(phoneType, true, false, false).showNumeric());
+        assertTrue(phoneAbc.onStartInput(phoneType, false, true, false).showNumeric());
+        assertTrue(phoneAbc.onStartInput(phoneType, true, true, true).showNumeric());
+        InputPolicy.LayerState switchedVariant = phoneAbc.onStartInput(numberType, true, true, false);
+        assertEquals(InputPolicy.NumericVariant.NUMBER, switchedVariant.variant());
+        assertTrue(switchedVariant.showNumeric());
+    }
+
     @Test public void modeLabelDistinguishesDirectChineseEnglishAndPrivateNoLearning() {
         InputPolicy direct = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
         assertEquals("直接输入", direct.modeLabel(false, true, false));
