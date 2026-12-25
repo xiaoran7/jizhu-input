@@ -136,6 +136,13 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          fi
+
       - name: Run Android JUnit4 unit tests
         working-directory: android-ime
         run: ./gradlew testDebugUnitTest --no-daemon
