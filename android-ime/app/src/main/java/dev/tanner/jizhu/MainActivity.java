@@ -70,6 +70,10 @@ public final class MainActivity extends Activity {
         if (getIntent().getBooleanExtra("dream", false)) {
             scroll.post(() -> scroll.smoothScrollTo(0, sync.getTop()));
         }
+        if (getIntent().getBooleanExtra("request_microphone", false)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+        }
     }
 
     private View header() {

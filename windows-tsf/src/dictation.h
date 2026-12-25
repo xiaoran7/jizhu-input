@@ -52,7 +52,6 @@ private:
     std::wstring draft_;
     std::size_t cursor_ = 0;
     bool retry_ = false;
-    ULONGLONG dismiss_ = 0;
 };
 
 }  // namespace jizhu

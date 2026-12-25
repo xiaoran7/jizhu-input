@@ -1,8 +1,8 @@
 #include "dictation.h"
+#include "../../windows-voice/dictation_error.h"
 
 #include <commctrl.h>
 #include <algorithm>
-#include <charconv>
 #include <string_view>
 #include <vector>
 
@@ -67,41 +67,6 @@ bool launchVoiceProcess(const std::wstring& options, HANDLE& commands, HANDLE& r
         if (worker) *worker = nullptr;
     }
     return ok;
-}
-
-bool parseSessionId(std::string_view token, uint64_t& out) {
-    if (token.empty()) return false;
-    uint64_t value = 0;
-    const auto* begin = token.data();
-    const auto* end = begin + token.size();
-    auto [ptr, ec] = std::from_chars(begin, end, value);
-    if (ec != std::errc{} || ptr != end || value == 0) return false;
-    out = value;
-    return true;
-}
-
-struct WorkerReply {
-    std::string_view verb;
-    uint64_t id = 0;
-    std::string_view payload;
-    bool fatal = false;
-};
-
-bool parseReply(std::string_view line, WorkerReply& out) {
-    if (line.starts_with("jizhu-windows-voice:") || line.starts_with("fatal ")) {
-        out = {line, 0, {}, true};
-        return true;
-    }
-    const auto sp1 = line.find(' ');
-    if (sp1 == std::string_view::npos) return false;
-    const auto verb = line.substr(0, sp1);
-    const auto rest = line.substr(sp1 + 1);
-    const auto sp2 = rest.find(' ');
-    const auto idToken = sp2 == std::string_view::npos ? rest : rest.substr(0, sp2);
-    uint64_t id = 0;
-    if (!parseSessionId(idToken, id)) return false;
-    out = {verb, id, sp2 == std::string_view::npos ? std::string_view{} : rest.substr(sp2 + 1), false};
-    return true;
 }
 
 std::size_t previous(const std::wstring& text, std::size_t position) {
@@ -213,7 +178,7 @@ bool Dictation::start(ITfContext* context) {
         return false;
     }
     session_ = nextSession_++;
-    if (!startSession()) error(L"听写程序启动失败，请检查 voice 目录", true);
+    if (!startSession()) error(voice::errorMessage(voice::ErrorCode::worker_launch_failed), true);
     return true;
 }
 
@@ -261,12 +226,11 @@ void Dictation::error(const wchar_t* text, bool closeWorkerPipes) {
     session_ = 0;
     reusedWorker_ = false;
     phase_ = Phase::error;
-    dismiss_ = GetTickCount64() + 4000;
-    editor_.display(text);
+    editor_.display(text, L"Enter 重试    Esc 关闭");
 }
 
 void Dictation::poll() {
-    if (!focused() || (phase_ == Phase::error && GetTickCount64() >= dismiss_)) {
+    if (!focused()) {
         cancel();
         return;
     }
@@ -278,10 +242,10 @@ void Dictation::poll() {
             closeWorker();
             session_ = nextSession_++;
             if (launch() && send("start " + std::to_string(session_) + "\n")) return;
-            error(L"听写程序启动失败，请检查 voice 目录", true);
+            error(voice::errorMessage(voice::ErrorCode::worker_launch_failed), true);
             return;
         }
-        error(phase_ == Phase::saving ? L"文字已上屏，未收到本机保存回执" : L"听写已中断，请检查麦克风和模型", true);
+        error(phase_ == Phase::saving ? L"文字已上屏，未收到本机保存回执" : L"听写已中断，请重试", true);
         return;
     }
     if (!available) return;
@@ -298,10 +262,10 @@ void Dictation::poll() {
         auto line = buffer_.substr(0, end);
         if (!line.empty() && line.back() == '\r') line.pop_back();
         buffer_.erase(0, end + 1);
-        WorkerReply reply;
-        if (!parseReply(line, reply)) continue;
+        voice::WorkerReply reply;
+        if (!voice::parseWorkerReply(line, reply)) continue;
         if (reply.fatal) {
-            error(L"听写失败，请检查麦克风、模型和同步设置", true);
+            error(voice::errorMessage(reply.error), true);
             return;
         }
         if (reply.id != session_) continue;
@@ -324,11 +288,7 @@ void Dictation::poll() {
             cursor_ = draft_.size();
             if (reply.verb == "final") phase_ = Phase::editing;
         } else if (reply.verb == "error") {
-            if (reply.payload.find("empty recognition result") != std::string_view::npos) {
-                error(L"没有听清，请重新听写", false);
-            } else {
-                error(L"听写失败，请检查麦克风、模型和同步设置", false);
-            }
+            error(voice::errorMessage(reply.error), false);
             return;
         }
     }
@@ -363,7 +323,7 @@ void Dictation::display() {
 bool Dictation::accepts(WPARAM key) const {
     if (phase_ == Phase::saving) return false;
     if (key == VK_ESCAPE) return true;
-    if (phase_ == Phase::error) return false;
+    if (phase_ == Phase::error) return key == VK_RETURN;
     if (key == VK_RETURN) return true;
     if (phase_ != Phase::editing) return false;
     return editor_.accepts(key) || (key >= '0' && key <= '9') || (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) ||
@@ -382,6 +342,13 @@ bool Dictation::confirming(WPARAM key) const {
 }
 
 void Dictation::press(WPARAM key) {
+    if (phase_ == Phase::error) {
+        if (key == VK_RETURN) {
+            ITfContext* target = context_;
+            if (target) start(target);
+        }
+        return;
+    }
     if (phase_ != Phase::editing) {
         if (phase_ == Phase::recording) {
             phase_ = Phase::stopping;

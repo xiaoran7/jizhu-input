@@ -1,4 +1,5 @@
 #include "voice_log.h"
+#include "dictation_error.h"
 #include "habits.h"
 #include "device_id.h"
 
@@ -48,7 +49,7 @@ std::string timestamp() {
 namespace {
 fs::path localFolder() {
     fs::path root = environment(L"LOCALAPPDATA");
-    if (!root.is_absolute()) throw std::runtime_error("LOCALAPPDATA is unavailable");
+    if (!root.is_absolute()) throw VoiceError(ErrorCode::storage_failed, "LOCALAPPDATA is unavailable");
     return root / "Jizhu" / "Input";
 }
 
@@ -65,14 +66,14 @@ struct Endpoint {
         if (url.find_first_of(L"?#@\\\r\n\t ") != std::wstring::npos ||
             !WinHttpCrackUrl(url.c_str(), 0, 0, &parts) || !parts.dwHostNameLength ||
             (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS)) {
-            throw std::runtime_error("invalid voice server URL");
+            throw VoiceError(ErrorCode::config_invalid, "invalid voice server URL");
         }
         host.assign(parts.lpszHostName, parts.dwHostNameLength);
         if (parts.dwUrlPathLength) prefix.assign(parts.lpszUrlPath, parts.dwUrlPathLength);
         port = parts.nPort;
         flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
         if (!flags && host != L"127.0.0.1" && host != L"localhost" && host != L"[::1]" && host != L"::1") {
-            throw std::runtime_error("use HTTPS for a non-loopback voice server");
+            throw VoiceError(ErrorCode::config_invalid, "use HTTPS for a non-loopback voice server");
         }
     }
 };
@@ -438,7 +439,9 @@ void inputWorker(const std::wstring& device) {
 
 void Destination::validate() const {
     if (server.empty()) return;
-    if (token.find_first_of(L"\r\n") != std::wstring::npos) throw std::runtime_error("invalid API token");
+    if (token.find_first_of(L"\r\n") != std::wstring::npos) {
+        throw VoiceError(ErrorCode::config_invalid, "invalid API token");
+    }
     Endpoint checked(server);
 }
 
