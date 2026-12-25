@@ -3,9 +3,11 @@ package dev.tanner.jizhu;
 import android.content.res.Configuration;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.inputmethod.InputMethod;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /** Pure-Java hardware key router and collapsed-view policy for physical keyboards. */
 final class HardwareKeyRouter {
@@ -68,6 +70,7 @@ final class HardwareKeyRouter {
     private int pendingShiftKeyCode;
     private boolean doubleQuoteOpen;
     private boolean singleQuoteOpen;
+    private boolean softKeyboardRequested;
 
     void reset() {
         interceptedKeys.clear();
@@ -78,6 +81,41 @@ final class HardwareKeyRouter {
     void resetQuotes() {
         doubleQuoteOpen = false;
         singleQuoteOpen = false;
+    }
+
+    boolean isSoftKeyboardRequested() {
+        return softKeyboardRequested;
+    }
+
+    void clearSoftKeyboardRequest() {
+        softKeyboardRequested = false;
+    }
+
+    static boolean isExplicitShowRequest(int flags, boolean configChange) {
+        return !configChange
+                && (flags & (InputMethod.SHOW_EXPLICIT | InputMethod.SHOW_FORCED)) != 0;
+    }
+
+    static boolean shouldResetSoftKeyboardRequest(boolean restarting, boolean sameField, boolean policyChanged) {
+        return !restarting || !sameField || policyChanged;
+    }
+
+    boolean onShowInputRequested(int flags, boolean configChange,
+                                 BooleanSupplier superCall, Runnable refreshView) {
+        boolean explicit = isExplicitShowRequest(flags, configChange);
+        boolean previous = softKeyboardRequested;
+        if (explicit) {
+            softKeyboardRequested = true;
+        }
+        boolean shown = superCall.getAsBoolean();
+        if (!shown) {
+            softKeyboardRequested = previous;
+            return false;
+        }
+        if (explicit) {
+            refreshView.run();
+        }
+        return true;
     }
 
     static boolean isHardwareKeyboardActive(int hardKeyboardHidden) {
@@ -134,7 +172,7 @@ final class HardwareKeyRouter {
 
         boolean shiftPressed = (metaState & KeyEvent.META_SHIFT_ON) != 0;
         if (shiftPressed && keyCode == KeyEvent.KEYCODE_SPACE && !ctx.hasRecording()) {
-            return intercept(keyCode, Action.switchLanguage());
+            return intercept(keyCode, repeatCount == 0 ? Action.switchLanguage() : Action.consume());
         }
 
         if (ctx.hasRecording()) {

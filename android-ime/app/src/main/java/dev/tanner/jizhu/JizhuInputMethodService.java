@@ -104,7 +104,6 @@ public final class JizhuInputMethodService extends InputMethodService {
     private boolean listening;
     private final DictationState dictation = new DictationState();
     private final HardwareKeyRouter hardwareKeys = new HardwareKeyRouter();
-    private boolean softKeyboardRequested;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -148,7 +147,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         session = UUID.randomUUID().toString();
         selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
         showingPanel = shift = locked = moreSymbols = false;
-        softKeyboardRequested = false;
+        if (HardwareKeyRouter.shouldResetSoftKeyboardRequest(restarting, sameField, policyChanged)) {
+            hardwareKeys.clearSoftKeyboardRequest();
+        }
         symbols = numeric;
         cancelKeyInteractions();
         hardwareKeys.reset();
@@ -191,7 +192,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public void onFinishInputView(boolean finishingInput) {
         cancelKeyInteractions();
         hardwareKeys.reset();
-        softKeyboardRequested = false;
+        hardwareKeys.clearSoftKeyboardRequest();
         switch (DictationState.finishViewAction(finishingInput, recording != null, transcript != null)) {
             case CANCEL_ALL -> cancelVoice();
             case STOP_RECORDING -> stopRecording();
@@ -204,7 +205,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     @Override public void onFinishInput() {
         cancelKeyInteractions();
         hardwareKeys.reset();
-        softKeyboardRequested = false;
+        hardwareKeys.clearSoftKeyboardRequest();
         cancelVoice();
         activeField = null;
         super.onFinishInput();
@@ -247,13 +248,21 @@ public final class JizhuInputMethodService extends InputMethodService {
                 !pending.isEmpty(),
                 recording != null,
                 transcript != null,
-                softKeyboardRequested);
+                hardwareKeys.isSoftKeyboardRequested());
+    }
+
+    @Override public boolean onShowInputRequested(int flags, boolean configChange) {
+        return hardwareKeys.onShowInputRequested(
+                flags,
+                configChange,
+                () -> super.onShowInputRequested(flags, configChange),
+                this::refresh);
     }
 
     @Override public void onConfigurationChanged(Configuration newConfig) {
-        super.onConfigurationChanged(newConfig);
         hardwareKeys.reset();
-        softKeyboardRequested = false;
+        hardwareKeys.clearSoftKeyboardRequest();
+        super.onConfigurationChanged(newConfig);
         updateInputViewShown();
         refresh();
     }
@@ -964,7 +973,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         if (keys != null) {
             boolean collapseKeys = HardwareKeyRouter.shouldCollapseSoftKeys(
-                    isHardwareKeyboardActive(), softKeyboardRequested, showingPanel);
+                    isHardwareKeyboardActive(), hardwareKeys.isSoftKeyboardRequested(), showingPanel);
             keys.setVisibility(collapseKeys ? View.GONE : toAndroidVisibility(viewState.keysVisibility()));
         }
     }

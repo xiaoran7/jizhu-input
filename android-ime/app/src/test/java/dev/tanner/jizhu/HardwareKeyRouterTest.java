@@ -4,8 +4,11 @@ import android.content.res.Configuration;
 import android.text.InputType;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.inputmethod.InputMethod;
 
 import org.junit.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.tanner.jizhu.HardwareKeyRouter.Action;
 import static dev.tanner.jizhu.HardwareKeyRouter.ActionType;
@@ -177,6 +180,34 @@ public class HardwareKeyRouterTest {
         assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
     }
 
+    @Test public void shiftSpaceAutoRepeatSwitchesLanguageOnlyOnceAndConsumesKeyUp() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context idle = chineseIdle();
+
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.SWITCH_LANGUAGE,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 0).type());
+        // Held Shift+Space auto-repeats are consumed without toggling again.
+        assertEquals(ActionType.CONSUME,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 1).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 2).type());
+        // Matching Space release is consumed once; Shift release does not trigger a second toggle.
+        assertEquals(ActionType.CONSUME,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SPACE, KeyEvent.META_SHIFT_ON).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SPACE, KeyEvent.META_SHIFT_ON).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+
+        // A fresh Shift+Space press toggles again.
+        assertEquals(ActionType.SWITCH_LANGUAGE,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SPACE, ' ', KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SPACE, KeyEvent.META_SHIFT_ON).type());
+    }
+
     @Test public void shortcutModifiersAndSystemKeysAlwaysPassThrough() {
         HardwareKeyRouter router = new HardwareKeyRouter();
         Context composing = chineseComposing(4);
@@ -300,5 +331,64 @@ public class HardwareKeyRouterTest {
         assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, false, false));
         assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, true, false));
         assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, true, true));
+    }
+
+    @Test public void explicitShowInputRequestExpandsSoftKeysAndSyncsRefresh() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        AtomicInteger refreshCount = new AtomicInteger();
+
+        assertFalse(router.isSoftKeyboardRequested());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Implicit show request (flags == 0) keeps soft keys collapsed and does not force refresh.
+        assertTrue(router.onShowInputRequested(0, false, () -> true, refreshCount::incrementAndGet));
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(0, refreshCount.get());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Config-change show request (e.g. hardware keyboard just attached) does not re-expand soft keys.
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT, true, () -> true, refreshCount::incrementAndGet));
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(0, refreshCount.get());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Explicit user show request sets softKeyboardRequested BEFORE super.onShowInputRequested
+        // calls onEvaluateInputViewShown (allowing directOnly fields too), then triggers refresh.
+        boolean shown = router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT,
+                false,
+                () -> HardwareKeyRouter.shouldShowInputView(
+                        true, true, false, false, false, false, router.isSoftKeyboardRequested()),
+                refreshCount::incrementAndGet);
+        assertTrue(shown);
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(1, refreshCount.get());
+        assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Same-field restart without policy change preserves explicit soft-keyboard request;
+        // new field, different field, or policy change resets it.
+        assertFalse(HardwareKeyRouter.shouldResetSoftKeyboardRequest(true, true, false));
+        assertTrue(HardwareKeyRouter.shouldResetSoftKeyboardRequest(false, true, false));
+        assertTrue(HardwareKeyRouter.shouldResetSoftKeyboardRequest(true, false, false));
+        assertTrue(HardwareKeyRouter.shouldResetSoftKeyboardRequest(true, true, true));
+
+        // Clearing on finish/config change collapses soft keys again.
+        router.clearSoftKeyboardRequest();
+        assertFalse(router.isSoftKeyboardRequested());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+
+        // Rejected super.onShowInputRequested rolls back softKeyboardRequested without refreshing.
+        assertFalse(router.onShowInputRequested(
+                InputMethod.SHOW_FORCED, false, () -> false, refreshCount::incrementAndGet));
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(1, refreshCount.get());
+
+        // Accepted SHOW_FORCED expands soft keys and refreshes.
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_FORCED, false, () -> true, refreshCount::incrementAndGet));
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(2, refreshCount.get());
+        assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
     }
 }
