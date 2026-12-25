@@ -459,7 +459,7 @@ try {
     try {
       silentWorker.send('start 1');
       await silentWorker.waitFor(line => line === 'ready 1');
-      await silentWorker.waitFor(line => line === 'error 1 empty recognition result');
+      await silentWorker.waitFor(line => line === 'error 1 empty_speech empty recognition result');
       assert.equal(silentWorker.child.exitCode, null);
       silentWorker.send('start 2');
       await silentWorker.waitFor(line => line === 'ready 2');
@@ -470,6 +470,27 @@ try {
       assert.equal(signal, null);
     } finally {
       if (silentWorker.child.exitCode === null) silentWorker.child.kill();
+    }
+
+    // Missing voice model and invalid sync config must emit structured fatal error codes.
+    const badModelWorker = startWorker({ JIZHU_VOICE_MODEL: path.join(sandbox, 'missing-model') });
+    try {
+      const line = await badModelWorker.waitFor(reply => reply.startsWith('fatal '));
+      assert.ok(line.startsWith('fatal model_load_failed '), `Unexpected fatal reply: ${line}`);
+      const [code] = await badModelWorker.exitPromise;
+      assert.equal(code, 1);
+    } finally {
+      if (badModelWorker.child.exitCode === null) badModelWorker.child.kill();
+    }
+
+    const badConfigWorker = startWorker({ JIZHU_VOICE_SERVER: 'http://example.com' });
+    try {
+      const line = await badConfigWorker.waitFor(reply => reply.startsWith('fatal '));
+      assert.ok(line.startsWith('fatal config_invalid '), `Unexpected fatal reply: ${line}`);
+      const [code] = await badConfigWorker.exitPromise;
+      assert.equal(code, 1);
+    } finally {
+      if (badConfigWorker.child.exitCode === null) badConfigWorker.child.kill();
     }
 
     // Idle release timeout must free the model and terminate cleanly.

@@ -1,3 +1,4 @@
+#include "dictation_error.h"
 #include "microphone.h"
 #include "voice_log.h"
 #include <build_config.h>
@@ -94,7 +95,7 @@ Options parse(int argc, wchar_t** argv) {
             const auto idleEnv = environment(L"JIZHU_VOICE_IDLE_MS");
             if (!idleEnv.empty()) {
                 const auto parsed = parsePositiveUint(utf8(idleEnv));
-                if (!parsed) throw std::runtime_error("invalid JIZHU_VOICE_IDLE_MS");
+                if (!parsed) throw VoiceError(ErrorCode::config_invalid, "invalid JIZHU_VOICE_IDLE_MS");
                 options.idleReleaseMs = *parsed;
             }
         }
@@ -160,7 +161,7 @@ std::optional<std::string> review(const Options& options, const std::string& tra
 }
 
 std::string decoded(const char* result, const char* key) {
-    if (!result) throw std::runtime_error("no recognition result");
+    if (!result) throw VoiceError(ErrorCode::decoding_failed, "no recognition result");
     auto text = json::parse(result).at(key).get<std::string>();
     // Match the Android Chinese dictation policy for Vosk token separators.
     std::erase(text, ' ');
@@ -179,9 +180,9 @@ uint32_t wavData(std::istream& input) {
         input.read(reinterpret_cast<char*>(&value), bytes);
         return value;
     };
-    if (tag() != "RIFF") throw std::runtime_error("expected RIFF");
+    if (tag() != "RIFF") throw VoiceError(ErrorCode::audio_read_failed, "expected RIFF");
     number(4);
-    if (tag() != "WAVE") throw std::runtime_error("expected WAVE");
+    if (tag() != "WAVE") throw VoiceError(ErrorCode::audio_read_failed, "expected WAVE");
     bool pcm = false;
     while (input) {
         auto chunk = tag();
@@ -189,17 +190,17 @@ uint32_t wavData(std::istream& input) {
         if (chunk == "fmt ") {
             if (size < 16 || number(2) != 1 || number(2) != 1 || number(4) != 16000 ||
                 number(4) != 32000 || number(2) != 2 || number(2) != 16) {
-                throw std::runtime_error("WAV must be 16 kHz mono PCM16");
+                throw VoiceError(ErrorCode::audio_read_failed, "WAV must be 16 kHz mono PCM16");
             }
             pcm = true;
             size -= 16;
         } else if (chunk == "data") {
-            if (!pcm || !size || size % 2) throw std::runtime_error("invalid WAV data");
+            if (!pcm || !size || size % 2) throw VoiceError(ErrorCode::audio_read_failed, "invalid WAV data");
             return size;
         }
         input.seekg(std::streamoff(size) + (size & 1), std::ios::cur);
     }
-    throw std::runtime_error("WAV lacks audio data");
+    throw VoiceError(ErrorCode::audio_read_failed, "WAV lacks audio data");
 }
 
 std::string recognizeWithModel(VoskModel* model, const Options& options, std::string& started,
@@ -209,7 +210,7 @@ std::string recognizeWithModel(VoskModel* model, const Options& options, std::st
                                bool pacedWav) {
     std::unique_ptr<VoskRecognizer, decltype(&vosk_recognizer_free)> recognizer(
         vosk_recognizer_new(model, 16000), vosk_recognizer_free);
-    if (!recognizer) throw std::runtime_error("cannot create recognizer");
+    if (!recognizer) throw VoiceError(ErrorCode::decoding_failed, "cannot create recognizer");
 
     std::string confirmed, last;
     auto ready = [&]() {
@@ -218,7 +219,7 @@ std::string recognizeWithModel(VoskModel* model, const Options& options, std::st
     };
     auto audio = [&](const char* data, std::size_t length) {
         int result = vosk_recognizer_accept_waveform(recognizer.get(), data, static_cast<int>(length));
-        if (result < 0) throw std::runtime_error("voice decoding failed");
+        if (result < 0) throw VoiceError(ErrorCode::decoding_failed, "voice decoding failed");
         if (result) confirmed += decoded(vosk_recognizer_result(recognizer.get()), "text");
         auto preview = confirmed;
         if (!result) preview += decoded(vosk_recognizer_partial_result(recognizer.get()), "partial");
@@ -233,7 +234,7 @@ std::string recognizeWithModel(VoskModel* model, const Options& options, std::st
         if (!captureMicrophone(pollControl, ready, audio)) return {};
     } else {
         std::ifstream file(options.wav, std::ios::binary);
-        if (!file) throw std::runtime_error("cannot open WAV");
+        if (!file) throw VoiceError(ErrorCode::audio_read_failed, "cannot open WAV");
         auto remaining = wavData(file);
         ready();
         char frame[3200];
@@ -245,13 +246,13 @@ std::string recognizeWithModel(VoskModel* model, const Options& options, std::st
                 Sleep(100);
             }
             auto count = std::min<uint32_t>(remaining, sizeof(frame));
-            if (!file.read(frame, count)) throw std::runtime_error("truncated WAV");
+            if (!file.read(frame, count)) throw VoiceError(ErrorCode::audio_read_failed, "truncated WAV");
             audio(frame, count);
             remaining -= count;
         }
     }
     confirmed += decoded(vosk_recognizer_final_result(recognizer.get()), "text");
-    if (confirmed.empty()) throw std::runtime_error("empty recognition result");
+    if (confirmed.empty()) throw VoiceError(ErrorCode::empty_speech, "empty recognition result");
     return confirmed;
 }
 
@@ -260,7 +261,7 @@ std::string recognize(const Options& options, std::string& started) {
     vosk_set_log_level(-1);
     std::unique_ptr<VoskModel, decltype(&vosk_model_free)> model(
         vosk_model_new(utf8(options.model.wstring()).c_str()), vosk_model_free);
-    if (!model) throw std::runtime_error("cannot load voice model");
+    if (!model) throw VoiceError(ErrorCode::model_load_failed, "cannot load voice model");
     return recognizeWithModel(
         model.get(), options, started,
         [&]() { return control(options.tsf); },
@@ -384,7 +385,8 @@ int runTsfWorker(const Options& options) {
     std::unique_ptr<VoskModel, decltype(&vosk_model_free)> model(
         vosk_model_new(utf8(options.model.wstring()).c_str()), vosk_model_free);
     if (!model) {
-        std::cout << "fatal cannot load voice model" << std::endl;
+        std::cout << "fatal " << errorCodeName(ErrorCode::model_load_failed) << " cannot load voice model"
+                  << std::endl;
         return 1;
     }
 
@@ -477,8 +479,18 @@ int runTsfWorker(const Options& options) {
             saveRecording(options.destination, options.app, options.identity, started, finished, transcript, *corrected);
             std::cout << "saved " << sessionId << std::endl;
             if (!options.destination.server.empty()) spawnDetachedSync();
+        } catch (const VoiceError& error) {
+            std::cout << "error " << sessionId << ' ' << errorCodeName(error.code()) << ' '
+                      << sanitizeLine(error.what()) << std::endl;
+        } catch (const json::exception& error) {
+            std::cout << "error " << sessionId << ' ' << errorCodeName(ErrorCode::decoding_failed) << ' '
+                      << sanitizeLine(error.what()) << std::endl;
+        } catch (const fs::filesystem_error& error) {
+            std::cout << "error " << sessionId << ' ' << errorCodeName(ErrorCode::storage_failed) << ' '
+                      << sanitizeLine(error.what()) << std::endl;
         } catch (const std::exception& error) {
-            std::cout << "error " << sessionId << ' ' << sanitizeLine(error.what()) << std::endl;
+            std::cout << "error " << sessionId << ' ' << errorCodeName(ErrorCode::unknown) << ' '
+                      << sanitizeLine(error.what()) << std::endl;
         }
     }
     return 0;
@@ -486,6 +498,13 @@ int runTsfWorker(const Options& options) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    bool tsfWorkerMode = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::wstring_view(argv[i]) == L"--tsf-worker") {
+            tsfWorkerMode = true;
+            break;
+        }
+    }
     try {
         if (argc == 3 && std::wstring_view(argv[1]) == L"--input-worker") {
             _setmode(_fileno(stdout), _O_BINARY);
@@ -513,8 +532,20 @@ int wmain(int argc, wchar_t** argv) {
                       << std::endl;
         }
         return syncPending(options.destination, options.tsf) ? 0 : 1;
+    } catch (const VoiceError& error) {
+        if (tsfWorkerMode) {
+            std::cout << "fatal " << errorCodeName(error.code()) << ' ' << sanitizeLine(error.what()) << std::endl;
+        } else {
+            std::cerr << "jizhu-windows-voice: " << error.what() << std::endl;
+        }
+        return 1;
     } catch (const std::exception& error) {
-        std::cerr << "jizhu-windows-voice: " << error.what() << std::endl;
+        if (tsfWorkerMode) {
+            std::cout << "fatal " << errorCodeName(ErrorCode::unknown) << ' ' << sanitizeLine(error.what())
+                      << std::endl;
+        } else {
+            std::cerr << "jizhu-windows-voice: " << error.what() << std::endl;
+        }
         return 1;
     }
 }

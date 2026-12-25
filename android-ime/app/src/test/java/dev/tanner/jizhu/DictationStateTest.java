@@ -284,6 +284,74 @@ public class DictationStateTest {
         assertEquals(FinishViewAction.NONE, DictationState.finishViewAction(false, false, false));
     }
 
+    @Test public void errorPromptMapsEveryFailureReasonToDistinctPlainLanguageAction() {
+        var messages = new java.util.HashSet<String>();
+        for (Dictation.FailureReason reason : Dictation.FailureReason.values()) {
+            DictationState.ErrorPrompt prompt = DictationState.errorPrompt(reason);
+            assertEquals(reason, prompt.reason());
+            assertNotNull(prompt.message());
+            assertFalse(prompt.message().isBlank());
+            assertFalse("Message must not expose internal folder names: " + prompt.message(),
+                    prompt.message().toLowerCase().contains("voice"));
+            assertFalse("Message must not expose paths: " + prompt.message(),
+                    prompt.message().contains("/") || prompt.message().contains("\\"));
+            assertTrue("Expected distinct message for " + reason, messages.add(prompt.message()));
+            if (reason == Dictation.FailureReason.PERMISSION_DENIED) {
+                assertEquals(DictationState.ErrorAction.GRANT_PERMISSION, prompt.primaryAction());
+                assertEquals("去授权", prompt.primaryLabel());
+            } else {
+                assertEquals(DictationState.ErrorAction.RETRY, prompt.primaryAction());
+                assertEquals("重试", prompt.primaryLabel());
+            }
+        }
+
+        DictationState.ErrorPrompt nullFallback = DictationState.errorPrompt(null);
+        assertEquals(Dictation.FailureReason.UNKNOWN, nullFallback.reason());
+        assertEquals(DictationState.ErrorAction.RETRY, nullFallback.primaryAction());
+        assertEquals("重试", nullFallback.primaryLabel());
+    }
+
+    @Test public void inlineErrorStateTransitionsKeepKeyboardUsableAndClearCleanly() {
+        DictationState state = new DictationState();
+        assertFalse(state.hasError());
+        assertNull(state.error());
+
+        state.setError(Dictation.FailureReason.MICROPHONE_UNAVAILABLE);
+        assertTrue(state.hasError());
+        assertEquals(Dictation.FailureReason.MICROPHONE_UNAVAILABLE, state.error());
+        assertTrue(DictationState.isActive(false, false, true));
+
+        // Inline error keeps draft hidden and keyboard visible so typing is never trapped.
+        ViewState errorView = DictationState.viewState(false, false, true);
+        assertEquals(Visibility.GONE, errorView.draftVisibility());
+        assertFalse(errorView.draftEnabled());
+        assertEquals(Visibility.VISIBLE, errorView.keysVisibility());
+
+        // Null error normalizes to UNKNOWN.
+        state.setError(null);
+        assertTrue(state.hasError());
+        assertEquals(Dictation.FailureReason.UNKNOWN, state.error());
+
+        // clearError dismisses inline error directly.
+        state.clearError();
+        assertFalse(state.hasError());
+        assertNull(state.error());
+
+        // setText, snapshot, and clear all clear any lingering error.
+        state.setError(Dictation.FailureReason.PERMISSION_DENIED);
+        state.setText("正在加载离线模型…");
+        assertFalse(state.hasError());
+
+        state.setError(Dictation.FailureReason.AUDIO_READ_FAILED);
+        state.snapshot("草稿", 0, 2);
+        assertFalse(state.hasError());
+
+        state.setError(Dictation.FailureReason.STORAGE_FAILED);
+        state.clear();
+        assertFalse(state.hasError());
+        assertEquals("", state.text());
+    }
+
     @Test public void uiModeOnlyConfigRestartPreservesCompositionWithoutWeakeningRealFieldSwitches() {
         // Only a synchronous uiMode-only configuration restart on a non-direct field with unchanged policy
         // is allowed to preserve normal Rime composition.

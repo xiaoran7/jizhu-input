@@ -239,6 +239,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void reset() {
         cancelKeyInteractions();
         latin = afterDigit = false;
+        dictation.clearError();
         hardwareKeys.resetQuotes();
         boolean wasBlocked = rimeBlocked;
         clearRime(false);
@@ -701,6 +702,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void openPanel(Symbols.Category first) {
+        dictation.clearError();
         cancelKeyInteractions();
         showingPanel = true;
         panel.open(first);
@@ -756,6 +758,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void pressLetter(char letter) {
+        dismissVoiceError();
         char typed = shift ? Character.toUpperCase(letter) : letter;
         if (policy.directOnly() || rimeBlocked) commit(String.valueOf(typed));
         else step(typed, -1);
@@ -850,6 +853,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void pressSpace() {
+        dismissVoiceError();
         if (!pending.isEmpty()) flushRaw();
         else if (state.spaceSelectsCandidate(chinese())) step(' ', 0);
         else if (state.active()) submit(state.input() + " ", "");
@@ -940,6 +944,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void toggleSymbols() {
+        dictation.clearError();
         layer = layer.toggleSymbols();
         shift = locked;
         updateKeyboard();
@@ -1043,6 +1048,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void punctuation(String text) {
+        dismissVoiceError();
         if (policy.directOnly() || rimeBlocked) {
             commit(text);
         } else if (!pending.isEmpty()) {
@@ -1054,6 +1060,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void backspace() {
+        dismissVoiceError();
         if (!pending.isEmpty()) reset();
         else if (state.active()) step(Rime.BACKSPACE, -1);
         else if (transcript != null) replaceDraft("");
@@ -1085,6 +1092,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void enter() {
+        dismissVoiceError();
         if (state.active() || !pending.isEmpty()) flushRaw();
         else if (transcript != null) confirmVoice();
         else if (!sendDefaultEditorAction(true)) {
@@ -1132,7 +1140,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void syncDraftViews() {
-        DictationState.ViewState viewState = DictationState.viewState(recording != null, transcript != null);
+        DictationState.ViewState viewState = DictationState.viewState(
+                recording != null, transcript != null, dictation.hasError());
         if (draft != null) {
             draft.setVisibility(toAndroidVisibility(viewState.draftVisibility()));
             draft.setEnabled(viewState.draftEnabled());
@@ -1146,11 +1155,9 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void startVoice() {
         if (policy.directOnly() || recording != null) return;
+        dictation.clearError();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            startActivity(new Intent(this, MainActivity.class)
-                    .putExtra(MainActivity.EXTRA_MIC_RECOVERY, true)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            android.widget.Toast.makeText(this, "请先允许使用麦克风", android.widget.Toast.LENGTH_SHORT).show();
+            voiceError(Dictation.FailureReason.PERMISSION_DENIED);
             return;
         }
         recording = new Dictation();
@@ -1171,7 +1178,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
         }, result -> {
             if (result.text().isEmpty()) {
-                voiceError("没有听清，请再试一次");
+                voiceError(Dictation.FailureReason.EMPTY_SPEECH);
                 return;
             }
             recording = null;
@@ -1192,12 +1199,19 @@ public final class JizhuInputMethodService extends InputMethodService {
                     refresh();
                 });
             }
-        }, () -> voiceError("听写启动失败，请检查麦克风和设备存储"));
+        }, this::voiceError);
     }
 
-    private void voiceError(String message) {
+    private void voiceError(Dictation.FailureReason reason) {
         cancelVoice();
-        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
+        dictation.setError(reason);
+        refresh();
+    }
+
+    private void dismissVoiceError() {
+        if (!dictation.hasError()) return;
+        dictation.clearError();
+        refresh();
     }
 
     private void stopRecording() {
@@ -1231,7 +1245,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void confirmVoice() {
         String edited = (draft != null ? draft.getText().toString() : dictation.text()).trim();
         if (edited.isEmpty()) {
-            voiceError("已取消空白听写");
+            voiceError(Dictation.FailureReason.EMPTY_SPEECH);
             return;
         }
         var connection = getCurrentInputConnection();
@@ -1250,7 +1264,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void refresh() {
         syncDraftViews();
         if (candidateStrip == null) return;
-        boolean idle = recording == null && pending.isEmpty() && !state.active() && transcript == null;
+        boolean idle = recording == null && pending.isEmpty() && !state.active()
+                && transcript == null && !dictation.hasError();
         panel.root.setVisibility(showingPanel ? View.VISIBLE : View.GONE);
         toolbar.setVisibility(idle && !showingPanel ? View.VISIBLE : View.GONE);
         candidateStrip.begin(state, !idle && !showingPanel, chinese(), !pending.isEmpty());
@@ -1294,6 +1309,24 @@ public final class JizhuInputMethodService extends InputMethodService {
                 startVoice();
             });
             candidateStrip.choice("取消", ui.palette.rose, v -> cancelVoice());
+        } else if (dictation.hasError()) {
+            DictationState.ErrorPrompt prompt = DictationState.errorPrompt(dictation.error());
+            candidateStrip.setPreeditText(prompt.message(), "");
+            if (prompt.primaryAction() == DictationState.ErrorAction.GRANT_PERMISSION) {
+                candidateStrip.choice(prompt.primaryLabel(), ui.palette.gold, v -> {
+                    dismissVoiceError();
+                    startActivity(new Intent(this, MainActivity.class)
+                            .putExtra(MainActivity.EXTRA_REQUEST_MICROPHONE, true)
+                            .putExtra(MainActivity.EXTRA_MIC_RECOVERY, true)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                });
+            } else {
+                candidateStrip.choice(prompt.primaryLabel(), ui.palette.gold, v -> {
+                    dismissVoiceError();
+                    startVoice();
+                });
+            }
+            candidateStrip.choice("关闭", ui.palette.rose, v -> dismissVoiceError());
         } else {
             updateToolbar();
         }
