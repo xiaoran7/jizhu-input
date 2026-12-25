@@ -583,7 +583,6 @@ void testEnglishCaseAndMode() {
     assert(jizhu::englishCase("I", "i'm") == "I'm");
 
     // Cross-platform Composer English mode regression tests via FakeRime.
-void testComposerEnglishRanking() {
     jizhu::Spellings spellings;
     FakeRime::reset();
     RimeApi api = FakeRime::makeApi();
@@ -637,6 +636,18 @@ void testComposerEnglishRanking() {
 
     view = type("he");
     assert(view.candidates.size() >= 2 && view.candidates[0] == "he" && view.candidates[1] == "HelpDesk");
+}
+
+void testComposerEnglishRanking() {
+    jizhu::Spellings spellings;
+    FakeRime::reset();
+    RimeApi api = FakeRime::makeApi();
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(composer.setEnglishMode(true));
+
+    auto type = [&](std::string_view letters) {
+        composer.clear();
         for (char c : letters) assert(composer.key(c));
         return composer.view();
     };

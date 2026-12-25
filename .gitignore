@@ -17,6 +17,7 @@ key.properties
 keystore.properties
 *.ndjson
 *.wav
+!windows-voice/test/fixture.wav
 *.pcm
 *.userdb/
 *.userdb.txt
