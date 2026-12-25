@@ -7,6 +7,8 @@ const run = find('#run');
 const message = find('#message');
 let token = '';
 let pending = false;
+let sessionGeneration = 0;
+let activeController = null;
 
 function connected(ready) {
   login.hidden = ready;
@@ -59,6 +61,15 @@ function restoreFocus(target, force = false) {
 }
 
 function logout() {
+  sessionGeneration += 1;
+  if (activeController) {
+    activeController.abort();
+    activeController = null;
+  }
+  pending = false;
+  login.removeAttribute('aria-busy');
+  dashboard.removeAttribute('aria-busy');
+  run.textContent = '立即总结';
   token = '';
   login.reset();
   setTokenError(false);
@@ -137,11 +148,14 @@ async function request(path = '', body, toggle) {
     if (toggle) toggle.checked = !toggle.checked;
     return;
   }
+  const reqGen = sessionGeneration;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const wasDisconnected = !login.hidden;
   const focusTarget = captureFocus();
   const busy = path === '/run';
   const section = login.hidden ? dashboard : login;
   pending = true;
+  activeController = controller;
   section.setAttribute('aria-busy', 'true');
   if (busy) run.textContent = '正在总结…';
   message.textContent = '';
@@ -150,20 +164,23 @@ async function request(path = '', body, toggle) {
   let forceFocus = false;
   let rendered = false;
   try {
-    const response = await fetch('/v1/input/dream' + path, {
+    const options = {
       method: body ? 'POST' : 'GET',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
       body: JSON.stringify(body)
-    });
+    };
+    if (controller) options.signal = controller.signal;
+    const response = await fetch('/v1/input/dream' + path, options);
+    if (reqGen !== sessionGeneration) return;
     if (response.status === 401) {
       logout();
       setTokenError(true);
-      nextFocus = { type: 'id', id: 'token' };
-      forceFocus = true;
-      statusMessage = '令牌无效，请重新输入。';
+      tokenInput.focus();
+      message.textContent = '令牌无效，请重新输入。';
       return;
     }
     const data = await response.json();
+    if (reqGen !== sessionGeneration) return;
     if (response.ok) {
       rendered = true;
       statusMessage = render(data, path === '/remove' ? body : null);
@@ -176,9 +193,12 @@ async function request(path = '', body, toggle) {
       statusMessage = data.error || (toggle ? '开关更新失败，已恢复原状态。' : '操作失败，请重试。');
     }
   } catch {
+    if (reqGen !== sessionGeneration) return;
     if (toggle) toggle.checked = !toggle.checked;
     statusMessage = '连接失败，请刷新核对状态。';
   } finally {
+    if (reqGen !== sessionGeneration) return;
+    if (activeController === controller) activeController = null;
     if (busy && !rendered) run.textContent = '立即总结';
     section.removeAttribute('aria-busy');
     pending = false;
