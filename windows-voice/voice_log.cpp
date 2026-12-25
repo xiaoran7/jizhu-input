@@ -8,8 +8,10 @@
 #include <json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -217,6 +219,301 @@ std::optional<std::string_view> extractEventId(std::string_view line) {
     return extractGuidField(line, "\"event_id\":\"");
 }
 
+constexpr std::uint64_t kBoundaryWindowBytes = 1024;
+
+std::uint64_t combineU64(DWORD high, DWORD low) {
+    return (static_cast<std::uint64_t>(high) << 32) | static_cast<std::uint64_t>(low);
+}
+
+std::string sha256Hex(std::string_view data) {
+    static constexpr std::array<std::uint32_t, 64> k = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    std::array<std::uint32_t, 8> state = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    auto rotr = [](std::uint32_t x, unsigned n) -> std::uint32_t { return (x >> n) | (x << (32u - n)); };
+    auto compress = [&](const std::uint8_t* block) {
+        std::uint32_t w[64]{};
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<std::uint32_t>(block[i * 4]) << 24) |
+                   (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
+                   (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
+                   static_cast<std::uint32_t>(block[i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i) {
+            const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        std::uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+        std::uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+        for (int i = 0; i < 64; ++i) {
+            const std::uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            const std::uint32_t ch = (e & f) ^ (~e & g);
+            const std::uint32_t t1 = h + s1 + ch + k[i] + w[i];
+            const std::uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const std::uint32_t t2 = s0 + maj;
+            h = g; g = f; f = e; e = d + t1;
+            d = c; c = b; b = a; a = t1 + t2;
+        }
+        state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+        state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    };
+
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(data.data());
+    std::size_t offset = 0;
+    while (data.size() - offset >= 64) {
+        compress(bytes + offset);
+        offset += 64;
+    }
+    std::uint8_t tail[128]{};
+    const std::size_t rem = data.size() - offset;
+    if (rem > 0) std::memcpy(tail, bytes + offset, rem);
+    tail[rem] = 0x80u;
+    const std::size_t totalBlocks = rem < 56 ? 1 : 2;
+    const std::uint64_t bitLen = static_cast<std::uint64_t>(data.size()) * 8u;
+    const std::size_t lenPos = totalBlocks * 64 - 8;
+    for (int i = 0; i < 8; ++i) {
+        tail[lenPos + i] = static_cast<std::uint8_t>((bitLen >> (56 - i * 8)) & 0xffu);
+    }
+    compress(tail);
+    if (totalBlocks == 2) compress(tail + 64);
+
+    static constexpr char hexDigits[] = "0123456789abcdef";
+    std::string out(64, '0');
+    for (std::size_t i = 0; i < 8; ++i) {
+        for (int shift = 28, j = 0; shift >= 0; shift -= 4, ++j) {
+            out[i * 8 + j] = hexDigits[(state[i] >> shift) & 0xfu];
+        }
+    }
+    return out;
+}
+
+bool isSha256Hex(std::string_view value) {
+    if (value.size() != 64) return false;
+    for (char ch : value) {
+        if (!isHex(ch)) return false;
+    }
+    return true;
+}
+
+struct FileIdentity {
+    std::uint32_t volumeSerial = 0;
+    std::uint64_t fileIndex = 0;
+    std::uint64_t creationTime = 0;
+    std::uint64_t fileSize = 0;
+};
+
+struct TypingCheckpoint {
+    std::uint64_t offset = 0;
+    std::uint32_t volumeSerial = 0;
+    std::uint64_t fileIndex = 0;
+    std::uint64_t creationTime = 0;
+    std::string headHash;
+    std::string tailHash;
+};
+
+struct LedgerProbe {
+    std::uint64_t size = 0;
+    std::uint64_t writeTime = 0;
+    std::uint64_t creationTime = 0;
+    bool valid = false;
+
+    bool operator==(const LedgerProbe&) const = default;
+};
+
+LedgerProbe probeLedger(const fs::path& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) ||
+        (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        return {};
+    }
+    return {
+        combineU64(data.nFileSizeHigh, data.nFileSizeLow),
+        combineU64(data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime),
+        combineU64(data.ftCreationTime.dwHighDateTime, data.ftCreationTime.dwLowDateTime),
+        true
+    };
+}
+
+bool readFileIdentity(HANDLE file, FileIdentity& out) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file, &info)) return false;
+    out.volumeSerial = info.dwVolumeSerialNumber;
+    out.fileIndex = combineU64(info.nFileIndexHigh, info.nFileIndexLow);
+    out.creationTime = combineU64(info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime);
+    out.fileSize = combineU64(info.nFileSizeHigh, info.nFileSizeLow);
+    return true;
+}
+
+bool readExactAt(HANDLE file, std::uint64_t offset, std::size_t length, std::string& out) {
+    out.clear();
+    if (length == 0) return true;
+    if (offset > static_cast<std::uint64_t>((std::numeric_limits<LONGLONG>::max)())) return false;
+    LARGE_INTEGER pos{};
+    pos.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(file, pos, nullptr, FILE_BEGIN)) return false;
+    out.resize(length);
+    std::size_t total = 0;
+    while (total < length) {
+        const auto chunk = static_cast<DWORD>(
+            (std::min)(length - total, static_cast<std::size_t>((std::numeric_limits<DWORD>::max)())));
+        DWORD got = 0;
+        if (!ReadFile(file, out.data() + total, chunk, &got, nullptr) || got == 0) return false;
+        total += got;
+    }
+    return true;
+}
+
+bool readUnsignedField(const json& obj, const char* key, std::uint64_t& out) {
+    const auto it = obj.find(key);
+    if (it == obj.end()) return false;
+    if (it->is_number_unsigned()) {
+        out = it->get<std::uint64_t>();
+        return true;
+    }
+    if (it->is_number_integer() && it->get<std::int64_t>() >= 0) {
+        out = static_cast<std::uint64_t>(it->get<std::int64_t>());
+        return true;
+    }
+    return false;
+}
+
+bool parseTypingCheckpoint(const json& entry, TypingCheckpoint& out) {
+    if (!entry.is_object()) return false;
+    std::uint64_t volumeSerial = 0;
+    if (!readUnsignedField(entry, "offset", out.offset) ||
+        !readUnsignedField(entry, "volume_serial", volumeSerial) ||
+        volumeSerial > static_cast<std::uint64_t>((std::numeric_limits<std::uint32_t>::max)()) ||
+        !readUnsignedField(entry, "file_index", out.fileIndex) ||
+        !readUnsignedField(entry, "creation_time", out.creationTime)) {
+        return false;
+    }
+    out.volumeSerial = static_cast<std::uint32_t>(volumeSerial);
+    const auto headIt = entry.find("head_hash");
+    const auto tailIt = entry.find("tail_hash");
+    if (headIt == entry.end() || !headIt->is_string() || tailIt == entry.end() || !tailIt->is_string()) {
+        return false;
+    }
+    out.headHash = headIt->get<std::string>();
+    out.tailHash = tailIt->get<std::string>();
+    if (out.offset > 0 && (!isSha256Hex(out.headHash) || !isSha256Hex(out.tailHash))) {
+        return false;
+    }
+    return true;
+}
+
+bool validateTypingCheckpoint(HANDLE file, const FileIdentity& identity, const TypingCheckpoint& cp) {
+    if (cp.offset == 0 || cp.offset > identity.fileSize) return false;
+    if (cp.volumeSerial != identity.volumeSerial ||
+        cp.fileIndex != identity.fileIndex ||
+        cp.creationTime != identity.creationTime) {
+        return false;
+    }
+    const std::size_t tailLen = static_cast<std::size_t>((std::min)(cp.offset, kBoundaryWindowBytes));
+    std::string tailBytes;
+    if (!readExactAt(file, cp.offset - tailLen, tailLen, tailBytes) ||
+        tailBytes.empty() || tailBytes.back() != '\n' ||
+        sha256Hex(tailBytes) != cp.tailHash) {
+        return false;
+    }
+    const std::size_t headLen = static_cast<std::size_t>((std::min)(cp.offset, kBoundaryWindowBytes));
+    std::string headBytes;
+    if (!readExactAt(file, 0, headLen, headBytes) ||
+        sha256Hex(headBytes) != cp.headHash) {
+        return false;
+    }
+    return true;
+}
+
+bool buildTypingCheckpointJson(HANDLE file, const FileIdentity& identity, std::uint64_t offset, json& out) {
+    std::string headHash;
+    std::string tailHash;
+    if (offset > 0) {
+        const std::size_t headLen = static_cast<std::size_t>((std::min)(offset, kBoundaryWindowBytes));
+        const std::size_t tailLen = static_cast<std::size_t>((std::min)(offset, kBoundaryWindowBytes));
+        std::string headBytes;
+        std::string tailBytes;
+        if (!readExactAt(file, 0, headLen, headBytes) ||
+            !readExactAt(file, offset - tailLen, tailLen, tailBytes) ||
+            tailBytes.empty() || tailBytes.back() != '\n') {
+            return false;
+        }
+        headHash = sha256Hex(headBytes);
+        tailHash = sha256Hex(tailBytes);
+    }
+    out = json{
+        {"offset", offset},
+        {"volume_serial", identity.volumeSerial},
+        {"file_index", identity.fileIndex},
+        {"creation_time", identity.creationTime},
+        {"head_hash", headHash},
+        {"tail_hash", tailHash}
+    };
+    return true;
+}
+
+class LedgerLineReader {
+public:
+    explicit LedgerLineReader(HANDLE file) : file_(file) {}
+
+    bool seek(std::uint64_t offset) {
+        if (offset > static_cast<std::uint64_t>((std::numeric_limits<LONGLONG>::max)())) return false;
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(offset);
+        if (!SetFilePointerEx(file_, pos, nullptr, FILE_BEGIN)) return false;
+        pos_ = 0;
+        len_ = 0;
+        bad_ = false;
+        return true;
+    }
+
+    bool nextLine(std::string& line) {
+        line.clear();
+        for (;;) {
+            if (pos_ < len_) {
+                const char* start = buffer_ + pos_;
+                const std::size_t avail = len_ - pos_;
+                if (const char* nl = static_cast<const char*>(std::memchr(start, '\n', avail))) {
+                    const std::size_t count = static_cast<std::size_t>(nl - start);
+                    line.append(start, count);
+                    pos_ += count + 1;
+                    return true;
+                }
+                line.append(start, avail);
+                pos_ = len_;
+            }
+            DWORD got = 0;
+            if (!ReadFile(file_, buffer_, sizeof(buffer_), &got, nullptr)) {
+                bad_ = true;
+                return false;
+            }
+            if (got == 0) return false;
+            pos_ = 0;
+            len_ = got;
+        }
+    }
+
+    bool bad() const { return bad_; }
+
+private:
+    HANDLE file_;
+    char buffer_[65536]{};
+    std::size_t pos_ = 0;
+    std::size_t len_ = 0;
+    bool bad_ = false;
+};
+
 std::string checkpointKey(const std::string& server, const InputSettings* typing) {
     if (!typing) return server;
     return server + "|pinyin=" + (typing->pinyin ? "1" : "0") + "&english=" + (typing->english ? "1" : "0");
@@ -284,11 +581,20 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     const auto server = utf8(destination.server);
     const auto offsetKey = checkpointKey(server, typing);
     bool offsetsCorrupt = false;
+    bool checkpointMismatch = false;
     json offsets = loadOffsets(offsetsPath, offsetsCorrupt);
     std::uint64_t storedOffset = 0;
     bool hadStoredOffset = false;
+    TypingCheckpoint storedTypingCheckpoint{};
     if (const auto it = offsets.find(offsetKey); it != offsets.end()) {
-        if (it->is_number_unsigned()) {
+        if (typing) {
+            if (parseTypingCheckpoint(*it, storedTypingCheckpoint)) {
+                storedOffset = storedTypingCheckpoint.offset;
+                hadStoredOffset = true;
+            } else {
+                offsetsCorrupt = true;
+            }
+        } else if (it->is_number_unsigned()) {
             storedOffset = it->get<std::uint64_t>();
             hadStoredOffset = true;
         } else if (it->is_number_integer() && it->get<std::int64_t>() >= 0) {
@@ -299,24 +605,39 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
         }
     }
 
-    std::ifstream input(ledger, std::ios::binary);
-    if (!input) throw std::runtime_error("cannot read voice ledger");
+    HANDLE rawLedger = CreateFileW(ledger.c_str(), GENERIC_READ,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (rawLedger == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot read voice ledger");
+    std::unique_ptr<void, decltype(&CloseHandle)> ledgerFile(rawLedger, CloseHandle);
+    FileIdentity identity{};
+    if (!readFileIdentity(ledgerFile.get(), identity)) {
+        throw std::runtime_error("cannot read voice ledger");
+    }
+
     std::uint64_t startOffset = 0;
-    if (storedOffset > 0 &&
-        storedOffset <= static_cast<std::uint64_t>((std::numeric_limits<std::streamoff>::max)())) {
-        std::error_code sizeError;
-        const auto fileSize = fs::file_size(ledger, sizeError);
-        if (!sizeError && storedOffset <= fileSize) {
-            input.seekg(static_cast<std::streamoff>(storedOffset - 1), std::ios::beg);
-            char prev = '\0';
-            if (input.read(&prev, 1) && prev == '\n') {
+    if (typing) {
+        if (hadStoredOffset && storedOffset > 0) {
+            if (validateTypingCheckpoint(ledgerFile.get(), identity, storedTypingCheckpoint)) {
                 startOffset = storedOffset;
             } else {
-                input.clear();
-                input.seekg(0, std::ios::beg);
+                checkpointMismatch = true;
             }
+        } else if (hadStoredOffset &&
+                   (storedTypingCheckpoint.volumeSerial != identity.volumeSerial ||
+                    storedTypingCheckpoint.fileIndex != identity.fileIndex ||
+                    storedTypingCheckpoint.creationTime != identity.creationTime)) {
+            checkpointMismatch = true;
+        }
+    } else if (storedOffset > 0 && storedOffset <= identity.fileSize) {
+        std::string prev;
+        if (readExactAt(ledgerFile.get(), storedOffset - 1, 1, prev) && prev.size() == 1 && prev[0] == '\n') {
+            startOffset = storedOffset;
         }
     }
+
+    LedgerLineReader reader(ledgerFile.get());
+    if (!reader.seek(startOffset)) throw std::runtime_error("cannot read voice ledger");
 
     bool receiptsLoaded = false;
     std::unordered_set<std::string, StringHash, std::equal_to<>> delivered;
@@ -337,8 +658,15 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     std::uint64_t contiguousOffset = startOffset;
     bool contiguous = true;
     auto persistOffset = [&]() {
-        if (offsetsCorrupt || (hadStoredOffset ? contiguousOffset != storedOffset : contiguousOffset > 0)) {
-            offsets[offsetKey] = contiguousOffset;
+        if (offsetsCorrupt || checkpointMismatch ||
+            (hadStoredOffset ? contiguousOffset != storedOffset : contiguousOffset > 0)) {
+            if (typing) {
+                json entry;
+                if (!buildTypingCheckpointJson(ledgerFile.get(), identity, contiguousOffset, entry)) return;
+                offsets[offsetKey] = std::move(entry);
+            } else {
+                offsets[offsetKey] = contiguousOffset;
+            }
             saveOffsets(offsetsPath, offsets);
         }
     };
@@ -346,8 +674,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
     std::unique_ptr<Upload> upload;
     auto outcome = Result::delivered;
     std::string line;
-    while (std::getline(input, line)) {
-        if (input.eof()) break;  // A concurrent append has not finished its line.
+    while (reader.nextLine(line)) {
         const std::uint64_t nextOffset = lineStart + line.size() + 1;
         lineStart = nextOffset;
 
@@ -413,7 +740,7 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
             ensureReceiptsLoaded();
         }
     }
-    if (input.bad()) throw std::runtime_error("cannot read voice record");
+    if (reader.bad()) throw std::runtime_error("cannot read voice record");
     persistOffset();
     return outcome;
 }
@@ -428,7 +755,7 @@ void inputWorker(const std::wstring& device) {
     destination.validate();
     const auto ledger = localFolder() / "input-events.ndjson";
     ULONGLONG refresh = 0, retry = 0;
-    uintmax_t previousSize = 0;
+    LedgerProbe previousProbe{};
     std::string previous;
     for (;;) {
         DWORD available;
@@ -450,10 +777,10 @@ void inputWorker(const std::wstring& device) {
                 refresh = now + 300000;
             } else refresh = now + 60000;
         }
-        if ((settings.pinyin || settings.english) && fs::exists(ledger)) {
-            const auto size = fs::file_size(ledger);
-            if (size != previousSize || (retry && now >= retry)) {
-                previousSize = size;
+        if (settings.pinyin || settings.english) {
+            const auto probe = probeLedger(ledger);
+            if (probe.valid && (probe != previousProbe || (retry && now >= retry))) {
+                previousProbe = probe;
                 auto result = deliverPending(destination, &settings);
                 retry = result == Result::retry ? now + 30000 : 0;
             }
