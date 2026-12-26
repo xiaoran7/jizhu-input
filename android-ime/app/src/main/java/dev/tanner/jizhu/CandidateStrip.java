@@ -62,13 +62,14 @@ final class CandidateStrip {
         preeditHint.setPadding(ui.dp(8), 0, 0, 0);
         preeditHint.setVisibility(View.GONE);
         preeditBar.addView(preeditHint, -2, -1);
-        apostropheKey = ui.imeAutoSizeButton("分词 ’", 0, 13, preeditHeightDp, v -> {
+        root.addView(preeditBar, -1, ui.dp(preeditHeightDp));
+        candidateBar = ui.row();
+        apostropheKey = ui.imeAutoSizeButton("分词 ’", 0, 13, candidateHeightDp, v -> {
             if (beforeApostrophe != null) beforeApostrophe.run();
             step.accept('\'');
         });
-        preeditBar.addView(apostropheKey, ui.dp(56), -1);
-        root.addView(preeditBar, -1, ui.dp(preeditHeightDp));
-        candidateBar = ui.row();
+        apostropheKey.setContentDescription("插入分词符");
+        candidateBar.addView(apostropheKey, ui.dp(ImeLayout.APOSTROPHE_KEY_WIDTH_DP), -1);
         strip = new HorizontalScrollView(ui.context);
         strip.setHorizontalScrollBarEnabled(false);
         candidates = ui.row();
