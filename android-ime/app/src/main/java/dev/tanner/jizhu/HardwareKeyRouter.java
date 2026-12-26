@@ -137,6 +137,16 @@ final class HardwareKeyRouter {
         return showingPanel || (hardwareKeyboardActive && !softKeyboardRequested);
     }
 
+    static boolean shouldRequestShowWindow(ActionType actionType, boolean inputViewShown,
+                                           boolean directOnly, boolean composing, boolean hasPending) {
+        if (actionType == null || inputViewShown || directOnly) return false;
+        return switch (actionType) {
+            case SWITCH_LANGUAGE -> true;
+            case STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER -> composing || hasPending;
+            case PASS_THROUGH, CONSUME, RESET, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT -> false;
+        };
+    }
+
     static boolean hasShortcutModifier(int metaState) {
         return (metaState & SHORTCUT_META_MASK) != 0;
     }

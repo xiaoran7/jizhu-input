@@ -391,4 +391,81 @@ public class HardwareKeyRouterTest {
         assertEquals(2, refreshCount.get());
         assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
     }
+
+    @Test public void hiddenWindowReopenPolicyCoversHardwareActionsAndKeepsSoftKeysCollapsed() {
+        // Hidden non-direct window reopens on SWITCH_LANGUAGE even when idle.
+        assertTrue(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, false, false, false));
+        assertTrue(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, false, true, false));
+        assertTrue(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, false, false, true));
+
+        // Hardware editing/commit actions reopen a hidden non-direct window only when composing or pending retry.
+        ActionType[] conditionalActions = {
+                ActionType.STEP,
+                ActionType.PRESS_SPACE,
+                ActionType.PUNCTUATION,
+                ActionType.FLUSH_RAW,
+                ActionType.BACKSPACE,
+                ActionType.ENTER
+        };
+        for (ActionType type : conditionalActions) {
+            assertFalse("Idle clean action should not reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, false));
+            assertTrue("Active composition should reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, true, false));
+            assertTrue("Pending retry should reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, true));
+            assertTrue("Composing + pending should reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, true, true));
+
+            // Already shown window or directOnly field never requests show.
+            assertFalse("Already shown window should not request show: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, true, false, true, true));
+            assertFalse("Direct-only field should not request show: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, true, true, true));
+        }
+
+        // Already shown or directOnly suppresses SWITCH_LANGUAGE as well.
+        assertFalse(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, true, false, false, false));
+        assertFalse(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, true, false, false));
+
+        // PASS_THROUGH, CONSUME, RESET, dictation actions, and null never request show.
+        ActionType[] neverReopenActions = {
+                ActionType.PASS_THROUGH,
+                ActionType.CONSUME,
+                ActionType.RESET,
+                ActionType.FINISH_RECORDING,
+                ActionType.CONFIRM_VOICE,
+                ActionType.CANCEL_VOICE,
+                ActionType.REPLACE_DRAFT,
+                null
+        };
+        for (ActionType type : neverReopenActions) {
+            assertFalse("Action should never reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, false));
+            assertFalse("Action should never reopen even while composing: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, true, false));
+            assertFalse("Action should never reopen even with pending text: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, true));
+        }
+
+        // Implicit requestShowSelf(0) triggers onShowInputRequested(0, false), keeping soft keys collapsed.
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        AtomicInteger refreshCount = new AtomicInteger();
+        assertTrue(HardwareKeyRouter.shouldRequestShowWindow(ActionType.STEP, false, false, true, false));
+        assertFalse(HardwareKeyRouter.isExplicitShowRequest(0, false));
+        assertTrue(router.onShowInputRequested(
+                0,
+                false,
+                () -> HardwareKeyRouter.shouldShowInputView(
+                        true, false, true, false, false, false, router.isSoftKeyboardRequested()),
+                refreshCount::incrementAndGet));
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(0, refreshCount.get());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+    }
 }
