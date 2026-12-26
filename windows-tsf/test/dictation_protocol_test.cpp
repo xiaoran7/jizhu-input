@@ -6,12 +6,15 @@
 #include <string>
 #include <string_view>
 
+using jizhu::voice::ErrorAction;
 using jizhu::voice::ErrorCode;
 using jizhu::voice::VoiceError;
 using jizhu::voice::WorkerReply;
+using jizhu::voice::errorActionFor;
 using jizhu::voice::errorCodeName;
 using jizhu::voice::errorHint;
 using jizhu::voice::errorMessage;
+using jizhu::voice::kMicrophonePrivacySettingsUri;
 using jizhu::voice::parseErrorCode;
 using jizhu::voice::parseWorkerReply;
 
@@ -101,6 +104,13 @@ void testTypedFatalAndErrorReplies() {
     assert(reply.verb == "error");
     assert(reply.id == 11);
     assert(reply.error == ErrorCode::decoding_failed);
+
+    assert(parseWorkerReply("error 12 permission_denied microphone access denied for desktop apps", reply));
+    assert(!reply.fatal);
+    assert(reply.verb == "error");
+    assert(reply.id == 12);
+    assert(reply.error == ErrorCode::permission_denied);
+    assert(reply.payload == "microphone access denied for desktop apps");
 }
 
 void testLegacyReplyBackwardCompatibility() {
@@ -176,6 +186,25 @@ void testErrorHintsDistinguishRetryableAndSaveFailure() {
     assert(dismissOnly.find(L"Esc") != std::wstring::npos);
 }
 
+void testPermissionDeniedErrorActionAndHint() {
+    assert(errorActionFor(ErrorCode::permission_denied, true) == ErrorAction::open_privacy_settings);
+    assert(errorActionFor(ErrorCode::permission_denied, false) == ErrorAction::dismiss);
+    assert(errorActionFor(ErrorCode::microphone_unavailable, true) == ErrorAction::retry);
+    assert(errorActionFor(ErrorCode::empty_speech, true) == ErrorAction::retry);
+    assert(errorActionFor(ErrorCode::storage_failed, false) == ErrorAction::dismiss);
+
+    const std::wstring privacyHint = errorHint(ErrorAction::open_privacy_settings);
+    assert(privacyHint == L"Enter 打开隐私设置    Esc 关闭");
+    assert(privacyHint.find(L"Enter") != std::wstring::npos);
+    assert(privacyHint.find(L"隐私设置") != std::wstring::npos);
+    assert(privacyHint.find(L"重试") == std::wstring::npos);
+    assert(privacyHint.find(L"Esc") != std::wstring::npos);
+
+    assert(std::wstring_view(errorHint(ErrorAction::retry)) == L"Enter 重试    Esc 关闭");
+    assert(std::wstring_view(errorHint(ErrorAction::dismiss)) == L"Esc 关闭");
+    assert(std::wstring_view(kMicrophonePrivacySettingsUri) == L"ms-settings:privacy-microphone");
+}
+
 }  // namespace
 
 int main() {
@@ -185,6 +214,7 @@ int main() {
     testNonErrorRepliesAndInvalidLines();
     testVoiceErrorException();
     testErrorHintsDistinguishRetryableAndSaveFailure();
+    testPermissionDeniedErrorActionAndHint();
     std::cout << "dictation_protocol_test passed\n";
     return 0;
 }

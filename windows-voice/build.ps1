@@ -15,11 +15,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows voice dependency preparation failed' }
 & g++ -std=c++20 -O1 -Wall -Wextra -municode -DUNICODE -D_UNICODE -static `
     "-I$sdk" "-I$deps" (Join-Path $PSScriptRoot 'jizhu_voice.cpp') `
     (Join-Path $PSScriptRoot 'microphone.cpp') (Join-Path $PSScriptRoot 'voice_log.cpp') `
-    (Join-Path $sdk 'libvosk.lib') -o $output -lwinhttp -lwinmm -lole32
+    (Join-Path $sdk 'libvosk.lib') -o $output -lwinhttp -lwinmm -lole32 -ladvapi32
 if ($LASTEXITCODE -ne 0) { throw "Windows voice build failed with exit code $LASTEXITCODE" }
 Write-Output "Built $output"
 
 if ($Test) {
+    $consentTest = Join-Path $OutputDirectory 'microphone_consent_test.exe'
+    & g++ -std=c++20 -Wall -Wextra -static (Join-Path $repository 'windows-tsf\test\microphone_consent_test.cpp') -o $consentTest
+    if ($LASTEXITCODE -ne 0) { throw 'Microphone consent test build failed' }
+    & $consentTest
+    if ($LASTEXITCODE -ne 0) { throw "Microphone consent test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $PSScriptRoot 'test\make-wav.ps1') $OutputDirectory
     }
