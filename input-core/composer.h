@@ -346,6 +346,11 @@ private:
         // 1. Exact prefix matches from personal habits and priority completions.
         offerPriority(false);
         if (choices_.size() == pageSize) return;
+        // 1b. Missing-apostrophe contractions from personal habits and priority completions.
+        if (!hasApostrophe && lower.size() >= 3) {
+            offerPriority(true, true);
+            if (choices_.size() == pageSize) return;
+        }
         // 2. Exact prefix matches from the common-frequency tier of englishByFirst.
         if (!hasApostrophe) {
             scan(commonFirst, false, false);
@@ -353,12 +358,13 @@ private:
         }
         // 3. Single-edit typo corrections from personal habits and priority completions.
         if (!exactKnown && lower.size() >= 3) {
-            const bool knownTail = !hasApostrophe && inTailTop90(lower);
-            if (knownTail) exactKnown = true;
-            // Top-90% tailFirst words suppress arbitrary 1-edit typos (e.g. patch -> watch),
-            // but still allow missing-apostrophe contraction corrections (e.g. isnt -> isn't).
-            offerPriority(true, knownTail);
-            if (choices_.size() == pageSize) return;
+            // Top-90% tailFirst words suppress arbitrary 1-edit typos (e.g. patch -> watch);
+            // missing-apostrophe contractions were already offered in Step 1b.
+            if (!hasApostrophe && inTailTop90(lower)) exactKnown = true;
+            else {
+                offerPriority(true, false);
+                if (choices_.size() == pageSize) return;
+            }
         }
         if (hasApostrophe) return;
         // 4. Exact prefix matches from the remaining tail slice of englishByFirst.
