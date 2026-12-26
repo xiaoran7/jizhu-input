@@ -344,26 +344,24 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void dispatchHardwareAction(HardwareKeyRouter.Action action) {
         switch (action.type()) {
             case PASS_THROUGH, CONSUME -> {}
-            case STEP -> {
-                step(action.key(), action.index());
-                if (state.active() && !isInputViewShown()) updateInputViewShown();
-            }
+            case STEP -> step(action.key(), action.index());
             case PRESS_SPACE -> pressSpace();
             case PUNCTUATION -> punctuation(action.text());
             case FLUSH_RAW -> flushRaw();
             case BACKSPACE -> backspace();
             case ENTER -> enter();
             case RESET -> reset();
-            case SWITCH_LANGUAGE -> {
-                switchLanguage();
-                if (!isInputViewShown()) updateInputViewShown();
-            }
+            case SWITCH_LANGUAGE -> switchLanguage();
             case FINISH_RECORDING -> {
                 if (recording != null && listening) recording.finish();
             }
             case CONFIRM_VOICE -> confirmVoice();
             case CANCEL_VOICE -> cancelVoice();
             case REPLACE_DRAFT -> replaceDraft(action.text());
+        }
+        if (HardwareKeyRouter.shouldRequestShowWindow(
+                action.type(), isInputViewShown(), policy.directOnly(), state.active(), !pending.isEmpty())) {
+            requestShowSelf(0);
         }
     }
 
