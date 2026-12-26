@@ -331,7 +331,7 @@ public final class MainActivity extends Activity {
         saveFeedback.setPadding(0, ui.dp(10), 0, 0);
         saveFeedback.setVisibility(View.GONE);
         panel.addView(saveFeedback, -1, -2);
-        renderSaveButton();
+        renderSaveState();
         updateDirtyState();
         return panel;
     }
@@ -397,19 +397,39 @@ public final class MainActivity extends Activity {
     }
 
     private void onFormUserEdited() {
-        if (saveVerification.isVerifying()) {
+        if (saveVerification.isVerifying() || saveVerification.hasFeedback()) {
             saveVerification.cancel();
-            renderSaveButton();
+            renderSaveState();
         }
         updateDirtyState();
     }
 
-    private void renderSaveButton() {
-        if (saveButton == null) return;
-        boolean verifying = saveVerification.isVerifying();
-        saveButton.setText(saveVerification.saveButtonLabel());
-        saveButton.setEnabled(!verifying);
-        saveButton.setAlpha(verifying ? 0.65f : 1f);
+    private void renderSaveState() {
+        if (saveButton != null) {
+            boolean verifying = saveVerification.isVerifying();
+            saveButton.setText(saveVerification.saveButtonLabel());
+            saveButton.setEnabled(!verifying);
+            saveButton.setAlpha(verifying ? 0.65f : 1f);
+        }
+        if (saveFeedback != null) {
+            if (saveVerification.hasFeedback()) {
+                saveFeedback.setText(saveVerification.feedbackText());
+                saveFeedback.setTextColor(feedbackColor(saveVerification.feedbackTone()));
+                saveFeedback.setVisibility(View.VISIBLE);
+            } else {
+                saveFeedback.setText("");
+                saveFeedback.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private int feedbackColor(SetupState.SaveVerification.FeedbackTone tone) {
+        return switch (tone) {
+            case SUCCESS -> ui.palette.statusSuccess;
+            case WARN -> ui.palette.statusWarn;
+            case ERROR -> ui.palette.statusError;
+            case MUTED, NONE -> ui.palette.muted;
+        };
     }
 
     private boolean saveSyncSettings(View anchor, boolean finishOnSuccess) {
@@ -447,48 +467,22 @@ public final class MainActivity extends Activity {
 
         if (finishOnSuccess) {
             saveVerification.cancel();
-            renderSaveButton();
+            renderSaveState();
             return true;
         }
         if (!saved.uploadsEnabled() && !saved.dream()) {
-            saveVerification.cancel();
-            renderSaveButton();
-            showSaveFeedback("已保存（同步已关闭）", ui.palette.muted);
+            saveVerification.showSavedDisabled();
+            renderSaveState();
             return true;
         }
         int generation = saveVerification.begin();
-        renderSaveButton();
-        showSaveFeedback("已保存，正在验证服务连接与令牌…", ui.palette.muted);
+        renderSaveState();
         events.verifyConnection(saved, result -> {
             if (isFinishing() || isDestroyed()) return;
-            if (!saveVerification.finish(generation)) return;
-            renderSaveButton();
-            renderVerificationResult(result);
+            if (!saveVerification.finish(generation, result)) return;
+            renderSaveState();
         });
         return true;
-    }
-
-    private void showSaveFeedback(String text, int color) {
-        saveFeedback.setText(text);
-        saveFeedback.setTextColor(color);
-        saveFeedback.setVisibility(View.VISIBLE);
-    }
-
-    private void renderVerificationResult(JizhuEventReporter.VerificationResult result) {
-        switch (result.state()) {
-            case VERIFIED -> showSaveFeedback("已保存，连接与令牌验证通过", ui.palette.statusSuccess);
-            case AUTH_ERROR -> showSaveFeedback("已保存，但认证失败（HTTP " + result.httpCode() + "），请检查访问令牌", ui.palette.statusError);
-            case REQUEST_ERROR -> showSaveFeedback(
-                    result.httpCode() == 200
-                            ? "已保存，但该地址返回的不是机杼服务响应（HTTP 200），请检查服务地址"
-                            : "已保存，但服务返回异常（HTTP " + result.httpCode() + "），请检查服务地址",
-                    ui.palette.statusError);
-            case UNREACHABLE -> showSaveFeedback(
-                    result.httpCode() > 0
-                            ? "已离线保存，服务端暂时不可用（HTTP " + result.httpCode() + "），稍后将自动重试"
-                            : "已离线保存，暂时无法连接服务，恢复网络后将自动重试",
-                    ui.palette.statusWarn);
-        }
     }
 
     private boolean isSyncFormDirty() {

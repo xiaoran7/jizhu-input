@@ -71,22 +71,64 @@ final class SetupState {
     }
 
     static final class SaveVerification {
+        enum FeedbackTone { NONE, MUTED, SUCCESS, WARN, ERROR }
+
         private int generation;
         private boolean verifying;
+        private String feedbackText = "";
+        private FeedbackTone feedbackTone = FeedbackTone.NONE;
 
         int begin() {
             verifying = true;
+            feedbackText = "已保存，正在验证服务连接与令牌…";
+            feedbackTone = FeedbackTone.MUTED;
             return ++generation;
+        }
+
+        void showSavedDisabled() {
+            generation++;
+            verifying = false;
+            feedbackText = "已保存（同步已关闭）";
+            feedbackTone = FeedbackTone.MUTED;
         }
 
         void cancel() {
             generation++;
             verifying = false;
+            feedbackText = "";
+            feedbackTone = FeedbackTone.NONE;
         }
 
-        boolean finish(int completedGeneration) {
+        boolean finish(int completedGeneration, JizhuEventReporter.VerificationResult result) {
             if (completedGeneration != generation) return false;
             verifying = false;
+            if (result == null) {
+                feedbackText = "";
+                feedbackTone = FeedbackTone.NONE;
+                return true;
+            }
+            switch (result.state()) {
+                case VERIFIED -> {
+                    feedbackText = "已保存，连接与令牌验证通过";
+                    feedbackTone = FeedbackTone.SUCCESS;
+                }
+                case AUTH_ERROR -> {
+                    feedbackText = "已保存，但认证失败（HTTP " + result.httpCode() + "），请检查访问令牌";
+                    feedbackTone = FeedbackTone.ERROR;
+                }
+                case REQUEST_ERROR -> {
+                    feedbackText = result.httpCode() == 200
+                            ? "已保存，但该地址返回的不是机杼服务响应（HTTP 200），请检查服务地址"
+                            : "已保存，但服务返回异常（HTTP " + result.httpCode() + "），请检查服务地址";
+                    feedbackTone = FeedbackTone.ERROR;
+                }
+                case UNREACHABLE -> {
+                    feedbackText = result.httpCode() > 0
+                            ? "已离线保存，服务端暂时不可用（HTTP " + result.httpCode() + "），稍后将自动重试"
+                            : "已离线保存，暂时无法连接服务，恢复网络后将自动重试";
+                    feedbackTone = FeedbackTone.WARN;
+                }
+            }
             return true;
         }
 
@@ -96,6 +138,18 @@ final class SetupState {
 
         String saveButtonLabel() {
             return verifying ? "正在验证…" : "保存设置";
+        }
+
+        boolean hasFeedback() {
+            return !feedbackText.isEmpty() && feedbackTone != FeedbackTone.NONE;
+        }
+
+        String feedbackText() {
+            return feedbackText;
+        }
+
+        FeedbackTone feedbackTone() {
+            return feedbackTone;
         }
     }
 

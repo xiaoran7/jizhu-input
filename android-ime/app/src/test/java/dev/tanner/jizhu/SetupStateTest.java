@@ -189,27 +189,83 @@ public class SetupStateTest {
         var verification = new SetupState.SaveVerification();
         assertFalse(verification.isVerifying());
         assertEquals("保存设置", verification.saveButtonLabel());
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
 
         int gen1 = verification.begin();
         assertTrue(verification.isVerifying());
         assertEquals("正在验证…", verification.saveButtonLabel());
+        assertTrue(verification.hasFeedback());
+        assertEquals("已保存，正在验证服务连接与令牌…", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.MUTED, verification.feedbackTone());
 
-        // Stale or mismatched generation does not clear busy state.
-        assertFalse(verification.finish(gen1 - 1));
-        assertFalse(verification.finish(gen1 + 1));
+        // Stale or mismatched generation does not clear busy state or overwrite verifying feedback.
+        var authError = new JizhuEventReporter.VerificationResult(
+                JizhuEventReporter.VerificationResult.State.AUTH_ERROR, 401);
+        assertFalse(verification.finish(gen1 - 1, authError));
+        assertFalse(verification.finish(gen1 + 1, authError));
         assertTrue(verification.isVerifying());
+        assertEquals("已保存，正在验证服务连接与令牌…", verification.feedbackText());
 
-        // Matching generation completes verification and re-enables save button.
-        assertTrue(verification.finish(gen1));
+        // Matching generation completes verification, re-enables save button, and displays verified feedback.
+        var verified = new JizhuEventReporter.VerificationResult(
+                JizhuEventReporter.VerificationResult.State.VERIFIED, 200);
+        assertTrue(verification.finish(gen1, verified));
         assertFalse(verification.isVerifying());
         assertEquals("保存设置", verification.saveButtonLabel());
+        assertTrue(verification.hasFeedback());
+        assertEquals("已保存，连接与令牌验证通过", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.SUCCESS, verification.feedbackTone());
 
-        // User edit cancels in-flight verification and invalidates late callback.
+        // User edit after a completed save clears old success feedback.
+        verification.cancel();
+        assertFalse(verification.isVerifying());
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
+
+        // Save -> edit while verifying -> late callback: button restores, verifying feedback clears,
+        // and late callback does not overwrite the cleared state.
         int gen2 = verification.begin();
         assertTrue(verification.isVerifying());
+        assertTrue(verification.hasFeedback());
         verification.cancel();
         assertFalse(verification.isVerifying());
         assertEquals("保存设置", verification.saveButtonLabel());
-        assertFalse(verification.finish(gen2));
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
+        assertFalse(verification.finish(gen2, verified));
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
+
+        // Save -> edit -> save again -> stale gen2/gen3 callback cannot overwrite newer generation.
+        int gen3 = verification.begin();
+        verification.cancel();
+        int gen4 = verification.begin();
+        assertFalse(verification.finish(gen3, authError));
+        assertTrue(verification.isVerifying());
+        assertEquals("已保存，正在验证服务连接与令牌…", verification.feedbackText());
+        var unreachable = new JizhuEventReporter.VerificationResult(
+                JizhuEventReporter.VerificationResult.State.UNREACHABLE, 503);
+        assertTrue(verification.finish(gen4, unreachable));
+        assertFalse(verification.isVerifying());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.WARN, verification.feedbackTone());
+        assertTrue(verification.feedbackText().contains("503"));
+
+        // Saving with sync disabled invalidates prior generation, shows disabled feedback, and clears on edit.
+        int gen5 = verification.begin();
+        verification.showSavedDisabled();
+        assertFalse(verification.isVerifying());
+        assertEquals("已保存（同步已关闭）", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.MUTED, verification.feedbackTone());
+        assertFalse(verification.finish(gen5, verified));
+        assertEquals("已保存（同步已关闭）", verification.feedbackText());
+        verification.cancel();
+        assertFalse(verification.hasFeedback());
     }
 }
