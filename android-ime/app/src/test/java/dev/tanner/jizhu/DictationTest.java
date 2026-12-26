@@ -1,6 +1,7 @@
 package dev.tanner.jizhu;
 
 import android.content.ComponentCallbacks2;
+import android.media.AudioManager;
 
 import org.json.JSONException;
 import org.junit.Test;
@@ -61,6 +62,27 @@ public class DictationTest {
             var entry = new ScheduledTask(task, delayMs);
             scheduled.add(entry);
             return () -> entry.cancelled = true;
+        }
+    }
+
+    private static final class FakeAudioFocusClient implements Dictation.AudioFocusClient {
+        int requestResult = AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        RuntimeException requestError;
+        RuntimeException abandonError;
+        int requestCount;
+        int abandonCount;
+        AudioManager.OnAudioFocusChangeListener listener;
+
+        @Override public int request(AudioManager.OnAudioFocusChangeListener listener) {
+            requestCount++;
+            this.listener = listener;
+            if (requestError != null) throw requestError;
+            return requestResult;
+        }
+
+        @Override public void abandon() {
+            abandonCount++;
+            if (abandonError != null) throw abandonError;
         }
     }
 
@@ -367,5 +389,119 @@ public class DictationTest {
                 Dictation.classifyFailure(new IllegalStateException("unexpected")));
         assertEquals(Dictation.FailureReason.UNKNOWN,
                 Dictation.classifyFailure(null));
+    }
+
+    @Test public void audioFocusSessionAcquiresAndAbandonsOnceOnClose() {
+        var client = new FakeAudioFocusClient();
+        var warnings = new ArrayList<String>();
+        var lost = new AtomicInteger();
+
+        var session = Dictation.AudioFocusSession.acquire(client, lost::incrementAndGet,
+                (message, error) -> warnings.add(message));
+
+        assertTrue(session.isGranted());
+        assertEquals(1, client.requestCount);
+        assertEquals(0, client.abandonCount);
+        assertTrue(warnings.isEmpty());
+
+        session.close();
+        assertEquals(1, client.abandonCount);
+
+        // Repeated close is idempotent and does not double-abandon.
+        session.close();
+        assertEquals(1, client.abandonCount);
+        assertEquals(0, lost.get());
+        assertTrue(warnings.isEmpty());
+    }
+
+    @Test public void audioFocusSessionAbandonsOnErrorPath() {
+        var client = new FakeAudioFocusClient();
+        var warnings = new ArrayList<String>();
+
+        try (var session = Dictation.AudioFocusSession.acquire(client, () -> {},
+                (message, error) -> warnings.add(message))) {
+            assertTrue(session.isGranted());
+            throw new IllegalStateException("recording failed");
+        } catch (IllegalStateException expected) {
+            assertEquals("recording failed", expected.getMessage());
+        }
+
+        assertEquals(1, client.requestCount);
+        assertEquals(1, client.abandonCount);
+        assertTrue(warnings.isEmpty());
+    }
+
+    @Test public void audioFocusSessionSkipsAbandonWhenDeniedOrUnavailable() {
+        var deniedClient = new FakeAudioFocusClient();
+        deniedClient.requestResult = AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+        var warnings = new ArrayList<String>();
+
+        try (var session = Dictation.AudioFocusSession.acquire(deniedClient, () -> {},
+                (message, error) -> warnings.add(message))) {
+            assertFalse(session.isGranted());
+        }
+        assertEquals(1, deniedClient.requestCount);
+        assertEquals(0, deniedClient.abandonCount);
+        assertEquals(1, warnings.size());
+
+        // Null client (e.g. AudioManager unavailable) also proceeds best-effort without abandoning.
+        try (var session = Dictation.AudioFocusSession.acquire((Dictation.AudioFocusClient) null, () -> {},
+                (message, error) -> warnings.add(message))) {
+            assertFalse(session.isGranted());
+        }
+        assertEquals(2, warnings.size());
+
+        // RuntimeException during request is caught and does not trigger abandon.
+        var failingClient = new FakeAudioFocusClient();
+        failingClient.requestError = new RuntimeException("audio service unavailable");
+        try (var session = Dictation.AudioFocusSession.acquire(failingClient, () -> {},
+                (message, error) -> warnings.add(message + ":" + (error == null ? "" : error.getMessage())))) {
+            assertFalse(session.isGranted());
+        }
+        assertEquals(1, failingClient.requestCount);
+        assertEquals(0, failingClient.abandonCount);
+        assertEquals(3, warnings.size());
+        assertTrue(warnings.get(2).contains("audio service unavailable"));
+    }
+
+    @Test public void audioFocusSessionSwallowsAbandonRuntimeException() {
+        var client = new FakeAudioFocusClient();
+        client.abandonError = new RuntimeException("abandon boom");
+        var errors = new ArrayList<Throwable>();
+
+        var session = Dictation.AudioFocusSession.acquire(client, () -> {},
+                (message, error) -> {
+                    if (error != null) errors.add(error);
+                });
+
+        assertTrue(session.isGranted());
+        session.close();
+        session.close();
+
+        assertEquals(1, client.abandonCount);
+        assertEquals(1, errors.size());
+        assertEquals("abandon boom", errors.get(0).getMessage());
+    }
+
+    @Test public void audioFocusSessionStopsOnLossAndTransientLossOnlyWhileOpen() {
+        var client = new FakeAudioFocusClient();
+        var lost = new AtomicInteger();
+
+        var session = Dictation.AudioFocusSession.acquire(client, lost::incrementAndGet, (message, error) -> {});
+        assertNotNull(client.listener);
+
+        client.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN);
+        client.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK);
+        assertEquals(0, lost.get());
+
+        client.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+        assertEquals(1, lost.get());
+
+        client.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
+        assertEquals(2, lost.get());
+
+        session.close();
+        client.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
+        assertEquals(2, lost.get());
     }
 }
