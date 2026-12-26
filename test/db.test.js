@@ -226,6 +226,8 @@ test('openDatabase creates composite indexes idempotently on new and reopened da
   const { directory, database } = createTestDatabase();
   const expectedIndexes = [
     'idx_input_events_type_occurred_id',
+    'idx_input_events_device_type_occurred_id',
+    'idx_input_events_device_occurred_id',
     'idx_input_events_stats_cover',
     'idx_input_events_day_occurred',
     'idx_input_events_models_cover',
@@ -1671,4 +1673,156 @@ test('listTrainingSamples filters by datasetVersion and returns all datasets whe
   assert.deepEqual(unfiltered.map(s => s.dataset_version).sort(), ['ds-v1', 'ds-v2', 'ds-v2']);
 
   assert.deepEqual(listTrainingSamples(database, { datasetVersion: 'ds-missing' }), []);
+});
+
+test('listInputEvents uses device-leading composite indexes without temp B-tree', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const explainListInputEvents = options => {
+    const plans = [];
+    const spy = {
+      prepare(sql) {
+        const stmt = database.prepare(sql);
+        return {
+          all(...params) {
+            plans.push(
+              database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(row => row.detail)
+            );
+            return stmt.all(...params);
+          }
+        };
+      }
+    };
+    listInputEvents(spy, options);
+    assert.equal(plans.length, 1);
+    return plans[0];
+  };
+
+  const range = { fromMs: 0, toMs: Date.parse('2026-12-31T00:00:00.000Z'), limit: 50 };
+
+  const deviceOnlyPlan = explainListInputEvents({ ...range, deviceId: 'dev-a' });
+  assert.ok(
+    deviceOnlyPlan.some(line => line.includes('USING INDEX idx_input_events_device_occurred_id')),
+    `expected device_id-only plan to use idx_input_events_device_occurred_id, got: ${deviceOnlyPlan.join(' | ')}`
+  );
+  assert.equal(
+    deviceOnlyPlan.some(line => line.includes('USE TEMP B-TREE')),
+    false,
+    `expected device_id-only plan to avoid temp B-tree, got: ${deviceOnlyPlan.join(' | ')}`
+  );
+
+  const deviceAndTypePlan = explainListInputEvents({
+    ...range,
+    deviceId: 'dev-a',
+    eventType: 'candidate_accepted'
+  });
+  assert.ok(
+    deviceAndTypePlan.some(line => line.includes('USING INDEX idx_input_events_device_type_occurred_id')),
+    `expected device_id + event_type plan to use idx_input_events_device_type_occurred_id, got: ${deviceAndTypePlan.join(' | ')}`
+  );
+  assert.equal(
+    deviceAndTypePlan.some(line => line.includes('USE TEMP B-TREE')),
+    false,
+    `expected device_id + event_type plan to avoid temp B-tree, got: ${deviceAndTypePlan.join(' | ')}`
+  );
+
+  const typeOnlyPlan = explainListInputEvents({ ...range, eventType: 'candidate_accepted' });
+  assert.ok(
+    typeOnlyPlan.some(line => line.includes('USING INDEX idx_input_events_type_occurred_id')),
+    `expected event_type-only plan to use idx_input_events_type_occurred_id, got: ${typeOnlyPlan.join(' | ')}`
+  );
+  assert.equal(
+    typeOnlyPlan.some(line => line.includes('USE TEMP B-TREE')),
+    false,
+    `expected event_type-only plan to avoid temp B-tree, got: ${typeOnlyPlan.join(' | ')}`
+  );
+});
+
+test('listInputEvents preserves occurred_at_ms ASC, event_id ASC ordering and LIMIT across devices, types, and equal timestamps', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const t1 = Date.parse('2026-12-20T12:00:00.000Z');
+  const t2 = t1 + 1000;
+  const t3 = t1 + 2000;
+
+  // Insert intentionally out of (occurred_at_ms, event_id) order across devices and event types
+  const fixtures = [
+    { event_id: 'ev-d1-t1-c', event_type: 'candidate_accepted', device_id: 'dev-1', occurred_at_ms: t1 },
+    { event_id: 'ev-d1-t1-a', event_type: 'key_session', device_id: 'dev-1', occurred_at_ms: t1 },
+    { event_id: 'ev-d2-t1-b', event_type: 'candidate_accepted', device_id: 'dev-2', occurred_at_ms: t1 },
+    { event_id: 'ev-d1-t1-b', event_type: 'candidate_accepted', device_id: 'dev-1', occurred_at_ms: t1 },
+    { event_id: 'ev-d1-t2-b', event_type: 'candidate_accepted', device_id: 'dev-1', occurred_at_ms: t2 },
+    { event_id: 'ev-d1-t2-a', event_type: 'candidate_accepted', device_id: 'dev-1', occurred_at_ms: t2 },
+    { event_id: 'ev-d2-t2-a', event_type: 'key_session', device_id: 'dev-2', occurred_at_ms: t2 },
+    { event_id: 'ev-d1-t3-a', event_type: 'candidate_accepted', device_id: 'dev-1', occurred_at_ms: t3 }
+  ];
+
+  for (const item of fixtures) {
+    insertInputEvent(database, {
+      ...item,
+      app_id: 'app.test',
+      payload: { kind: 'pinyin' }
+    });
+  }
+
+  const range = { fromMs: t1, toMs: t3 + 1 };
+
+  // device_id only: all event types for dev-1 ordered by occurred_at_ms ASC, event_id ASC
+  const dev1All = listInputEvents(database, { ...range, deviceId: 'dev-1', limit: 20 });
+  assert.deepEqual(
+    dev1All.map(e => e.event_id),
+    ['ev-d1-t1-a', 'ev-d1-t1-b', 'ev-d1-t1-c', 'ev-d1-t2-a', 'ev-d1-t2-b', 'ev-d1-t3-a']
+  );
+
+  // device_id only with LIMIT truncation inside equal-timestamp ties
+  const dev1Limited = listInputEvents(database, { ...range, deviceId: 'dev-1', limit: 4 });
+  assert.deepEqual(
+    dev1Limited.map(e => e.event_id),
+    ['ev-d1-t1-a', 'ev-d1-t1-b', 'ev-d1-t1-c', 'ev-d1-t2-a']
+  );
+
+  // device_id + event_type: only candidate_accepted for dev-1
+  const dev1Accepted = listInputEvents(database, {
+    ...range,
+    deviceId: 'dev-1',
+    eventType: 'candidate_accepted',
+    limit: 20
+  });
+  assert.deepEqual(
+    dev1Accepted.map(e => e.event_id),
+    ['ev-d1-t1-b', 'ev-d1-t1-c', 'ev-d1-t2-a', 'ev-d1-t2-b', 'ev-d1-t3-a']
+  );
+
+  // device_id + event_type with LIMIT truncation inside equal-timestamp ties
+  const dev1AcceptedLimited = listInputEvents(database, {
+    ...range,
+    deviceId: 'dev-1',
+    eventType: 'candidate_accepted',
+    limit: 3
+  });
+  assert.deepEqual(
+    dev1AcceptedLimited.map(e => e.event_id),
+    ['ev-d1-t1-b', 'ev-d1-t1-c', 'ev-d1-t2-a']
+  );
+
+  // Half-open time bound [fromMs, toMs) excludes t3 when toMs = t3
+  const dev1Bounded = listInputEvents(database, {
+    fromMs: t1,
+    toMs: t3,
+    deviceId: 'dev-1',
+    eventType: 'candidate_accepted',
+    limit: 20
+  });
+  assert.deepEqual(
+    dev1Bounded.map(e => e.event_id),
+    ['ev-d1-t1-b', 'ev-d1-t1-c', 'ev-d1-t2-a', 'ev-d1-t2-b']
+  );
 });
