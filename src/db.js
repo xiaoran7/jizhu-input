@@ -19,6 +19,7 @@ export function openDatabase(dataDirectory) {
   const database = new DatabaseSync(path.join(dataDirectory, 'jizhu.sqlite'));
   database.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS input_events (
