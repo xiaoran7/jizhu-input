@@ -371,20 +371,22 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     @SuppressWarnings("deprecation")
-    private void requestShowHardwareWindow() {
+    private boolean requestShowHardwareWindow() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             requestShowSelf(0);
-            return;
+            return true;
         }
         InputMethodManager imm = getSystemService(InputMethodManager.class);
         Window imeWindow = getWindow() != null ? getWindow().getWindow() : null;
-        IBinder token = imeWindow != null ? imeWindow.getAttributes().token : null;
+        IBinder token = imeWindow != null && imeWindow.getAttributes() != null
+                ? imeWindow.getAttributes().token
+                : null;
         if (imm != null && token != null) {
             imm.showSoftInputFromInputMethod(token, 0);
-        } else {
-            hardwareKeys.clearPendingHardwareWindowReopen();
-            updateInputViewShown();
+            return true;
         }
+        updateInputViewShown();
+        return false;
     }
 
     private void applyKeyboardInsets(View root, WindowInsets insets) {

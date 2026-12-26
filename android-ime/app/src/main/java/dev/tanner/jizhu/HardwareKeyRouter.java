@@ -113,14 +113,21 @@ final class HardwareKeyRouter {
 
     boolean requestWindowReopenIfNeeded(ActionType actionType, boolean inputViewShown,
                                         boolean directOnly, boolean composing, boolean hasPending,
-                                        Runnable requestShow) {
+                                        BooleanSupplier requestShow) {
         if (pendingHardwareWindowReopen
                 || !shouldRequestShowWindow(actionType, inputViewShown, directOnly, composing, hasPending)) {
             return false;
         }
         pendingHardwareWindowReopen = true;
-        requestShow.run();
-        return true;
+        boolean requested = false;
+        try {
+            requested = requestShow.getAsBoolean();
+        } finally {
+            if (!requested) {
+                pendingHardwareWindowReopen = false;
+            }
+        }
+        return requested;
     }
 
     boolean onShowInputRequested(int flags, boolean configChange,

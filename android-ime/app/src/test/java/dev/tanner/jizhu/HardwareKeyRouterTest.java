@@ -459,7 +459,10 @@ public class HardwareKeyRouterTest {
         AtomicInteger showSelfCalls = new AtomicInteger();
         AtomicInteger refreshCount = new AtomicInteger();
         assertTrue(router.requestWindowReopenIfNeeded(
-                ActionType.STEP, false, false, true, false, showSelfCalls::incrementAndGet));
+                ActionType.STEP, false, false, true, false, () -> {
+                    showSelfCalls.incrementAndGet();
+                    return true;
+                }));
         assertEquals(1, showSelfCalls.get());
         assertTrue(router.isPendingHardwareWindowReopen());
         assertTrue(router.onShowInputRequested(
@@ -512,7 +515,10 @@ public class HardwareKeyRouterTest {
         Action firstLetter = router.onKeyDown(idleChinese, KeyEvent.KEYCODE_N, 'n', 0, 0);
         assertEquals(ActionType.STEP, firstLetter.type());
         assertTrue(router.requestWindowReopenIfNeeded(
-                firstLetter.type(), inputViewShown, false, true, false, showSelfCalls::incrementAndGet));
+                firstLetter.type(), inputViewShown, false, true, false, () -> {
+                    showSelfCalls.incrementAndGet();
+                    return true;
+                }));
         assertEquals(1, showSelfCalls.get());
         assertTrue(router.isPendingHardwareWindowReopen());
 
@@ -521,7 +527,10 @@ public class HardwareKeyRouterTest {
         Action secondLetter = router.onKeyDown(composingChinese, KeyEvent.KEYCODE_I, 'i', 0, 0);
         assertEquals(ActionType.STEP, secondLetter.type());
         assertFalse(router.requestWindowReopenIfNeeded(
-                secondLetter.type(), inputViewShown, false, true, false, showSelfCalls::incrementAndGet));
+                secondLetter.type(), inputViewShown, false, true, false, () -> {
+                    showSelfCalls.incrementAndGet();
+                    return true;
+                }));
         assertEquals(1, showSelfCalls.get());
 
         // AOSP ImeVisibilityStateComputer translates requestShowSelf(0) into InputMethod.SHOW_EXPLICIT.
@@ -567,7 +576,10 @@ public class HardwareKeyRouterTest {
         //    so a subsequent user SHOW_EXPLICIT is never swallowed, and SHOW_FORCED always expands.
         router.clearSoftKeyboardRequest();
         assertTrue(router.requestWindowReopenIfNeeded(
-                ActionType.SWITCH_LANGUAGE, false, false, false, false, showSelfCalls::incrementAndGet));
+                ActionType.SWITCH_LANGUAGE, false, false, false, false, () -> {
+                    showSelfCalls.incrementAndGet();
+                    return true;
+                }));
         assertTrue(router.isPendingHardwareWindowReopen());
         router.clearPendingHardwareWindowReopen();
         assertFalse(router.isPendingHardwareWindowReopen());
@@ -578,12 +590,47 @@ public class HardwareKeyRouterTest {
 
         router.clearSoftKeyboardRequest();
         assertTrue(router.requestWindowReopenIfNeeded(
-                ActionType.STEP, false, false, true, false, showSelfCalls::incrementAndGet));
+                ActionType.STEP, false, false, true, false, () -> {
+                    showSelfCalls.incrementAndGet();
+                    return true;
+                }));
         assertTrue(router.onShowInputRequested(
                 InputMethod.SHOW_FORCED, false, () -> true, refreshCount::incrementAndGet));
         assertFalse(router.isPendingHardwareWindowReopen());
         assertTrue(router.isSoftKeyboardRequested());
         assertEquals(3, refreshCount.get());
+    }
+
+    @Test public void unissuedWindowReopenDoesNotLeavePendingFlagOrBlockSubsequentExpand() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger refreshCount = new AtomicInteger();
+
+        // When a reopen request cannot be issued (e.g. pre-API 28 fallback without window token),
+        // pendingHardwareWindowReopen must NOT remain set.
+        assertFalse(router.requestWindowReopenIfNeeded(
+                ActionType.STEP, false, false, true, false, () -> {
+                    attempts.incrementAndGet();
+                    return false;
+                }));
+        assertEquals(1, attempts.get());
+        assertFalse(router.isPendingHardwareWindowReopen());
+
+        // Subsequent user explicit show request must still expand the full soft keyboard.
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT, false, () -> true, refreshCount::incrementAndGet));
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(1, refreshCount.get());
+
+        // A later hardware reopen attempt is not blocked by any stale pending flag and can succeed.
+        router.clearSoftKeyboardRequest();
+        assertTrue(router.requestWindowReopenIfNeeded(
+                ActionType.SWITCH_LANGUAGE, false, false, false, false, () -> {
+                    attempts.incrementAndGet();
+                    return true;
+                }));
+        assertEquals(2, attempts.get());
+        assertTrue(router.isPendingHardwareWindowReopen());
     }
 
     /** Mirrors AOSP InputMethodService.onShowInputRequested when evaluating hard-keyboard implicit requests. */
