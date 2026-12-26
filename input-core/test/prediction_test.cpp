@@ -775,13 +775,22 @@ void testComposerEnglishExactMatch() {
         assert(view.hint == "2 补全 patches");
     }
 
-    // Genuine typos still produce typo corrections.
+    // Genuine typos and missing-apostrophe contractions (even when the apostrophe-less
+    // spelling appears in tailFirst top 90%) still produce priority typo corrections.
     for (const auto& [typo, expected, expectedHint] :
          std::initializer_list<std::tuple<const char*, const char*, const char*>>{
              {"helo", "hello", "2 纠错 hello"},
              {"WROLD", "WORLD", "2 纠错 WORLD"},
              {"teh", "the", "2 纠错 the"},
              {"don'x", "don't", "2 纠错 don't"},
+             {"isnt", "isn't", "2 纠错 isn't"},
+             {"didnt", "didn't", "2 纠错 didn't"},
+             {"havent", "haven't", "2 纠错 haven't"},
+             {"wouldnt", "wouldn't", "2 纠错 wouldn't"},
+             {"doesnt", "doesn't", "2 纠错 doesn't"},
+             {"youre", "you're", "2 纠错 you're"},
+             {"Isnt", "Isn't", "2 纠错 Isn't"},
+             {"WOULDNT", "WOULDN'T", "2 纠错 WOULDN'T"},
          }) {
         auto view = typeWord(typo);
         assert(view.candidates.size() >= 2);

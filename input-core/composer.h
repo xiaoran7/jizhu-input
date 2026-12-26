@@ -268,9 +268,19 @@ private:
         if (raw_.size() > 64) return;
         const auto lower = lowerEnglish(raw_);
         bool exactKnown = false;
-        auto offer = [&](std::string_view spelling, std::string_view word, bool correction) {
+        auto missingApostrophe = [](std::string_view input, std::string_view word) {
+            if (word.size() != input.size() + 1) return false;
+            const auto pos = word.find('\'');
+            return pos != word.npos &&
+                   word.substr(0, pos) == input.substr(0, pos) &&
+                   word.substr(pos + 1) == input.substr(pos);
+        };
+        auto offer = [&](std::string_view spelling, std::string_view word, bool correction,
+                         bool apostropheOnly = false) {
             const bool prefix = spelling.substr(0, lower.size()) == lower;
-            if (correction ? prefix || !oneEdit(lower, spelling) : !prefix) return;
+            if (correction
+                    ? prefix || (apostropheOnly ? !missingApostrophe(lower, spelling) : !oneEdit(lower, spelling))
+                    : !prefix) return;
             if (!correction && spelling == lower) exactKnown = true;
             auto text = englishCase(raw_, std::string(word));
             for (const auto& choice : choices_) {
@@ -278,15 +288,15 @@ private:
             }
             choices_.push_back({{std::move(text), "english", std::string(spelling)}, -1});
         };
-        auto offerPriority = [&](bool correction) {
+        auto offerPriority = [&](bool correction, bool apostropheOnly = false) {
             if (!noLearning_) {
                 for (const auto& item : habits_) {
-                    if (item.kind == "english") offer(item.spelling, item.text, correction);
+                    if (item.kind == "english") offer(item.spelling, item.text, correction, apostropheOnly);
                     if (choices_.size() == pageSize) return;
                 }
             }
             for (auto word : englishCompletions) {
-                offer(word, word, correction);
+                offer(word, word, correction, apostropheOnly);
                 if (choices_.size() == pageSize) return;
             }
         };
@@ -337,11 +347,12 @@ private:
         }
         // 3. Single-edit typo corrections from personal habits and priority completions.
         if (!exactKnown && lower.size() >= 3) {
-            if (!hasApostrophe && inTailTop90(lower)) exactKnown = true;
-            if (!exactKnown) {
-                offerPriority(true);
-                if (choices_.size() == pageSize) return;
-            }
+            const bool knownTail = !hasApostrophe && inTailTop90(lower);
+            if (knownTail) exactKnown = true;
+            // Top-90% tailFirst words suppress arbitrary 1-edit typos (e.g. patch -> watch),
+            // but still allow missing-apostrophe contraction corrections (e.g. isnt -> isn't).
+            offerPriority(true, knownTail);
+            if (choices_.size() == pageSize) return;
         }
         if (hasApostrophe) return;
         // 4. Exact prefix matches from the remaining tail slice of englishByFirst.
