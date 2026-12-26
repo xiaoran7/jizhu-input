@@ -349,4 +349,111 @@ public class InputPolicyTest {
         // Null EditorInfo produces null FieldKey.
         assertNull(InputPolicy.FieldKey.of(null));
     }
+
+    @Test public void resolveEnterActionPrioritizesImeOverrideStates() {
+        int sendOptions = EditorInfo.IME_ACTION_SEND;
+        int singleLineText = InputType.TYPE_CLASS_TEXT;
+
+        // Pending text takes highest precedence over composing, voice transcript, and editor action.
+        InputPolicy.EnterAction retry = InputPolicy.resolveEnterAction(true, true, true, singleLineText, sendOptions);
+        assertEquals(InputPolicy.EnterKind.FLUSH_RAW, retry.kind());
+        assertEquals("重试", retry.label());
+        assertFalse(retry.useIcon());
+        assertEquals(retry, InputPolicy.resolveEnterAction(true, true, true, null));
+
+        // Active composition takes precedence over voice transcript and editor action.
+        InputPolicy.EnterAction raw = InputPolicy.resolveEnterAction(true, false, true, singleLineText, sendOptions);
+        assertEquals(InputPolicy.EnterKind.FLUSH_RAW, raw.kind());
+        assertEquals("原文", raw.label());
+        assertFalse(raw.useIcon());
+        assertEquals(raw, InputPolicy.resolveEnterAction(true, false, true, null));
+
+        // Active voice transcript takes precedence over editor action and null EditorInfo.
+        InputPolicy.EnterAction confirm = InputPolicy.resolveEnterAction(false, false, true, singleLineText, sendOptions);
+        assertEquals(InputPolicy.EnterKind.CONFIRM_VOICE, confirm.kind());
+        assertEquals("确认", confirm.label());
+        assertFalse(confirm.useIcon());
+        assertEquals(confirm, InputPolicy.resolveEnterAction(false, false, true, null));
+    }
+
+    @Test public void resolveEnterActionMapsAllExplicitEditorActions() {
+        int[] actions = {
+                EditorInfo.IME_ACTION_DONE,
+                EditorInfo.IME_ACTION_NEXT,
+                EditorInfo.IME_ACTION_PREVIOUS,
+                EditorInfo.IME_ACTION_SEARCH,
+                EditorInfo.IME_ACTION_SEND,
+                EditorInfo.IME_ACTION_GO
+        };
+        String[] labels = {"完成", "下一项", "上一项", "搜索", "发送", "前往"};
+        int[] inputTypes = {
+                InputType.TYPE_CLASS_TEXT,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                InputType.TYPE_CLASS_NUMBER
+        };
+        for (int inputType : inputTypes) {
+            for (int i = 0; i < actions.length; i++) {
+                InputPolicy.EnterAction resolved = InputPolicy.resolveEnterAction(
+                        false, false, false, inputType, actions[i]);
+                assertEquals("action=" + actions[i], InputPolicy.EnterKind.EDITOR_ACTION, resolved.kind());
+                assertEquals("action=" + actions[i], labels[i], resolved.label());
+                assertFalse("action=" + actions[i], resolved.useIcon());
+            }
+        }
+    }
+
+    @Test public void resolveEnterActionTreatsNoEnterActionNoneAndNullEditorInfoAsNewline() {
+        InputPolicy.EnterAction nullInfo = InputPolicy.resolveEnterAction(false, false, false, null);
+        assertEquals(InputPolicy.EnterKind.NEWLINE_KEY, nullInfo.kind());
+        assertEquals("换行", nullInfo.label());
+        assertTrue(nullInfo.useIcon());
+
+        InputPolicy.EnterAction noEnterFlag = InputPolicy.resolveEnterAction(
+                false, false, false,
+                InputType.TYPE_CLASS_TEXT,
+                EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_ENTER_ACTION);
+        assertEquals(InputPolicy.EnterKind.NEWLINE_KEY, noEnterFlag.kind());
+        assertEquals("换行", noEnterFlag.label());
+        assertTrue(noEnterFlag.useIcon());
+
+        InputPolicy.EnterAction actionNone = InputPolicy.resolveEnterAction(
+                false, false, false,
+                InputType.TYPE_CLASS_TEXT,
+                EditorInfo.IME_ACTION_NONE);
+        assertEquals(InputPolicy.EnterKind.NEWLINE_KEY, actionNone.kind());
+        assertEquals("换行", actionNone.label());
+        assertTrue(actionNone.useIcon());
+    }
+
+    @Test public void resolveEnterActionDistinguishesMultilineAndSingleLineUnspecified() {
+        int[] multilineTypes = {
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE
+        };
+        for (int inputType : multilineTypes) {
+            InputPolicy.EnterAction resolved = InputPolicy.resolveEnterAction(
+                    false, false, false, inputType, EditorInfo.IME_ACTION_UNSPECIFIED);
+            assertEquals("inputType=" + inputType, InputPolicy.EnterKind.NEWLINE_KEY, resolved.kind());
+            assertEquals("换行", resolved.label());
+            assertTrue(resolved.useIcon());
+        }
+
+        int[] singleLineOrNonTextTypes = {
+                InputType.TYPE_CLASS_TEXT,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                InputType.TYPE_CLASS_NUMBER,
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                InputType.TYPE_CLASS_PHONE,
+                InputType.TYPE_CLASS_DATETIME,
+                InputType.TYPE_NULL
+        };
+        for (int inputType : singleLineOrNonTextTypes) {
+            InputPolicy.EnterAction resolved = InputPolicy.resolveEnterAction(
+                    false, false, false, inputType, EditorInfo.IME_ACTION_UNSPECIFIED);
+            assertEquals("inputType=" + inputType, InputPolicy.EnterKind.EDITOR_ACTION, resolved.kind());
+            assertEquals("换行", resolved.label());
+            assertTrue(resolved.useIcon());
+        }
+    }
 }
