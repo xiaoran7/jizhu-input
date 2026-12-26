@@ -265,6 +265,14 @@ final class ImePalette {
         return ink;
     }
 
+    int secondaryTextColorFor(int surfaceColor) {
+        if (surfaceColor == ink) return onInk;
+        if (surfaceColor == shiftActive) return onShiftActive;
+        if (surfaceColor == key) return keyHint;
+        if (surfaceColor == action) return langInactive;
+        return muted;
+    }
+
     int rippleColorFor(int surfaceColor) {
         if (night) {
             return surfaceColor == ink ? rippleDark : rippleLight;
