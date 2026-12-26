@@ -396,7 +396,7 @@ private:
             (key >= VK_MEDIA_NEXT_TRACK && key <= VK_MEDIA_PLAY_PAUSE) ||
             (key >= VK_LAUNCH_MAIL && key <= VK_LAUNCH_APP2)) return true;
         switch (key) {
-            case VK_NUMLOCK: case VK_SCROLL: case VK_SNAPSHOT:
+            case VK_CAPITAL: case VK_NUMLOCK: case VK_SCROLL: case VK_SNAPSHOT:
             case VK_PAUSE: case VK_PRINT: case VK_SLEEP:
                 return true;
             default: return false;
