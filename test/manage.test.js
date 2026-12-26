@@ -178,6 +178,7 @@ function createManageHarness({ initialStorage = {}, fetchImpl }) {
     ['#run', createElement('button', 'run', document)],
     ['#message', createElement('p', 'message', document)],
     ['#status', createElement('p', 'status', document)],
+    ['#undo-live', createElement('p', 'undo-live', document)],
     ['#dashboard', createElement('div', 'dashboard', document)],
     ['#summary', createElement('span', 'summary', document)],
     ['#date', createElement('time', 'date', document)],
@@ -210,7 +211,6 @@ function createManageHarness({ initialStorage = {}, fetchImpl }) {
   elements.get('nav').hidden = true;
   elements.get('#actions').hidden = true;
   elements.get('#dashboard').hidden = true;
-  elements.get('#status').hidden = true;
   elements.get('#undo-banner').hidden = true;
   document.activeElement = elements.get('#token');
 
@@ -414,7 +414,10 @@ test('delayed remove and error JSON bodies resolving after logout do not mutate 
   await flushMicrotasks();
 
   assert.equal(harness.elements.get('#login').hidden, false);
+  assert.equal(harness.elements.get('#status').hidden, false);
+  assert.equal(harness.elements.get('#status').textContent, '');
   assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.elements.get('#undo-live').textContent, '');
   assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
   assert.equal(harness.elements.get('#message').textContent, '');
 });
@@ -516,8 +519,10 @@ test('out-of-order refresh GET (version 1) resolving after remove (version 2) do
 
   assert.equal(requests[1].signal.aborted, true);
   assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
+  assert.equal(harness.elements.get('#status').hidden, false);
   assert.equal(harness.elements.get('#undo-banner').hidden, false);
   assert.match(harness.elements.get('#undo-text').textContent, /测试/);
+  assert.equal(harness.elements.get('#undo-live').textContent, '已移除「测试」（ceshi）');
   assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
 
   // Release the older GET snapshot (version 1, still containing the removed word).
@@ -527,6 +532,7 @@ test('out-of-order refresh GET (version 1) resolving after remove (version 2) do
   // Snapshot must remain at version 2 and undo banner / sessionStorage must stay intact.
   assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
   assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.equal(harness.elements.get('#undo-live').textContent, '已移除「测试」（ceshi）');
   assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
   assert.equal(refreshBtn.disabled, false);
   assert.equal(refreshBtn.getAttribute('aria-busy'), null);
@@ -537,6 +543,7 @@ test('out-of-order refresh GET (version 1) resolving after remove (version 2) do
   assert.equal(requests[3].url, '/v1/input/dream/restore');
   assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '测试');
   assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.elements.get('#undo-live').textContent, '');
   assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
 });
 
@@ -593,6 +600,7 @@ test('out-of-order poll GET resolving after remove and stale-version GET are ign
   await flushMicrotasks();
 
   assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.equal(harness.elements.get('#undo-live').textContent, '已移除「机杼」（jizhu）');
   assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
 
   // Release delayed poll body (version 1, still containing the removed word).
@@ -601,6 +609,7 @@ test('out-of-order poll GET resolving after remove and stale-version GET are ign
 
   assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
   assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.equal(harness.elements.get('#undo-live').textContent, '已移除「机杼」（jizhu）');
   assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
 
   // Subsequent GET returning stale version 1 is also rejected.
@@ -608,6 +617,7 @@ test('out-of-order poll GET resolving after remove and stale-version GET are ign
   await flushMicrotasks();
   assert.equal(harness.elements.get('#habits').children[0].cells[0].textContent, '总结后，强化词会在设备下次同步时生效。');
   assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.equal(harness.elements.get('#undo-live').textContent, '已移除「机杼」（jizhu）');
   assert.deepEqual(JSON.parse(harness.storageMap.get('jizhu.dream.undo')), word);
 
   // Subsequent GET returning newer version 3 with the restored word legitimately clears undo.
@@ -615,6 +625,7 @@ test('out-of-order poll GET resolving after remove and stale-version GET are ign
   await flushMicrotasks();
   assert.equal(harness.elements.get('#habits').children[0].cells[1].children[0], '机杼');
   assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.elements.get('#undo-live').textContent, '');
   assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
 });
 
@@ -718,4 +729,98 @@ test('keyboard focus is restored across device switch rebuild, habit removals, u
   assert.notEqual(deviceSwitchAfterPoll, deviceSwitchBeforePoll);
   assert.equal(harness.document.activeElement, deviceSwitchAfterPoll);
   assert.equal(deviceSwitchAfterPoll.dataset.deviceId, 'windows-111111');
+});
+
+test('status and undo live regions stay mounted, skip redundant poll writes, and clear on restore and logout', async () => {
+  const word = { spelling: 'mengyou', text: '梦游', kind: 'pinyin', count: 3 };
+  let habits = [word];
+  let running = false;
+  let version = 1;
+
+  const harness = createManageHarness({
+    fetchImpl(url) {
+      if (url === '/v1/input/dream/remove') {
+        habits = [];
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('remove', { version, running, habits: [...habits] })));
+      }
+      if (url === '/v1/input/dream/run') {
+        running = true;
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('run', { version, running, habits: [...habits] }), { status: 202 }));
+      }
+      if (url === '/v1/input/dream/restore') {
+        habits = [word];
+        running = false;
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('restore', { version, running, habits: [...habits] })));
+      }
+      return Promise.resolve(jsonResponse(makeSnapshot('get', { version, running, habits: [...habits] })));
+    }
+  });
+
+  const statusEl = harness.elements.get('#status');
+  const undoLiveEl = harness.elements.get('#undo-live');
+  const statusWrites = [];
+  const undoLiveWrites = [];
+
+  const trackTextWrites = (el, log) => {
+    let value = el.textContent;
+    Object.defineProperty(el, 'textContent', {
+      get() {
+        return value;
+      },
+      set(next) {
+        value = String(next);
+        log.push(value);
+      },
+      configurable: true
+    });
+  };
+  trackTextWrites(statusEl, statusWrites);
+  trackTextWrites(undoLiveEl, undoLiveWrites);
+
+  assert.equal(statusEl.hidden, false);
+  assert.equal(undoLiveEl.hidden, false);
+
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+  assert.equal(statusEl.hidden, false);
+  assert.equal(statusEl.textContent, '');
+  assert.deepEqual(statusWrites, ['正在连接…', '']);
+  assert.deepEqual(undoLiveWrites, []);
+
+  // Remove habit -> updates #undo-live once and keeps #status unhidden.
+  const removeBtn = harness.elements.get('#habits').children[0].cells[3].children[0];
+  removeBtn.onclick();
+  await flushMicrotasks();
+  assert.equal(statusEl.hidden, false);
+  assert.equal(harness.elements.get('#undo-banner').hidden, false);
+  assert.equal(undoLiveEl.textContent, '已移除「梦游」（mengyou）');
+  assert.deepEqual(undoLiveWrites, ['已移除「梦游」（mengyou）']);
+
+  // Start background summary -> polling must not redundantly rewrite unchanged #status or #undo-live text.
+  harness.elements.get('#run').onclick();
+  await flushMicrotasks();
+  assert.equal(statusEl.hidden, false);
+  assert.equal(statusEl.textContent, '正在后台总结强化词，页面可继续浏览，完成后将自动更新…');
+  const statusCountBeforePoll = statusWrites.length;
+  const undoCountBeforePoll = undoLiveWrites.length;
+
+  const [pollTimer] = [...harness.timers];
+  pollTimer.fn();
+  await flushMicrotasks();
+  pollTimer.fn();
+  await flushMicrotasks();
+
+  assert.equal(statusEl.hidden, false);
+  assert.equal(statusWrites.length, statusCountBeforePoll);
+  assert.equal(undoLiveWrites.length, undoCountBeforePoll);
+
+  // Logout clears both live regions without hiding #status.
+  harness.clickLogout();
+  assert.equal(statusEl.hidden, false);
+  assert.equal(statusEl.textContent, '');
+  assert.equal(undoLiveEl.textContent, '');
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
 });
