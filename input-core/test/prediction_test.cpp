@@ -742,10 +742,11 @@ void testComposerEnglishExactMatch() {
         return composer.view();
     };
 
-    // Valid English words (from englishCompletions, englishByFirst, contractions, and mixed/upper case)
-    // must never emit typo corrections ("2 纠错") or non-prefix 1-edit neighbors.
+    // Valid English words (from englishCompletions, commonFirst, tailFirst, contractions,
+    // and mixed/upper case) must never emit typo corrections ("2 纠错") or non-prefix 1-edit neighbors.
     for (std::string_view word : {"hello", "sorry", "from", "money", "don't", "it's", "getting",
-                                  "HELLO", "Hello"}) {
+                                  "HELLO", "Hello", "patch", "laser", "valve", "sends", "receives",
+                                  "appreciated", "staring", "boot", "shoe", "Patch", "LASER"}) {
         auto view = typeWord(word);
         assert(!view.candidates.empty());
         assert(view.candidates[0] == word);
@@ -757,13 +758,21 @@ void testComposerEnglishExactMatch() {
         }
     }
 
-    // Valid words with longer dictionary completions still surface prefix completions.
+    // Valid words with longer dictionary completions still surface prefix completions
+    // for both commonFirst and tailFirst words.
     {
         auto view = typeWord("form");
         assert(view.candidates.size() >= 2);
         assert(view.candidates[0] == "form");
         assert(view.candidates[1] == "former");
         assert(view.hint == "2 补全 former");
+    }
+    {
+        auto view = typeWord("patch");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == "patch");
+        assert(view.candidates[1] == "patches");
+        assert(view.hint == "2 补全 patches");
     }
 
     // Genuine typos still produce typo corrections.

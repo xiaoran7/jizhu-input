@@ -309,6 +309,23 @@ private:
         const auto tailFirst = commonEnd == 0
             ? first
             : (commonEnd < first.size() ? first.substr(commonEnd + 1) : std::string_view{});
+        const size_t tailOffset = commonEnd == 0 ? 0 : commonEnd + 1;
+        // Buckets are frequency-ordered; the bottom 10% contains rare corpus typos
+        // such as "teh" (1 edit from priority word "the"), so only exact words in
+        // the top 90% of englishByFirst suppress Step 3 priority corrections.
+        auto inTailTop90 = [&](std::string_view target) {
+            if (tailFirst.empty()) return false;
+            size_t pos = 0;
+            while ((pos = tailFirst.find(target, pos)) != tailFirst.npos) {
+                if ((tailOffset + pos) * 10 >= first.size() * 9) return false;
+                const bool startOk = pos == 0 || tailFirst[pos - 1] == ' ';
+                const size_t end = pos + target.size();
+                const bool endOk = end == tailFirst.size() || tailFirst[end] == ' ';
+                if (startOk && endOk) return true;
+                pos = end;
+            }
+            return false;
+        };
 
         // 1. Exact prefix matches from personal habits and priority completions.
         offerPriority(false);
@@ -320,8 +337,11 @@ private:
         }
         // 3. Single-edit typo corrections from personal habits and priority completions.
         if (!exactKnown && lower.size() >= 3) {
-            offerPriority(true);
-            if (choices_.size() == pageSize) return;
+            if (!hasApostrophe && inTailTop90(lower)) exactKnown = true;
+            if (!exactKnown) {
+                offerPriority(true);
+                if (choices_.size() == pageSize) return;
+            }
         }
         if (hasApostrophe) return;
         // 4. Exact prefix matches from the remaining tail slice of englishByFirst.
