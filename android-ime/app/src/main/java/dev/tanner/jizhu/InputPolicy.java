@@ -77,7 +77,63 @@ record InputPolicy(Mode mode, boolean noLearning) {
         }
     }
 
+    enum EnterKind {
+        FLUSH_RAW,
+        CONFIRM_VOICE,
+        EDITOR_ACTION,
+        NEWLINE_KEY
+    }
+
+    record EnterAction(EnterKind kind, String label, boolean useIcon) {
+        static final EnterAction RETRY = new EnterAction(EnterKind.FLUSH_RAW, "重试", false);
+        static final EnterAction RAW = new EnterAction(EnterKind.FLUSH_RAW, "原文", false);
+        static final EnterAction CONFIRM = new EnterAction(EnterKind.CONFIRM_VOICE, "确认", false);
+        static final EnterAction NEWLINE = new EnterAction(EnterKind.NEWLINE_KEY, "换行", true);
+        static final EnterAction DEFAULT_EDITOR_ACTION = new EnterAction(EnterKind.EDITOR_ACTION, "换行", true);
+        static final EnterAction DONE = new EnterAction(EnterKind.EDITOR_ACTION, "完成", false);
+        static final EnterAction NEXT = new EnterAction(EnterKind.EDITOR_ACTION, "下一项", false);
+        static final EnterAction PREVIOUS = new EnterAction(EnterKind.EDITOR_ACTION, "上一项", false);
+        static final EnterAction SEARCH = new EnterAction(EnterKind.EDITOR_ACTION, "搜索", false);
+        static final EnterAction SEND = new EnterAction(EnterKind.EDITOR_ACTION, "发送", false);
+        static final EnterAction GO = new EnterAction(EnterKind.EDITOR_ACTION, "前往", false);
+    }
+
     static final InputPolicy DEFAULT = new InputPolicy(Mode.CHINESE_DEFAULT, false);
+
+    static EnterAction resolveEnterAction(boolean composing, boolean hasPending, boolean hasTranscript,
+                                          EditorInfo info) {
+        if (hasPending) return EnterAction.RETRY;
+        if (composing) return EnterAction.RAW;
+        if (hasTranscript) return EnterAction.CONFIRM;
+        if (info == null) return EnterAction.NEWLINE;
+        return resolveEnterAction(false, false, false, info.inputType, info.imeOptions);
+    }
+
+    static EnterAction resolveEnterAction(boolean composing, boolean hasPending, boolean hasTranscript,
+                                          int inputType, int imeOptions) {
+        if (hasPending) return EnterAction.RETRY;
+        if (composing) return EnterAction.RAW;
+        if (hasTranscript) return EnterAction.CONFIRM;
+        if ((imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return EnterAction.NEWLINE;
+        return switch (imeOptions & EditorInfo.IME_MASK_ACTION) {
+            case EditorInfo.IME_ACTION_NONE -> EnterAction.NEWLINE;
+            case EditorInfo.IME_ACTION_DONE -> EnterAction.DONE;
+            case EditorInfo.IME_ACTION_NEXT -> EnterAction.NEXT;
+            case EditorInfo.IME_ACTION_PREVIOUS -> EnterAction.PREVIOUS;
+            case EditorInfo.IME_ACTION_SEARCH -> EnterAction.SEARCH;
+            case EditorInfo.IME_ACTION_SEND -> EnterAction.SEND;
+            case EditorInfo.IME_ACTION_GO -> EnterAction.GO;
+            case EditorInfo.IME_ACTION_UNSPECIFIED -> isMultilineText(inputType)
+                    ? EnterAction.NEWLINE
+                    : EnterAction.DEFAULT_EDITOR_ACTION;
+            default -> EnterAction.DEFAULT_EDITOR_ACTION;
+        };
+    }
+
+    private static boolean isMultilineText(int inputType) {
+        if ((inputType & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return false;
+        return (inputType & (InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE)) != 0;
+    }
 
     static InputPolicy classify(EditorInfo info) {
         if (info == null) return classify(InputType.TYPE_NULL, 0);

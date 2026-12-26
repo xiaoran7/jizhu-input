@@ -958,20 +958,20 @@ public final class JizhuInputMethodService extends InputMethodService {
         return state.words().length > 0 && !state.words()[0].equals(state.input());
     }
 
-    private void syncEnterKey(Button key, String label) {
+    private void syncEnterKey(Button key, InputPolicy.EnterAction action) {
         if (key == null) return;
-        if (!TextUtils.equals(label, key.getContentDescription())) {
-            if (label.equals("换行")) ui.keyIcon(key, R.drawable.ic_enter, ui.palette.text);
-            else key.setText(label);
-            key.setContentDescription(label);
+        if (!TextUtils.equals(action.label(), key.getContentDescription())) {
+            if (action.useIcon()) ui.keyIcon(key, R.drawable.ic_enter, ui.palette.text);
+            else key.setText(action.label());
+            key.setContentDescription(action.label());
         }
     }
 
     private void updateControls() {
         if (enterKey == null || comma == null || period == null) return;
-        String label = enterLabel();
-        syncEnterKey(enterKey, label);
-        syncEnterKey(numericEnterKey, label);
+        InputPolicy.EnterAction action = enterAction();
+        syncEnterKey(enterKey, action);
+        syncEnterKey(numericEnterKey, action);
         boolean fullWidth = chineseMarks();
         comma.setText(fullWidth ? "，" : ",");
         boolean decimal = afterDigit && !state.active() && pending.isEmpty();
@@ -1075,30 +1075,26 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
     }
 
-    private String enterLabel() {
-        if (!pending.isEmpty()) return "重试";
-        if (state.active()) return "原文";
-        if (transcript != null) return "确认";
-        EditorInfo info = getCurrentInputEditorInfo();
-        if (info == null || (info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return "换行";
-        return switch (info.imeOptions & EditorInfo.IME_MASK_ACTION) {
-            case EditorInfo.IME_ACTION_DONE -> "完成";
-            case EditorInfo.IME_ACTION_NEXT -> "下一项";
-            case EditorInfo.IME_ACTION_SEARCH -> "搜索";
-            case EditorInfo.IME_ACTION_SEND -> "发送";
-            case EditorInfo.IME_ACTION_GO -> "前往";
-            default -> "换行";
-        };
+    private InputPolicy.EnterAction enterAction() {
+        return InputPolicy.resolveEnterAction(
+                state.active(), !pending.isEmpty(), transcript != null, getCurrentInputEditorInfo());
     }
 
     private void enter() {
         dismissVoiceError();
-        if (state.active() || !pending.isEmpty()) flushRaw();
-        else if (transcript != null) confirmVoice();
-        else if (!sendDefaultEditorAction(true)) {
-            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
-            selection.onEnter();
+        switch (enterAction().kind()) {
+            case FLUSH_RAW -> flushRaw();
+            case CONFIRM_VOICE -> confirmVoice();
+            case NEWLINE_KEY -> sendEnterKey();
+            case EDITOR_ACTION -> {
+                if (!sendDefaultEditorAction(true)) sendEnterKey();
+            }
         }
+    }
+
+    private void sendEnterKey() {
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+        selection.onEnter();
     }
 
     private void replaceDraft(String text) {
