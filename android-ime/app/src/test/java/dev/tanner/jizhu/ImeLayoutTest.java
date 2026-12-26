@@ -21,6 +21,11 @@ public class ImeLayoutTest {
         assertEquals(24, ImeLayout.preeditBarHeightDp(false));
         assertEquals(48, ImeLayout.candidateBarHeightDp(false));
         assertEquals(72, ImeLayout.toolbarHeightDp(false));
+        assertEquals(56, ImeLayout.APOSTROPHE_KEY_WIDTH_DP);
+        assertTrue("apostrophe key width must meet 48dp touch target",
+                ImeLayout.APOSTROPHE_KEY_WIDTH_DP >= ImeLayout.MIN_TOUCH_TARGET_DP);
+        assertTrue("portrait candidate bar height must meet 48dp touch target",
+                ImeLayout.candidateBarHeightDp(false) >= ImeLayout.MIN_TOUCH_TARGET_DP);
     }
 
     @Test public void landscapeHeightRespectsRatioBudgetOn360dpAndScalesUp() {
@@ -248,8 +253,8 @@ public class ImeLayoutTest {
         int[][] surfaces = {
                 {14, portraitPreedit},
                 {14, landscapePreedit},
-                {13, portraitPreedit},
-                {13, landscapePreedit},
+                {13, portraitCandidate},
+                {13, landscapeCandidate},
                 {12, portraitPreedit},
                 {12, landscapePreedit},
                 {24, portraitCandidate},
@@ -326,8 +331,8 @@ public class ImeLayoutTest {
                 {15, 36},
                 {21, 34},
                 {15, 34},
-                {13, 24},
-                {13, 20},
+                {13, 48},
+                {13, 40},
                 {24, 48},
                 {24, 40},
                 {19, 48},
