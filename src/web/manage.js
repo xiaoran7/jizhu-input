@@ -7,6 +7,7 @@ const auto = find('#auto');
 const run = find('#run');
 const message = find('#message');
 const status = find('#status');
+const undoLive = find('#undo-live');
 const undoBanner = find('#undo-banner');
 const undoText = find('#undo-text');
 const undoBtn = find('#undo-btn');
@@ -165,8 +166,7 @@ function syncRunButton(data) {
 
 function updateStatus() {
   const text = activeStatusText || (lastData?.running ? '正在后台总结强化词，页面可继续浏览，完成后将自动更新…' : '');
-  status.textContent = text;
-  status.hidden = !text;
+  if (status.textContent !== text) status.textContent = text;
 }
 
 function stopPolling() {
@@ -192,6 +192,7 @@ function clearPendingUndo() {
   pendingUndo = null;
   removeSession(UNDO_KEY);
   undoText.textContent = '';
+  if (undoLive && undoLive.textContent !== '') undoLive.textContent = '';
   undoBanner.hidden = true;
 }
 
@@ -202,10 +203,13 @@ function renderUndoBanner(data) {
   }
   if (!pendingUndo) {
     undoText.textContent = '';
+    if (undoLive && undoLive.textContent !== '') undoLive.textContent = '';
     undoBanner.hidden = true;
     return;
   }
-  undoText.textContent = `已移除「${pendingUndo.text}」（${pendingUndo.spelling}）`;
+  const text = `已移除「${pendingUndo.text}」（${pendingUndo.spelling}）`;
+  undoText.textContent = text;
+  if (undoLive && undoLive.textContent !== text) undoLive.textContent = text;
   undoBtn.disabled = Boolean(data.running);
   undoBanner.hidden = false;
 }
