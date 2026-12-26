@@ -1827,11 +1827,11 @@ test('listInputEvents preserves occurred_at_ms ASC, event_id ASC ordering and LI
   );
 });
 
-test('openDatabase configures WAL journal_mode and NORMAL synchronous mode on new and reopened databases', t => {
+test('openDatabase configures WAL journal_mode and preserves default FULL synchronous mode on new and reopened databases', t => {
   const { directory, database } = createTestDatabase();
   try {
     assert.equal(database.prepare('PRAGMA journal_mode').get().journal_mode.toLowerCase(), 'wal');
-    assert.equal(database.prepare('PRAGMA synchronous').get().synchronous, 1);
+    assert.equal(database.prepare('PRAGMA synchronous').get().synchronous, 2);
   } finally {
     closeDatabase(database);
   }
@@ -1839,5 +1839,5 @@ test('openDatabase configures WAL journal_mode and NORMAL synchronous mode on ne
   const reopened = openDatabase(directory);
   t.after(() => closeDatabase(reopened));
   assert.equal(reopened.prepare('PRAGMA journal_mode').get().journal_mode.toLowerCase(), 'wal');
-  assert.equal(reopened.prepare('PRAGMA synchronous').get().synchronous, 1);
+  assert.equal(reopened.prepare('PRAGMA synchronous').get().synchronous, 2);
 });
