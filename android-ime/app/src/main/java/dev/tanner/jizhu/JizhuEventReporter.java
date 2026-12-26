@@ -28,6 +28,8 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 import dev.tanner.jizhu.UploadRetry.Result;
 
@@ -102,6 +104,110 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             return dictation ? voice : englishChoice ? english : enabled;
         }
     }
+
+    private record PendingEvent(String id, String body, boolean voice) {}
+
+    static final class PendingCounter {
+        private final Object dbLock = new Object();
+        private final Object stateLock = new Object();
+        private Settings bound;
+        private Integer count;
+
+        void reset(Settings settings) {
+            synchronized (stateLock) {
+                bound = settings;
+                count = null;
+            }
+        }
+
+        int seed(Settings settings, int value) {
+            int clamped = Math.max(0, value);
+            synchronized (stateLock) {
+                if (settings != null && (bound == null || bound == settings)) {
+                    bound = settings;
+                    count = clamped;
+                }
+            }
+            return clamped;
+        }
+
+        Integer incrementIfSeeded(Settings settings) {
+            synchronized (stateLock) {
+                if (settings == null || bound != settings || count == null) return null;
+                count = count + 1;
+                return count;
+            }
+        }
+
+        Integer decrementIfSeeded(Settings settings) {
+            synchronized (stateLock) {
+                if (settings == null || bound != settings || count == null) return null;
+                count = Math.max(0, count - 1);
+                return count;
+            }
+        }
+
+        void recordInsert(Settings settings, boolean share, Runnable insertAction) {
+            if (!share) {
+                insertAction.run();
+                return;
+            }
+            synchronized (dbLock) {
+                insertAction.run();
+                synchronized (stateLock) {
+                    if (settings == null) return;
+                    if (bound == settings && count != null) {
+                        count = count + 1;
+                    } else if (bound != null && bound != settings) {
+                        count = null;
+                    }
+                }
+            }
+        }
+
+        <T> T peekOrSeedEmpty(Settings settings, Supplier<T> queryNext) {
+            synchronized (dbLock) {
+                T next = queryNext.get();
+                if (next == null) {
+                    seed(settings, 0);
+                }
+                return next;
+            }
+        }
+
+        int markUploadedAndCount(Settings settings, Runnable markUploaded, IntSupplier fallbackCount) {
+            synchronized (dbLock) {
+                markUploaded.run();
+                synchronized (stateLock) {
+                    if (settings != null && bound == settings && count != null) {
+                        count = Math.max(0, count - 1);
+                        return count;
+                    }
+                    if (settings != null && bound != null && bound != settings) {
+                        count = null;
+                    }
+                }
+                return seed(settings, fallbackCount.getAsInt());
+            }
+        }
+
+        int reconcile(Settings settings, Supplier<Integer> countQuery) {
+            synchronized (dbLock) {
+                Integer value = countQuery.get();
+                if (value == null) {
+                    synchronized (stateLock) {
+                        if (settings != null && bound == settings) {
+                            count = null;
+                        }
+                    }
+                    return 0;
+                }
+                return seed(settings, value);
+            }
+        }
+    }
+
+    private final PendingCounter pendingCounter = new PendingCounter();
     private final Object syncStatusLock = new Object();
     private volatile Settings settings;
     private SyncStatus uploadSyncStatus;
@@ -122,6 +228,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         settings = new Settings(preferences.getString("server_url", ""), preferences.getString("api_token", ""),
                 preferences.getBoolean("share_selections", false), preferences.getBoolean("share_voice", false),
                 preferences.getBoolean("share_english", false), preferences.getBoolean("dream", false));
+        pendingCounter.reset(settings);
         uploadSyncStatus = new SyncStatus(settings.uploadsEnabled() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED,
                 0, "", 0, SyncStatus.Scope.NONE);
         dreamSyncStatus = new SyncStatus(settings.dream() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED,
@@ -198,6 +305,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         var previous = settings;
         var updated = validate(address, token, enable, voice, english, dream);
         settings = updated;
+        pendingCounter.reset(updated);
         preferences.edit().putString("server_url", updated.address()).putString("api_token", updated.token())
                 .putBoolean("share_selections", enable).putBoolean("share_voice", voice)
                 .putBoolean("share_english", english).putBoolean("dream", dream).apply();
@@ -617,7 +725,8 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         row.put("body", body.toString());
         storage.execute(() -> {
             try {
-                getWritableDatabase().insertOrThrow("events", null, row);
+                pendingCounter.recordInsert(current, share,
+                        () -> getWritableDatabase().insertOrThrow("events", null, row));
                 if (share) retry();
             } catch (SQLiteException error) {
                 Log.e("Jizhu", "Cannot save input event: " + error.getClass().getSimpleName());
@@ -647,7 +756,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
         storage.execute(() -> {
             if (settings != current) return;
-            int pending = countPendingSafe(current);
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             SyncStatus prev;
             synchronized (syncStatusLock) {
                 prev = uploadSyncStatus;
@@ -671,7 +780,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         });
     }
 
-    private static String pendingTypeClause(Settings current) {
+    static String pendingTypeClause(Settings current) {
         String typeClause = "";
         if (!current.enabled()) typeClause += "AND (voice=1 OR english=1) ";
         if (!current.voice()) typeClause += "AND voice=0 ";
@@ -687,11 +796,11 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
-    private int countPendingSafe(Settings current) {
+    private Integer countPendingOrNull(Settings current) {
         try {
             return countPending(getReadableDatabase(), current);
         } catch (SQLiteException error) {
-            return 0;
+            return null;
         }
     }
 
@@ -704,51 +813,54 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         String typeClause = pendingTypeClause(current);
         try {
             SQLiteDatabase db = getWritableDatabase();
-            String id;
-            String body;
-            boolean voice;
-            try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
-                    + typeClause + "ORDER BY occurred, rowid LIMIT 1", new String[]{current.address()})) {
-                if (!cursor.moveToFirst()) {
-                    updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
-                    return Result.IDLE;
+            PendingEvent next = pendingCounter.peekOrSeedEmpty(current, () -> {
+                try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
+                        + typeClause + "ORDER BY occurred, rowid LIMIT 1", new String[]{current.address()})) {
+                    if (!cursor.moveToFirst()) return null;
+                    return new PendingEvent(cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0);
                 }
-                id = cursor.getString(0);
-                body = cursor.getString(1);
-                voice = cursor.getInt(2) != 0;
+            });
+            if (next == null) {
+                updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
+                return Result.IDLE;
             }
             if (settings != current) return Result.IDLE;
-            if (voice) {
-                var bundle = new JSONObject(body);
+            if (next.voice()) {
+                var bundle = new JSONObject(next.body());
                 post(current, "/voice-sessions", bundle.getJSONObject("session"), "session_id");
                 var records = bundle.getJSONArray("events");
                 for (int i = 0; i < records.length(); ++i) {
                     if (settings != current) return Result.IDLE;
-                    post(current, "/voice-sessions/" + id + "/events", records.getJSONObject(i), "event_id");
+                    post(current, "/voice-sessions/" + next.id() + "/events", records.getJSONObject(i), "event_id");
                 }
-            } else post(current, "/events", new JSONObject(body), "event_id");
-            db.execSQL("UPDATE events SET destination=NULL WHERE id=?", new Object[]{id});
-            int remaining = countPending(db, current);
-            updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", remaining,
-                    remaining > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE));
+            } else post(current, "/events", new JSONObject(next.body()), "event_id");
+            int pending = pendingCounter.markUploadedAndCount(current,
+                    () -> db.execSQL("UPDATE events SET destination=NULL WHERE id=?", new Object[]{next.id()}),
+                    () -> countPending(db, current));
+            updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", pending,
+                    pending > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE));
             return Result.SENT;
         } catch (TransientHttpException error) {
             Log.w("Jizhu", "Retrying upload: HTTP " + error.code);
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             updateUploadStatus(new SyncStatus(SyncStatus.State.RETRYING, error.code, "服务端暂时不可用，将自动重试",
-                    countPendingSafe(current), SyncStatus.Scope.UPLOAD));
+                    pending, SyncStatus.Scope.UPLOAD));
             return Result.RETRY;
         } catch (IOException error) {
             Log.w("Jizhu", "Retrying upload: " + error.getClass().getSimpleName());
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             updateUploadStatus(new SyncStatus(SyncStatus.State.RETRYING, 0, "网络连接异常，将自动重试",
-                    countPendingSafe(current), SyncStatus.Scope.UPLOAD));
+                    pending, SyncStatus.Scope.UPLOAD));
             return Result.RETRY;
         } catch (HttpStatusException error) {
             Log.w("Jizhu", "Upload paused: HTTP " + error.code);
-            updateUploadStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", countPendingSafe(current)));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
+            updateUploadStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", pending));
             return Result.STOP;
         } catch (JSONException | SQLiteException | IllegalArgumentException error) {
             Log.w("Jizhu", "Upload paused: " + error.getClass().getSimpleName());
-            updateUploadStatus(statusForUploadFailure(0, "本地数据或服务回执异常", countPendingSafe(current)));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
+            updateUploadStatus(statusForUploadFailure(0, "本地数据或服务回执异常", pending));
             return Result.STOP;
         }
     }
