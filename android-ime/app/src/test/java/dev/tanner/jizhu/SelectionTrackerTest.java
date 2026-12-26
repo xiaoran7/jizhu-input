@@ -226,4 +226,36 @@ public class SelectionTrackerTest {
         assertEquals(0, SelectionTracker.previousGraphemeStart("abc", -2));
         assertEquals(1, SelectionTracker.previousGraphemeStart(surrogate, 99));
     }
+
+    @Test public void endsWithDigitChecksTrailingCharacterSafely() {
+        assertTrue(SelectionTracker.endsWithDigit("1"));
+        assertTrue(SelectionTracker.endsWithDigit("12"));
+        assertTrue(SelectionTracker.endsWithDigit("中0"));
+        assertFalse(SelectionTracker.endsWithDigit("1a"));
+        assertFalse(SelectionTracker.endsWithDigit("中"));
+        assertFalse(SelectionTracker.endsWithDigit("1\uD83D\uDE00"));
+        assertFalse(SelectionTracker.endsWithDigit(""));
+        assertFalse(SelectionTracker.endsWithDigit(null));
+    }
+
+    @Test public void hasDigitBeforeLastGraphemeHandlesDigitsNonDigitsAndMultiUnitGraphemes() {
+        // Deleting the second digit leaves a preceding digit.
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme("12"));
+
+        // Deleting the only digit or a digit preceded by non-digit clears decimal state.
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("1"));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("中1"));
+
+        // Deleting a multi-code-unit emoji or combining cluster after a digit keeps decimal state.
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme("1\uD83D\uDE00"));
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme(
+                "1\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66"));
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme("1e\u0301"));
+
+        // Single-grapheme combining cluster, empty, or null cursor text falls back to false.
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("1\u0301"));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("\uD83D\uDE00"));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme(""));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme(null));
+    }
 }

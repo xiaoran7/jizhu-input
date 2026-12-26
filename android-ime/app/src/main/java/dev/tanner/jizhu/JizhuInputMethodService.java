@@ -198,7 +198,18 @@ public final class JizhuInputMethodService extends InputMethodService {
         super.onUpdateSelection(oldStart, oldEnd, start, end, candidatesStart, candidatesEnd);
         if (start == oldStart && end == oldEnd) return;
         boolean ownEdit = selection.onUpdateSelection(oldStart, oldEnd, start, end);
-        if (!policy.directOnly() && !ownEdit) cancelVoice();
+        if (!policy.directOnly() && !ownEdit) {
+            cancelVoice();
+        } else if (ownEdit && afterDigit && start == end && chinese()
+                && !state.active() && pending.isEmpty() && recording == null && transcript == null) {
+            var connection = getCurrentInputConnection();
+            if (connection != null) {
+                CharSequence before = connection.getTextBeforeCursor(1, 0);
+                if (before != null) {
+                    setAfterDigit(SelectionTracker.endsWithDigit(before));
+                }
+            }
+        }
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
@@ -336,10 +347,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 || keyCode == KeyEvent.KEYCODE_ENTER
                 || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
                 || keyCode == KeyEvent.KEYCODE_DEL) {
-            if (afterDigit != digit) {
-                afterDigit = digit;
-                updateControls();
-            }
+            setAfterDigit(digit);
         }
     }
 
@@ -1048,6 +1056,13 @@ public final class JizhuInputMethodService extends InputMethodService {
         return true;
     }
 
+    private void setAfterDigit(boolean value) {
+        if (afterDigit != value) {
+            afterDigit = value;
+            updateControls();
+        }
+    }
+
     private boolean commit(String text) {
         if (transcript != null) {
             replaceDraft(text);
@@ -1056,11 +1071,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             if (connection == null || !connection.commitText(text, 1)) return false;
             selection.onCommit(text.length());
         }
-        boolean digit = chinese() && !text.isEmpty() && Character.isDigit(text.charAt(text.length() - 1));
-        if (afterDigit != digit) {
-            afterDigit = digit;
-            updateControls();
-        }
+        setAfterDigit(chinese() && SelectionTracker.endsWithDigit(text));
         return true;
     }
 
@@ -1086,6 +1097,10 @@ public final class JizhuInputMethodService extends InputMethodService {
             if (connection == null) return;
             if (selection.hasSelection()) commit("");
             else {
+                if (afterDigit) {
+                    CharSequence before = connection.getTextBeforeCursor(SelectionTracker.KEY_BACKSPACE_MAX, 0);
+                    setAfterDigit(chinese() && SelectionTracker.hasDigitBeforeLastGrapheme(before));
+                }
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
                 selection.onKeyBackspace();
             }
@@ -1104,12 +1119,14 @@ public final class JizhuInputMethodService extends InputMethodService {
             case CONFIRM_VOICE -> confirmVoice();
             case NEWLINE_KEY -> sendEnterKey();
             case EDITOR_ACTION -> {
+                setAfterDigit(false);
                 if (!sendDefaultEditorAction(true)) sendEnterKey();
             }
         }
     }
 
     private void sendEnterKey() {
+        setAfterDigit(false);
         sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
         selection.onEnter();
     }

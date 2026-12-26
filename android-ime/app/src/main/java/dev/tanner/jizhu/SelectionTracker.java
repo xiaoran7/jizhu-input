@@ -9,7 +9,7 @@ import java.util.function.LongSupplier;
 final class SelectionTracker {
     static final int MAX_PENDING = 16;
     static final long PENDING_TTL_MS = 1500L;
-    private static final int KEY_BACKSPACE_MAX = 16;
+    static final int KEY_BACKSPACE_MAX = 16;
 
     private record Op(int minDelta, int maxDelta, long timeMs) {}
 
@@ -69,6 +69,16 @@ final class SelectionTracker {
         iterator.setText(text.toString());
         int prev = iterator.preceding(clamped);
         return prev == BreakIterator.DONE ? 0 : prev;
+    }
+
+    static boolean endsWithDigit(CharSequence text) {
+        return text != null && text.length() > 0 && Character.isDigit(text.charAt(text.length() - 1));
+    }
+
+    static boolean hasDigitBeforeLastGrapheme(CharSequence text) {
+        if (text == null || text.length() == 0) return false;
+        int beforeLast = previousGraphemeStart(text, text.length());
+        return beforeLast > 0 && Character.isDigit(text.charAt(beforeLast - 1));
     }
 
     boolean onUpdateSelection(int oldStart, int oldEnd, int start, int end) {
