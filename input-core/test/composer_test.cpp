@@ -13,18 +13,26 @@ struct FakeRimeState {
     RimeSessionId mainSession = 1;
     RimeSessionId nextSession = 2;
     bool mainIssued = false;
+    std::string schema = "jizhu";
     std::string input;
     std::string preedit;
     size_t caret = 0;
+    size_t selStart = 0;
     std::vector<std::string> candidates;
     std::string pendingCommit;
+    std::string partialPrefix;
+    std::vector<std::string> nextCandidates;
+    size_t partialTriggerIndex = std::string::npos;
     std::vector<int> iteratorStarts;
+    size_t iteratorSteps = 0;
     std::vector<size_t> selectedNativeIndices;
 
     void resetComposition() {
         input.clear();
         caret = 0;
+        selStart = 0;
         pendingCommit.clear();
+        partialPrefix.clear();
     }
 };
 
@@ -47,13 +55,17 @@ RimeSessionId fakeCreateSession() {
 Bool fakeDestroySession(RimeSessionId) { return True; }
 
 Bool fakeGetCurrentSchema(RimeSessionId, char* schemaId, size_t bufferSize) {
-    const char* name = "jizhu";
+    const char* name = g_state ? g_state->schema.c_str() : "jizhu";
     if (!schemaId || bufferSize <= std::strlen(name)) return False;
     std::strcpy(schemaId, name);
     return True;
 }
 
-Bool fakeSelectSchema(RimeSessionId, const char*) { return True; }
+Bool fakeSelectSchema(RimeSessionId, const char* schemaId) {
+    if (!g_state || !schemaId) return False;
+    g_state->schema = schemaId;
+    return True;
+}
 
 const char* fakeGetVersion() { return "fake-rime-1.0"; }
 
@@ -88,7 +100,18 @@ Bool fakeProcessKey(RimeSessionId, int keycode, int) {
 Bool fakeSelectCandidate(RimeSessionId, size_t index) {
     if (!g_state || index >= g_state->candidates.size()) return False;
     g_state->selectedNativeIndices.push_back(index);
-    g_state->pendingCommit = g_state->candidates[index];
+    if (index == g_state->partialTriggerIndex) {
+        g_state->partialPrefix = g_state->candidates[index];
+        g_state->pendingCommit.clear();
+        g_state->selStart = g_state->partialPrefix.size();
+        g_state->preedit = g_state->partialPrefix + " s";
+        g_state->candidates = g_state->nextCandidates;
+        g_state->partialTriggerIndex = std::string::npos;
+        return True;
+    }
+    g_state->pendingCommit = g_state->partialPrefix + g_state->candidates[index];
+    g_state->partialPrefix.clear();
+    g_state->selStart = 0;
     return True;
 }
 
@@ -128,6 +151,7 @@ Bool fakeCandidateListNext(RimeCandidateListIterator* it) {
     it->index = fake->nextIndex;
     it->candidate.text = fake->state->candidates[static_cast<size_t>(fake->nextIndex)].data();
     ++fake->nextIndex;
+    ++fake->state->iteratorSteps;
     return True;
 }
 
@@ -141,7 +165,7 @@ Bool fakeSetInput(RimeSessionId, const char*) { return False; }
 
 Bool fakeGetContext(RimeSessionId, RimeContext* ctx) {
     if (!g_state || !ctx) return False;
-    ctx->composition.sel_start = 0;
+    ctx->composition.sel_start = static_cast<int>(g_state->selStart);
     ctx->composition.cursor_pos = static_cast<int>(g_state->preedit.size());
     ctx->composition.length = static_cast<int>(g_state->preedit.size());
     ctx->composition.preedit = g_state->preedit.data();
@@ -365,6 +389,224 @@ void testRefreshClearsPromotedState() {
     assert((page2Nihao.candidates == std::vector<std::string>{"c9", "c10", "c11", "c12"}));
 }
 
+void testPageOnePersonalPromotionPreservesNativeIndex() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = {"记住", "机杼", "支柱", "寄主"};
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // First selection: pick "机杼" natively at index 1 and record in History.
+    typeString(composer, "jizhu");
+    assert(composer.view().candidates[1] == "机杼");
+    assert(composer.select(1));
+    assert(composer.takeCommit() == "机杼");
+    assert(composer.selection().kind == "pinyin");
+    assert(state.selectedNativeIndices == std::vector<size_t>{1});
+    composer.history.remember("jizhu", "机杼");
+
+    // Second selection: "机杼" is promoted to slot 0 with kind "personal" and native index 1 preserved.
+    typeString(composer, "jizhu");
+    assert(composer.view().candidates[0] == "机杼");
+    state.iteratorStarts.clear();
+    state.iteratorSteps = 0;
+
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "机杼");
+    assert(composer.selection().kind == "personal");
+    assert((state.selectedNativeIndices == std::vector<size_t>{1, 1}));
+    // Native index was already preserved in add(), so select() must not scan the candidate list.
+    assert(state.iteratorStarts.empty());
+    assert(state.iteratorSteps == 0);
+}
+
+void testDeepPersonalAndDreamHabitResolveOnSelect() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = makeCandidates(20);  // c0..c19
+    state.candidates[10] = "机杼";
+    state.candidates[15] = "罕词";
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // Deep-page "personal" history promotion at native index 10.
+    composer.history.remember("jizhu", "机杼");
+    composer.history.remember("jizhu", "机杼");
+
+    state.iteratorSteps = 0;
+    typeString(composer, "jizhu");
+    // Last keystroke refresh only fetches pageSize + 1 (10) candidates, not index 10.
+    assert(composer.view().candidates[0] == "机杼");
+
+    state.iteratorStarts.clear();
+    state.iteratorSteps = 0;
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "机杼");
+    assert(composer.selection().kind == "personal");
+    assert((state.selectedNativeIndices == std::vector<size_t>{10}));
+    assert((state.iteratorStarts == std::vector<int>{0}));
+    assert(state.iteratorSteps == 11);  // Scanned indices 0..10 and stopped immediately on match.
+
+    // Deep-page Dream "pinyin" habit at native index 15.
+    composer.setHabits({{"罕词", "pinyin", "jizhu"}});
+    typeString(composer, "jizhu");
+    assert(composer.view().candidates[0] == "罕词");
+
+    state.iteratorStarts.clear();
+    state.iteratorSteps = 0;
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "罕词");
+    assert(composer.selection().kind == "pinyin");
+    assert((state.selectedNativeIndices == std::vector<size_t>{10, 15}));
+    assert((state.iteratorStarts == std::vector<int>{0}));
+    assert(state.iteratorSteps == 16);
+}
+
+void testPartialSegmentSelectionOfPromotedPersonalCandidate() {
+    // Verify both page-one (index 2) and deep-page (index 12) promoted personal partial segments.
+    for (size_t targetIndex : {size_t{2}, size_t{12}}) {
+        FakeRimeState state;
+        state.preedit = "ni hao s";
+        state.candidates = makeCandidates(15);
+        state.candidates[targetIndex] = "你好";
+        state.partialTriggerIndex = targetIndex;
+        state.nextCandidates = {"世界", "市", "时"};
+        g_state = &state;
+
+        RimeApi api = makeFakeApi();
+        jizhu::Spellings spellings;
+        jizhu::Composer composer(&api, spellings);
+        assert(composer.ready());
+
+        composer.history.remember("nihaos", "你好");
+        composer.history.remember("nihaos", "你好");
+
+        typeString(composer, "nihaos");
+        assert(composer.view().candidates[0] == "你好");
+
+        // Selecting slot 0 must invoke native partial-segment selection and keep composition open.
+        assert(composer.select(0));
+        assert(composer.takeCommit().empty());
+        assert((state.selectedNativeIndices == std::vector<size_t>{targetIndex}));
+        assert(!composer.view().input.empty());
+        assert(composer.view().candidates[0] == "世界");
+
+        // Completing the second segment commits the combined phrase.
+        typeString(composer, "hijie");
+        assert(composer.select(0));
+        assert(composer.takeCommit() == "你好世界");
+        assert((state.selectedNativeIndices == std::vector<size_t>{targetIndex, 0}));
+    }
+}
+
+void testOutOfVocabularyAndBoundedLookupFallback() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = makeCandidates(140);  // c0..c139
+    state.candidates[130] = "超界词";
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // 1. Out-of-vocabulary personal phrase not present in Rime's candidate list.
+    composer.history.remember("jizhu", "机杼自定义");
+    composer.history.remember("jizhu", "机杼自定义");
+
+    typeString(composer, "jizhu");
+    assert(composer.view().candidates[0] == "机杼自定义");
+    state.iteratorStarts.clear();
+    state.iteratorSteps = 0;
+
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "机杼自定义");
+    assert(composer.selection().kind == "personal");
+    assert(state.selectedNativeIndices.empty());
+    assert((state.iteratorStarts == std::vector<int>{0}));
+    assert(state.iteratorSteps == 128);  // Bounded at nativeLookupLimit (128).
+    assert(composer.view().input.empty());
+
+    // 2. Phrase placed past the 128-candidate bound also falls back cleanly without stalling.
+    composer.history.remember("jizhu", "超界词");
+    composer.history.remember("jizhu", "超界词");
+    composer.history.remember("jizhu", "超界词");
+
+    typeString(composer, "jizhu");
+    assert(composer.view().candidates[0] == "超界词");
+    state.iteratorStarts.clear();
+    state.iteratorSteps = 0;
+
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "超界词");
+    assert(composer.selection().kind == "personal");
+    assert(state.selectedNativeIndices.empty());
+    assert(state.iteratorSteps == 128);
+}
+
+void testNonNativePromotionKindsSkipNativeLookup() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = makeCandidates(15);
+    state.candidates[12] = "机杼输入法";
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // Completion from a longer spelling must stay on the non-native path even if text exists in Rime.
+    composer.history.remember("jizhushurufa", "机杼输入法");
+    typeString(composer, "jizhu");
+    auto page1 = composer.view().candidates;
+    assert(page1[1] == "机杼输入法");
+
+    state.iteratorStarts.clear();
+    state.iteratorSteps = 0;
+    assert(composer.select(1));
+    assert(composer.takeCommit() == "机杼输入法");
+    assert(composer.selection().kind == "completion");
+    assert(state.selectedNativeIndices.empty());
+    assert(state.iteratorStarts.empty());
+    assert(state.iteratorSteps == 0);
+}
+
+void testNoLearningSkipsPersonalAndHabitPromotions() {
+    FakeRimeState state;
+    state.preedit = "ji zhu";
+    state.candidates = {"记住", "机杼"};
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    composer.history.remember("jizhu", "机杼");
+    composer.history.remember("jizhu", "机杼");
+    composer.setHabits({{"机杼", "pinyin", "jizhu"}});
+
+    assert(composer.setNoLearning(true));
+    assert(state.schema == "jizhu_private");
+
+    typeString(composer, "jizhu");
+    assert((composer.view().candidates == std::vector<std::string>{"记住", "机杼"}));
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "记住");
+    assert(composer.selection().kind == "pinyin");
+    assert((state.selectedNativeIndices == std::vector<size_t>{0}));
+}
+
 }  // namespace
 
 int main() {
@@ -372,6 +614,12 @@ int main() {
     testDuplicateAtEndOfListSetsNextFalse();
     testEarlyReturnProtectingFirstNativeNotRecordedAsPromoted();
     testRefreshClearsPromotedState();
+    testPageOnePersonalPromotionPreservesNativeIndex();
+    testDeepPersonalAndDreamHabitResolveOnSelect();
+    testPartialSegmentSelectionOfPromotedPersonalCandidate();
+    testOutOfVocabularyAndBoundedLookupFallback();
+    testNonNativePromotionKindsSkipNativeLookup();
+    testNoLearningSkipsPersonalAndHabitPromotions();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }
