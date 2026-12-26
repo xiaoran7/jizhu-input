@@ -40,6 +40,10 @@ export function openDatabase(dataDirectory) {
     DROP INDEX IF EXISTS idx_input_events_type;
     CREATE INDEX IF NOT EXISTS idx_input_events_type_occurred_id
       ON input_events (event_type, occurred_at_ms, event_id);
+    CREATE INDEX IF NOT EXISTS idx_input_events_device_type_occurred_id
+      ON input_events (device_id, event_type, occurred_at_ms, event_id);
+    CREATE INDEX IF NOT EXISTS idx_input_events_device_occurred_id
+      ON input_events (device_id, occurred_at_ms, event_id);
     CREATE INDEX IF NOT EXISTS idx_input_events_stats_cover
       ON input_events (
         occurred_at_ms,
