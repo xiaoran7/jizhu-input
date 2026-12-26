@@ -642,4 +642,98 @@ public class SyncHealthTest {
             storageExec.shutdownNow();
         }
     }
+
+    @Test public void reconcileFailureDoesNotSeedZeroAndRecoveryRestoresRealCount() throws Exception {
+        for (boolean preSeeded : new boolean[]{false, true}) {
+            var active = new JizhuEventReporter.Settings("https://sync.example.com", "tok", true, false, false, false);
+            var counter = new JizhuEventReporter.PendingCounter();
+            counter.reset(active);
+            if (preSeeded) counter.seed(active, 3);
+
+            try (Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+                JizhuEventReporter.createSchema(sql -> execSql(conn, sql));
+                for (int i = 1; i <= 3; i++) {
+                    execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                            + "VALUES('ev-" + i + "', " + (1000 + i) + ", '" + active.address() + "', '{}', 0, 0)");
+                }
+
+                // Simulate COUNT(*) SQLiteException returning null during reconcile.
+                assertEquals(0, counter.reconcile(active, () -> null));
+                // Cache must remain unseeded/invalidated rather than seeded with false 0.
+                assertNull(counter.decrementIfSeeded(active));
+                assertNull(counter.incrementIfSeeded(active));
+
+                var countFallbackCalls = new AtomicInteger();
+                List<Integer> publishedPending = new ArrayList<>();
+                var directExecutor = new ScheduledThreadPoolExecutor(1) {
+                    @Override public void execute(Runnable task) { task.run(); }
+                };
+                try {
+                    String selectSql = "SELECT id FROM events WHERE destination=? "
+                            + JizhuEventReporter.pendingTypeClause(active)
+                            + "ORDER BY occurred, rowid LIMIT 1";
+                    var uploads = new UploadRetry(directExecutor, () -> {
+                        String id = counter.peekOrSeedEmpty(active, () -> {
+                            try (PreparedStatement ps = conn.prepareStatement(selectSql)) {
+                                ps.setString(1, active.address());
+                                try (ResultSet rs = ps.executeQuery()) {
+                                    return rs.next() ? rs.getString(1) : null;
+                                }
+                            } catch (SQLException error) {
+                                throw new AssertionError(error);
+                            }
+                        });
+                        if (id == null) {
+                            publishedPending.add(0);
+                            return UploadRetry.Result.IDLE;
+                        }
+                        int pending = counter.markUploadedAndCount(active, () -> {
+                            try (PreparedStatement upd = conn.prepareStatement(
+                                    "UPDATE events SET destination=NULL WHERE id=?")) {
+                                upd.setString(1, id);
+                                upd.executeUpdate();
+                            } catch (SQLException error) {
+                                throw new AssertionError(error);
+                            }
+                        }, () -> {
+                            countFallbackCalls.incrementAndGet();
+                            return countPendingSql(conn, active);
+                        });
+                        publishedPending.add(pending);
+                        return UploadRetry.Result.SENT;
+                    });
+
+                    uploads.request();
+
+                    // After DB recovery, first upload re-reads real remaining count (2), then decrements 2 -> 1 -> 0.
+                    assertEquals(1, countFallbackCalls.get());
+                    assertEquals(0, countPendingSql(conn, active));
+                    assertEquals(List.of(2, 1, 0, 0), publishedPending);
+                } finally {
+                    directExecutor.shutdownNow();
+                }
+            }
+        }
+    }
+
+    @Test public void reconcileDistinguishesGenuineZeroFromFailureAndIgnoresStaleFailure() {
+        var s1 = new JizhuEventReporter.Settings("https://sync.example.com", "t1", true, false, false, false);
+        var s2 = new JizhuEventReporter.Settings("https://sync.example.com", "t1", true, true, false, false);
+        var counter = new JizhuEventReporter.PendingCounter();
+        counter.reset(s1);
+
+        // Genuine 0 from COUNT(*) is seeded in cache.
+        assertEquals(0, counter.reconcile(s1, () -> 0));
+        assertEquals(Integer.valueOf(1), counter.incrementIfSeeded(s1));
+
+        // Failure (null) invalidates active Settings cache.
+        assertEquals(0, counter.reconcile(s1, () -> null));
+        assertNull(counter.decrementIfSeeded(s1));
+
+        // Stale failure for superseded Settings s1 must not invalidate active Settings s2.
+        counter.reset(s2);
+        assertEquals(4, counter.seed(s2, 4));
+        assertEquals(0, counter.reconcile(s1, () -> null));
+        assertEquals(Integer.valueOf(3), counter.decrementIfSeeded(s2));
+    }
 }

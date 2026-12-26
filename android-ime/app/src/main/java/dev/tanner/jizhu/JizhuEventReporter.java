@@ -182,9 +182,18 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             }
         }
 
-        int reconcile(Settings settings, IntSupplier countQuery) {
+        int reconcile(Settings settings, Supplier<Integer> countQuery) {
             synchronized (dbLock) {
-                return seed(settings, countQuery.getAsInt());
+                Integer value = countQuery.get();
+                if (value == null) {
+                    synchronized (stateLock) {
+                        if (settings != null && bound == settings) {
+                            count = null;
+                        }
+                    }
+                    return 0;
+                }
+                return seed(settings, value);
             }
         }
     }
@@ -557,7 +566,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
         storage.execute(() -> {
             if (settings != current) return;
-            int pending = pendingCounter.reconcile(current, () -> countPendingSafe(current));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             SyncStatus prev = syncStatus;
             if (prev.state() == SyncStatus.State.PAUSED_AUTH || prev.state() == SyncStatus.State.PAUSED_ERROR) {
                 if (pending == 0) {
@@ -593,11 +602,11 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
-    private int countPendingSafe(Settings current) {
+    private Integer countPendingOrNull(Settings current) {
         try {
             return countPending(getReadableDatabase(), current);
         } catch (SQLiteException error) {
-            return 0;
+            return null;
         }
     }
 
@@ -638,24 +647,24 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             return Result.SENT;
         } catch (TransientHttpException error) {
             Log.w("Jizhu", "Retrying upload: HTTP " + error.code);
-            int pending = pendingCounter.reconcile(current, () -> countPendingSafe(current));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, error.code, "服务端暂时不可用，将自动重试",
                     pending));
             return Result.RETRY;
         } catch (IOException error) {
             Log.w("Jizhu", "Retrying upload: " + error.getClass().getSimpleName());
-            int pending = pendingCounter.reconcile(current, () -> countPendingSafe(current));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, 0, "网络连接异常，将自动重试",
                     pending));
             return Result.RETRY;
         } catch (HttpStatusException error) {
             Log.w("Jizhu", "Upload paused: HTTP " + error.code);
-            int pending = pendingCounter.reconcile(current, () -> countPendingSafe(current));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             publishSyncStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", pending));
             return Result.STOP;
         } catch (JSONException | SQLiteException | IllegalArgumentException error) {
             Log.w("Jizhu", "Upload paused: " + error.getClass().getSimpleName());
-            int pending = pendingCounter.reconcile(current, () -> countPendingSafe(current));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
             publishSyncStatus(statusForUploadFailure(0, "本地数据或服务回执异常", pending));
             return Result.STOP;
         }
