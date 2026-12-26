@@ -163,6 +163,11 @@ public:
         if (sessionBlocked()) return false;
         if (index >= pageSize || start_ + index >= choices_.size()) return false;
         auto choice = choices_[start_ + index];
+        if (choice.native < 0 && !englishMode_ &&
+            (choice.value.kind == "personal" || choice.value.kind == "pinyin") &&
+            choice.value.spelling == lowerEnglish(raw_)) {
+            choice.native = findNativeCandidate(choice.value.text);
+        }
         if (choice.native >= 0) {
             if (!api_->select_candidate(session_, choice.native)) return false;
             // A punctuation key finishes even a partial choice with the remaining preview.
@@ -239,6 +244,7 @@ private:
         int native;
     };
     static constexpr size_t pageSize = 9;
+    static constexpr size_t nativeLookupLimit = 128;
     RimeApi* api_;
     RimeSessionId session_;
     std::string raw_, preedit_, pending_;
@@ -330,6 +336,22 @@ private:
         // 5. Single-edit typo corrections from englishByFirst and englishByLast.
         scan(first, true, false);
         scan(englishByLast[lower.back() - 'a'], true, true);
+    }
+
+    // Lazily resolve deep promoted candidates on select without expanding keystroke refresh.
+    int findNativeCandidate(std::string_view text) const {
+        if (text.empty()) return -1;
+        RimeCandidateListIterator it{};
+        if (!api_->candidate_list_from_index(session_, &it, 0)) return -1;
+        int matched = -1;
+        for (size_t scanned = 0; scanned < nativeLookupLimit && api_->candidate_list_next(&it); ++scanned) {
+            if (it.candidate.text && text == it.candidate.text) {
+                matched = it.index;
+                break;
+            }
+        }
+        api_->candidate_list_end(&it);
+        return matched;
     }
 
     // Keep the absolute Rime index even when a local suggestion shifts the page boundary.
@@ -426,8 +448,8 @@ private:
         if (duplicate != choices_.end()) {
             // A secondary suggestion must not turn the first native segment into a final commit.
             if (duplicate == choices_.begin() && !first) return;
-            // Reordering a Rime candidate must still allow a partial selection.
-            if (item.kind == "pinyin") native = duplicate->native;
+            // Reordering a Rime candidate must still allow a partial selection and user dictionary learning.
+            if (item.kind == "pinyin" || item.kind == "personal") native = duplicate->native;
             choices_.erase(duplicate);
         }
         auto position = choices_.begin();

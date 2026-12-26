@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 共享核心 `Composer::add()` 在合并重复候选时对 `"personal"` 历史提权同样保留原生 Rime 候选序号（与 `"pinyin"` 梦游强化词一致），并在 `Composer::select()` 选中 `native < 0` 且拼写匹配当前输入的 `"personal"`/`"pinyin"` 提权候选时惰性扫描 Rime 实时候选表（上限 128 项）回填原生序号以经由 `select_candidate` 触发词典学习与部分分段组词；未命中时回退至原有直出与清理路径，保持 `selection().kind`、首页刷新开销、`completion`/`correction`/`mixed`/`english` 非原生路径及 `noLearning_` 无痕策略不变，并在 `input-core/test/composer_test.cpp` 补充首页、深页、部分分段、词表外截断及无痕回归测试。
 - Windows TSF 将 `VK_CAPITAL` 加入 `is_passthrough_key` 与 `preserves_quotes`，正常输入期间按下 Caps Lock 直接放行而不重置编辑器状态，保留当前中英文组词、候选高亮、待重试上屏文本、成对中文引号及数字后小数点状态（同时保持 Shift+CapsLock 取消轻按切语、听写期间放行以及中文模式下大写锁定开启后按字母直出大写 ASCII 的既有行为），并在 `windows-tsf/test/composer_test.cpp` 补充真实 `VK_CAPITAL` 按键回归测试。
 - 修复梦游管理页状态实时区域在空闲时被隐藏导致屏幕阅读器漏报的问题：`src/web/index.html` 移除 `#status` 的 `hidden` 属性，移除 `#undo-banner` 上的 `role="status"` 与 `aria-live="polite"` 以避免将交互控件 `#undo-btn` 包裹在实时区域内，并在 `<main>` 内紧邻 `#status` 新增 `.sr-only` 的 `#undo-live` 礼貌实时区域；`src/web/manage.css` 将 `#status:empty` 纳入 `.sr-only` 视觉隐藏规则以保持空闲布局不变；`src/web/manage.js` 不再切换 `#status.hidden`，对 `#status` 与 `#undo-live` 仅在文本变化时写入以防后台 2 秒轮询重复播报，并在恢复与退出登录时清空 `#undo-live`，同时在 `test/manage.test.js` 补充相应回归测试。
 - 重构 Android 输入法 `KeyTouch` 长按状态机：抽取包内私有抽象基类 `HoldKeyState` 统一管理 `active`、`armed` 与 `generation` 生命周期及按下、位移容差取消、代数校验、抬起与取消转换，`RepeatKeyState`、`ShiftKeyState` 与 `HintedKeyState` 继承复用且保持全部包内类签名与边界行为不变，并在 `KeyTouchTest` 补充长按超时后 `ShiftKeyState` 保持 `generation` 不变而 `HintedKeyState` 递增 `generation` 的断言。
