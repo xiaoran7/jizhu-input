@@ -69,6 +69,7 @@ public class DictationTest {
         int requestResult = AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
         RuntimeException requestError;
         RuntimeException abandonError;
+        java.util.function.Consumer<AudioManager.OnAudioFocusChangeListener> onRequest;
         int requestCount;
         int abandonCount;
         AudioManager.OnAudioFocusChangeListener listener;
@@ -76,6 +77,7 @@ public class DictationTest {
         @Override public int request(AudioManager.OnAudioFocusChangeListener listener) {
             requestCount++;
             this.listener = listener;
+            if (onRequest != null) onRequest.accept(listener);
             if (requestError != null) throw requestError;
             return requestResult;
         }
@@ -503,5 +505,119 @@ public class DictationTest {
         session.close();
         client.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS);
         assertEquals(2, lost.get());
+    }
+
+    @Test public void synchronousFocusLossDuringAcquireNotifiesTerminalCallbackAndAllowsRestart() throws Exception {
+        for (int lossEvent : new int[]{AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT}) {
+            var client = new FakeAudioFocusClient();
+            client.onRequest = listener -> listener.onAudioFocusChange(lossEvent);
+            client.requestResult = AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+
+            var recordingStarted = new AtomicInteger();
+            var micReleased = new AtomicInteger();
+            var completed = new ArrayList<Dictation.Result>();
+            var failures = new ArrayList<Dictation.FailureReason>();
+
+            // Mirror JizhuInputMethodService's recording/listening/error UI gate.
+            var uiState = new DictationState();
+            final Dictation[] activeRecording = {null};
+            final boolean[] listening = {false};
+
+            Dictation first = new Dictation(Runnable::run);
+            activeRecording[0] = first;
+            listening[0] = false;
+            first.runWithAudioFocus(
+                    client,
+                    (message, error) -> {},
+                    () -> {
+                        recordingStarted.incrementAndGet();
+                        return new Dictation.Result("should not run", 1L, 2L);
+                    },
+                    micReleased::incrementAndGet,
+                    result -> {
+                        completed.add(result);
+                        activeRecording[0] = null;
+                        listening[0] = false;
+                    },
+                    reason -> {
+                        failures.add(reason);
+                        activeRecording[0] = null;
+                        listening[0] = false;
+                        uiState.setError(reason);
+                    });
+
+            assertEquals("Recording must not start after immediate focus loss", 0, recordingStarted.get());
+            assertEquals("Microphone must still be released", 1, micReleased.get());
+            assertEquals(1, client.requestCount);
+            assertEquals("Granted focus must be abandoned once", 1, client.abandonCount);
+            assertTrue(completed.isEmpty());
+            assertEquals(List.of(Dictation.FailureReason.MICROPHONE_UNAVAILABLE), failures);
+            assertNull("UI must release active recording so user can start again", activeRecording[0]);
+            assertFalse(listening[0]);
+            assertTrue(uiState.hasError());
+            assertEquals(Dictation.FailureReason.MICROPHONE_UNAVAILABLE, uiState.error());
+
+            // UI can immediately start a new dictation session.
+            var retryClient = new FakeAudioFocusClient();
+            var retryStarted = new AtomicInteger();
+            var retryReleased = new AtomicInteger();
+            assertNull(activeRecording[0]);
+            uiState.clearError();
+            Dictation second = new Dictation(Runnable::run);
+            activeRecording[0] = second;
+            second.runWithAudioFocus(
+                    retryClient,
+                    (message, error) -> {},
+                    () -> {
+                        retryStarted.incrementAndGet();
+                        listening[0] = true;
+                        return new Dictation.Result("你好", 10L, 20L);
+                    },
+                    retryReleased::incrementAndGet,
+                    result -> {
+                        completed.add(result);
+                        activeRecording[0] = null;
+                        listening[0] = false;
+                    },
+                    reason -> fail("Unexpected failure on retry: " + reason));
+
+            assertEquals(1, retryStarted.get());
+            assertEquals(1, retryReleased.get());
+            assertEquals(1, retryClient.requestCount);
+            assertEquals(1, retryClient.abandonCount);
+            assertEquals(1, completed.size());
+            assertEquals("你好", completed.get(0).text());
+            assertNull(activeRecording[0]);
+        }
+    }
+
+    @Test public void userCancelDuringAcquireSkipsRecordingAndEmitsNoTerminalCallback() throws Exception {
+        var client = new FakeAudioFocusClient();
+        var dictation = new Dictation(Runnable::run);
+        client.onRequest = listener -> dictation.cancel();
+        client.requestResult = AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+
+        var recordingStarted = new AtomicInteger();
+        var micReleased = new AtomicInteger();
+        var completed = new AtomicInteger();
+        var failed = new AtomicInteger();
+
+        dictation.runWithAudioFocus(
+                client,
+                (message, error) -> {},
+                () -> {
+                    recordingStarted.incrementAndGet();
+                    return new Dictation.Result("should not run", 1L, 2L);
+                },
+                micReleased::incrementAndGet,
+                result -> completed.incrementAndGet(),
+                reason -> failed.incrementAndGet());
+
+        assertEquals(0, recordingStarted.get());
+        assertEquals(1, micReleased.get());
+        assertEquals(1, client.requestCount);
+        assertEquals(1, client.abandonCount);
+        assertEquals(0, completed.get());
+        assertEquals(0, failed.get());
     }
 }
