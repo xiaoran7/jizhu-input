@@ -3,6 +3,7 @@ package dev.tanner.jizhu;
 final class ImeLayout {
     static final int MIN_TOUCH_TARGET_DP = 48;
     static final int CANDIDATE_ACTION_WIDTH_DP = 42;
+    static final int APOSTROPHE_KEY_WIDTH_DP = 56;
     static final int PORTRAIT_PREEDIT_BAR_HEIGHT_DP = 24;
     static final int PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = MIN_TOUCH_TARGET_DP;
     static final int LANDSCAPE_PREEDIT_BAR_HEIGHT_DP = 20;
