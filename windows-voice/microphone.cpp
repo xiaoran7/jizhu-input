@@ -41,17 +41,19 @@ std::optional<std::uint32_t> readRegistryDword(HKEY root, const wchar_t* subkey,
     return static_cast<std::uint32_t>(value);
 }
 
-void throwIfMicrophoneConsentDenied() {
+void throwIfMicrophoneConsentDenied(MicrophoneConsentCheckStage stage) {
     MicrophoneConsentReadings readings;
-    readings.policyLetAppsAccessMicrophone = readRegistryDword(
-        HKEY_LOCAL_MACHINE, kAppPrivacyPolicySubkey, kLetAppsAccessMicrophoneValueName);
     readings.deviceConsent = readRegistryString(
         HKEY_LOCAL_MACHINE, kMicrophoneConsentSubkey, kConsentValueName);
-    readings.userConsent = readRegistryString(
-        HKEY_CURRENT_USER, kMicrophoneConsentSubkey, kConsentValueName);
     readings.nonPackagedConsent = readRegistryString(
         HKEY_CURRENT_USER, kNonPackagedMicrophoneConsentSubkey, kConsentValueName);
-    const auto decision = evaluateMicrophoneConsent(readings);
+    if (stage == MicrophoneConsentCheckStage::open_failed) {
+        readings.policyLetAppsAccessMicrophone = readRegistryDword(
+            HKEY_LOCAL_MACHINE, kAppPrivacyPolicySubkey, kLetAppsAccessMicrophoneValueName);
+        readings.userConsent = readRegistryString(
+            HKEY_CURRENT_USER, kMicrophoneConsentSubkey, kConsentValueName);
+    }
+    const auto decision = evaluateMicrophoneConsent(readings, stage);
     if (isMicrophoneConsentDenied(decision)) {
         throw VoiceError(ErrorCode::permission_denied, microphoneConsentDeniedDetail(decision));
     }
@@ -84,14 +86,14 @@ struct Microphone {
     }
 
     void start() {
-        throwIfMicrophoneConsentDenied();
+        throwIfMicrophoneConsentDenied(MicrophoneConsentCheckStage::pre_open);
         WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0};
         if (!ready) {
             throw VoiceError(ErrorCode::microphone_unavailable, "cannot open microphone");
         }
         if (waveInOpen(&input, WAVE_MAPPER, &format, reinterpret_cast<DWORD_PTR>(ready),
                        0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
-            throwIfMicrophoneConsentDenied();
+            throwIfMicrophoneConsentDenied(MicrophoneConsentCheckStage::open_failed);
             throw VoiceError(ErrorCode::microphone_unavailable, "cannot open microphone");
         }
         for (std::size_t index = 0; index < headers.size(); ++index) {

@@ -33,6 +33,11 @@ enum class MicrophoneConsentDecision {
     denied_by_desktop_apps,
 };
 
+enum class MicrophoneConsentCheckStage {
+    pre_open,
+    open_failed,
+};
+
 constexpr wchar_t asciiLowerWide(wchar_t ch) noexcept {
     return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch + (L'a' - L'A')) : ch;
 }
@@ -47,19 +52,22 @@ inline bool isConsentValueDenied(std::wstring_view value) noexcept {
 }
 
 inline MicrophoneConsentDecision evaluateMicrophoneConsent(
-    const MicrophoneConsentReadings& readings) noexcept {
-    if (readings.policyLetAppsAccessMicrophone &&
-        *readings.policyLetAppsAccessMicrophone == kPolicyForceDeny) {
-        return MicrophoneConsentDecision::denied_by_policy;
-    }
+    const MicrophoneConsentReadings& readings,
+    MicrophoneConsentCheckStage stage = MicrophoneConsentCheckStage::pre_open) noexcept {
     if (readings.deviceConsent && isConsentValueDenied(*readings.deviceConsent)) {
         return MicrophoneConsentDecision::denied_by_device;
     }
-    if (readings.userConsent && isConsentValueDenied(*readings.userConsent)) {
-        return MicrophoneConsentDecision::denied_by_user;
-    }
     if (readings.nonPackagedConsent && isConsentValueDenied(*readings.nonPackagedConsent)) {
         return MicrophoneConsentDecision::denied_by_desktop_apps;
+    }
+    if (stage == MicrophoneConsentCheckStage::open_failed) {
+        if (readings.policyLetAppsAccessMicrophone &&
+            *readings.policyLetAppsAccessMicrophone == kPolicyForceDeny) {
+            return MicrophoneConsentDecision::denied_by_policy;
+        }
+        if (readings.userConsent && isConsentValueDenied(*readings.userConsent)) {
+            return MicrophoneConsentDecision::denied_by_user;
+        }
     }
     return MicrophoneConsentDecision::allowed_or_unknown;
 }

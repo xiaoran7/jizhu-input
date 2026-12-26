@@ -4,6 +4,7 @@
 #include <iostream>
 #include <string_view>
 
+using jizhu::voice::MicrophoneConsentCheckStage;
 using jizhu::voice::MicrophoneConsentDecision;
 using jizhu::voice::MicrophoneConsentReadings;
 using jizhu::voice::evaluateMicrophoneConsent;
@@ -17,10 +18,12 @@ namespace {
 void testAllAllowedAndMissingKeysFailOpen() {
     {
         const MicrophoneConsentReadings empty{};
-        const auto decision = evaluateMicrophoneConsent(empty);
-        assert(decision == MicrophoneConsentDecision::allowed_or_unknown);
-        assert(!isMicrophoneConsentDenied(decision));
-        assert(std::string_view(microphoneConsentDeniedDetail(decision)).empty());
+        const auto preOpen = evaluateMicrophoneConsent(empty);
+        assert(preOpen == MicrophoneConsentDecision::allowed_or_unknown);
+        assert(!isMicrophoneConsentDenied(preOpen));
+        assert(std::string_view(microphoneConsentDeniedDetail(preOpen)).empty());
+        assert(evaluateMicrophoneConsent(empty, MicrophoneConsentCheckStage::open_failed) ==
+               MicrophoneConsentDecision::allowed_or_unknown);
     }
     {
         MicrophoneConsentReadings allowed;
@@ -31,6 +34,8 @@ void testAllAllowedAndMissingKeysFailOpen() {
         const auto decision = evaluateMicrophoneConsent(allowed);
         assert(decision == MicrophoneConsentDecision::allowed_or_unknown);
         assert(!isMicrophoneConsentDenied(decision));
+        assert(evaluateMicrophoneConsent(allowed, MicrophoneConsentCheckStage::open_failed) ==
+               MicrophoneConsentDecision::allowed_or_unknown);
     }
     {
         MicrophoneConsentReadings policyForceAllow;
@@ -39,6 +44,9 @@ void testAllAllowedAndMissingKeysFailOpen() {
         policyForceAllow.nonPackagedConsent = L"Allow";
         policyForceAllow.policyLetAppsAccessMicrophone = 1u;
         assert(evaluateMicrophoneConsent(policyForceAllow) ==
+               MicrophoneConsentDecision::allowed_or_unknown);
+        assert(evaluateMicrophoneConsent(policyForceAllow,
+                                         MicrophoneConsentCheckStage::open_failed) ==
                MicrophoneConsentDecision::allowed_or_unknown);
     }
     {
@@ -49,58 +57,90 @@ void testAllAllowedAndMissingKeysFailOpen() {
         unexpectedValues.policyLetAppsAccessMicrophone = 99u;
         assert(evaluateMicrophoneConsent(unexpectedValues) ==
                MicrophoneConsentDecision::allowed_or_unknown);
+        assert(evaluateMicrophoneConsent(unexpectedValues,
+                                         MicrophoneConsentCheckStage::open_failed) ==
+               MicrophoneConsentDecision::allowed_or_unknown);
     }
 }
 
-void testIndividualDenySources() {
+void testDesktopApplicableAndUncertainConsentCombinations() {
     {
+        // Device-wide microphone switch off: definite desktop denial before waveInOpen.
         MicrophoneConsentReadings readings;
         readings.deviceConsent = L"Deny";
         readings.userConsent = L"Allow";
         readings.nonPackagedConsent = L"Allow";
         readings.policyLetAppsAccessMicrophone = 0u;
-        const auto decision = evaluateMicrophoneConsent(readings);
-        assert(decision == MicrophoneConsentDecision::denied_by_device);
-        assert(isMicrophoneConsentDenied(decision));
-        assert(!std::string_view(microphoneConsentDeniedDetail(decision)).empty());
+        const auto preOpen = evaluateMicrophoneConsent(readings);
+        assert(preOpen == MicrophoneConsentDecision::denied_by_device);
+        assert(isMicrophoneConsentDenied(preOpen));
+        assert(!std::string_view(microphoneConsentDeniedDetail(preOpen)).empty());
+        assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
+               MicrophoneConsentDecision::denied_by_device);
     }
     {
-        MicrophoneConsentReadings readings;
-        readings.deviceConsent = L"Allow";
-        readings.userConsent = L"Deny";
-        readings.nonPackagedConsent = L"Allow";
-        const auto decision = evaluateMicrophoneConsent(readings);
-        assert(decision == MicrophoneConsentDecision::denied_by_user);
-        assert(isMicrophoneConsentDenied(decision));
-        assert(!std::string_view(microphoneConsentDeniedDetail(decision)).empty());
-    }
-    {
+        // Desktop apps switch off: definite desktop denial before waveInOpen.
         MicrophoneConsentReadings readings;
         readings.deviceConsent = L"Allow";
         readings.userConsent = L"Allow";
         readings.nonPackagedConsent = L"Deny";
-        const auto decision = evaluateMicrophoneConsent(readings);
-        assert(decision == MicrophoneConsentDecision::denied_by_desktop_apps);
-        assert(isMicrophoneConsentDenied(decision));
-        assert(!std::string_view(microphoneConsentDeniedDetail(decision)).empty());
+        const auto preOpen = evaluateMicrophoneConsent(readings);
+        assert(preOpen == MicrophoneConsentDecision::denied_by_desktop_apps);
+        assert(isMicrophoneConsentDenied(preOpen));
+        assert(!std::string_view(microphoneConsentDeniedDetail(preOpen)).empty());
+        assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
+               MicrophoneConsentDecision::denied_by_desktop_apps);
     }
     {
+        // Desktop allowed while Store/app-layer switch is off:
+        // must not pre-emptively block waveInOpen; only diagnose if waveInOpen fails.
+        MicrophoneConsentReadings readings;
+        readings.deviceConsent = L"Allow";
+        readings.userConsent = L"Deny";
+        readings.nonPackagedConsent = L"Allow";
+        const auto preOpen = evaluateMicrophoneConsent(readings);
+        assert(preOpen == MicrophoneConsentDecision::allowed_or_unknown);
+        assert(!isMicrophoneConsentDenied(preOpen));
+
+        const auto openFailed =
+            evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed);
+        assert(openFailed == MicrophoneConsentDecision::denied_by_user);
+        assert(isMicrophoneConsentDenied(openFailed));
+        assert(!std::string_view(microphoneConsentDeniedDetail(openFailed)).empty());
+    }
+    {
+        // AppPrivacy policy Force Deny is app-layer on some Windows versions:
+        // preserve waveInOpen result pre-open, and diagnose denied_by_policy if open fails.
         MicrophoneConsentReadings readings;
         readings.deviceConsent = L"Allow";
         readings.userConsent = L"Allow";
         readings.nonPackagedConsent = L"Allow";
         readings.policyLetAppsAccessMicrophone = kPolicyForceDeny;
-        const auto decision = evaluateMicrophoneConsent(readings);
-        assert(decision == MicrophoneConsentDecision::denied_by_policy);
-        assert(isMicrophoneConsentDenied(decision));
-        assert(!std::string_view(microphoneConsentDeniedDetail(decision)).empty());
+        assert(evaluateMicrophoneConsent(readings) ==
+               MicrophoneConsentDecision::allowed_or_unknown);
+
+        const auto openFailed =
+            evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed);
+        assert(openFailed == MicrophoneConsentDecision::denied_by_policy);
+        assert(isMicrophoneConsentDenied(openFailed));
+        assert(!std::string_view(microphoneConsentDeniedDetail(openFailed)).empty());
     }
     {
-        // Partial missing keys still deny when one present key is Deny.
+        // Partial missing keys still deny pre-open when NonPackaged is explicitly Deny.
         MicrophoneConsentReadings readings;
         readings.nonPackagedConsent = L"Deny";
         assert(evaluateMicrophoneConsent(readings) ==
                MicrophoneConsentDecision::denied_by_desktop_apps);
+    }
+    {
+        // Partial missing keys with only userConsent Deny are uncertain pre-open,
+        // and diagnosed as denied_by_user only if waveInOpen fails.
+        MicrophoneConsentReadings readings;
+        readings.userConsent = L"Deny";
+        assert(evaluateMicrophoneConsent(readings) ==
+               MicrophoneConsentDecision::allowed_or_unknown);
+        assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
+               MicrophoneConsentDecision::denied_by_user);
     }
 }
 
@@ -125,6 +165,8 @@ void testCaseInsensitiveDenyMatching() {
         MicrophoneConsentReadings readings;
         readings.userConsent = L"DENY";
         assert(evaluateMicrophoneConsent(readings) ==
+               MicrophoneConsentDecision::allowed_or_unknown);
+        assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
                MicrophoneConsentDecision::denied_by_user);
     }
     {
@@ -141,24 +183,32 @@ void testPrecedenceWhenMultipleSourcesDeny() {
     readings.deviceConsent = L"Deny";
     readings.userConsent = L"Deny";
     readings.nonPackagedConsent = L"Deny";
-    assert(evaluateMicrophoneConsent(readings) == MicrophoneConsentDecision::denied_by_policy);
-
-    readings.policyLetAppsAccessMicrophone = std::nullopt;
     assert(evaluateMicrophoneConsent(readings) == MicrophoneConsentDecision::denied_by_device);
+    assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
+           MicrophoneConsentDecision::denied_by_device);
 
     readings.deviceConsent = L"Allow";
-    assert(evaluateMicrophoneConsent(readings) == MicrophoneConsentDecision::denied_by_user);
-
-    readings.userConsent = L"Allow";
     assert(evaluateMicrophoneConsent(readings) ==
            MicrophoneConsentDecision::denied_by_desktop_apps);
+    assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
+           MicrophoneConsentDecision::denied_by_desktop_apps);
+
+    readings.nonPackagedConsent = L"Allow";
+    assert(evaluateMicrophoneConsent(readings) == MicrophoneConsentDecision::allowed_or_unknown);
+    assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
+           MicrophoneConsentDecision::denied_by_policy);
+
+    readings.policyLetAppsAccessMicrophone = std::nullopt;
+    assert(evaluateMicrophoneConsent(readings) == MicrophoneConsentDecision::allowed_or_unknown);
+    assert(evaluateMicrophoneConsent(readings, MicrophoneConsentCheckStage::open_failed) ==
+           MicrophoneConsentDecision::denied_by_user);
 }
 
 }  // namespace
 
 int main() {
     testAllAllowedAndMissingKeysFailOpen();
-    testIndividualDenySources();
+    testDesktopApplicableAndUncertainConsentCombinations();
     testCaseInsensitiveDenyMatching();
     testPrecedenceWhenMultipleSourcesDeny();
     std::cout << "microphone_consent_test passed\n";
