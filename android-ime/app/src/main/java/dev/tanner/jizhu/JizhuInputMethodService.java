@@ -5,6 +5,8 @@ import android.content.res.Configuration;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
+import android.os.IBinder;
 import android.text.InputType;
 import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableString;
@@ -179,6 +181,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        hardwareKeys.clearPendingHardwareWindowReopen();
         if (!policy.noLearning()) JizhuEventReporter.get(this).refreshHabits();
     }
 
@@ -343,26 +346,44 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void dispatchHardwareAction(HardwareKeyRouter.Action action) {
         switch (action.type()) {
             case PASS_THROUGH, CONSUME -> {}
-            case STEP -> {
-                step(action.key(), action.index());
-                if (state.active() && !isInputViewShown()) updateInputViewShown();
-            }
+            case STEP -> step(action.key(), action.index());
             case PRESS_SPACE -> pressSpace();
             case PUNCTUATION -> punctuation(action.text());
             case FLUSH_RAW -> flushRaw();
             case BACKSPACE -> backspace();
             case ENTER -> enter();
             case RESET -> reset();
-            case SWITCH_LANGUAGE -> {
-                switchLanguage();
-                if (!isInputViewShown()) updateInputViewShown();
-            }
+            case SWITCH_LANGUAGE -> switchLanguage();
             case FINISH_RECORDING -> {
                 if (recording != null && listening) recording.finish();
             }
             case CONFIRM_VOICE -> confirmVoice();
             case CANCEL_VOICE -> cancelVoice();
             case REPLACE_DRAFT -> replaceDraft(action.text());
+        }
+        hardwareKeys.requestWindowReopenIfNeeded(
+                action.type(),
+                isInputViewShown(),
+                policy.directOnly(),
+                state.active(),
+                !pending.isEmpty(),
+                this::requestShowHardwareWindow);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestShowHardwareWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            requestShowSelf(0);
+            return;
+        }
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        Window imeWindow = getWindow() != null ? getWindow().getWindow() : null;
+        IBinder token = imeWindow != null ? imeWindow.getAttributes().token : null;
+        if (imm != null && token != null) {
+            imm.showSoftInputFromInputMethod(token, 0);
+        } else {
+            hardwareKeys.clearPendingHardwareWindowReopen();
+            updateInputViewShown();
         }
     }
 

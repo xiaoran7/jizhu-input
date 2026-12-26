@@ -391,4 +391,211 @@ public class HardwareKeyRouterTest {
         assertEquals(2, refreshCount.get());
         assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
     }
+
+    @Test public void hiddenWindowReopenPolicyCoversHardwareActionsAndKeepsSoftKeysCollapsed() {
+        // Hidden non-direct window reopens on SWITCH_LANGUAGE even when idle.
+        assertTrue(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, false, false, false));
+        assertTrue(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, false, true, false));
+        assertTrue(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, false, false, true));
+
+        // Hardware editing/commit actions reopen a hidden non-direct window only when composing or pending retry.
+        ActionType[] conditionalActions = {
+                ActionType.STEP,
+                ActionType.PRESS_SPACE,
+                ActionType.PUNCTUATION,
+                ActionType.FLUSH_RAW,
+                ActionType.BACKSPACE,
+                ActionType.ENTER
+        };
+        for (ActionType type : conditionalActions) {
+            assertFalse("Idle clean action should not reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, false));
+            assertTrue("Active composition should reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, true, false));
+            assertTrue("Pending retry should reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, true));
+            assertTrue("Composing + pending should reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, true, true));
+
+            // Already shown window or directOnly field never requests show.
+            assertFalse("Already shown window should not request show: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, true, false, true, true));
+            assertFalse("Direct-only field should not request show: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, true, true, true));
+        }
+
+        // Already shown or directOnly suppresses SWITCH_LANGUAGE as well.
+        assertFalse(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, true, false, false, false));
+        assertFalse(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.SWITCH_LANGUAGE, false, true, false, false));
+
+        // PASS_THROUGH, CONSUME, RESET, dictation actions, and null never request show.
+        ActionType[] neverReopenActions = {
+                ActionType.PASS_THROUGH,
+                ActionType.CONSUME,
+                ActionType.RESET,
+                ActionType.FINISH_RECORDING,
+                ActionType.CONFIRM_VOICE,
+                ActionType.CANCEL_VOICE,
+                ActionType.REPLACE_DRAFT,
+                null
+        };
+        for (ActionType type : neverReopenActions) {
+            assertFalse("Action should never reopen hidden window: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, false));
+            assertFalse("Action should never reopen even while composing: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, true, false));
+            assertFalse("Action should never reopen even with pending text: " + type,
+                    HardwareKeyRouter.shouldRequestShowWindow(type, false, false, false, true));
+        }
+
+        // Hardware-triggered requestShowSelf(0) arrives as SHOW_EXPLICIT in AOSP ImeVisibilityStateComputer,
+        // so it must not expand the full soft keyboard while still succeeding when virtual keyboard setting is off.
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        AtomicInteger showSelfCalls = new AtomicInteger();
+        AtomicInteger refreshCount = new AtomicInteger();
+        assertTrue(router.requestWindowReopenIfNeeded(
+                ActionType.STEP, false, false, true, false, showSelfCalls::incrementAndGet));
+        assertEquals(1, showSelfCalls.get());
+        assertTrue(router.isPendingHardwareWindowReopen());
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT,
+                false,
+                () -> simulateAospSuperOnShowInputRequested(
+                        InputMethod.SHOW_EXPLICIT,
+                        false,
+                        true,
+                        false,
+                        HardwareKeyRouter.shouldShowInputView(
+                                true, false, true, false, false, false, router.isSoftKeyboardRequested())),
+                refreshCount::incrementAndGet));
+        assertFalse(router.isPendingHardwareWindowReopen());
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(0, refreshCount.get());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(true, router.isSoftKeyboardRequested(), false));
+    }
+
+    @Test public void hardwareKeyboardReopenShowsOnlyCandidateBarThenAllowsUserSoftKeyboardExpand() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        AtomicInteger showSelfCalls = new AtomicInteger();
+        AtomicInteger refreshCount = new AtomicInteger();
+        boolean hardwareKeyboardActive = true;
+        boolean showVirtualKeyboardSetting = false;
+
+        // 1. Hardware keyboard attached with "Show virtual keyboard" off:
+        //    a truly implicit request (flags == 0) is rejected by AOSP super.onShowInputRequested.
+        assertFalse(router.onShowInputRequested(
+                0,
+                false,
+                () -> simulateAospSuperOnShowInputRequested(
+                        0,
+                        false,
+                        hardwareKeyboardActive,
+                        showVirtualKeyboardSetting,
+                        HardwareKeyRouter.shouldShowInputView(
+                                hardwareKeyboardActive, false, true, false, false, false, router.isSoftKeyboardRequested())),
+                refreshCount::incrementAndGet));
+        assertEquals(0, refreshCount.get());
+
+        // 2. User hides IME window (onFinishInputView clears soft keyboard request and router state).
+        router.reset();
+        router.clearSoftKeyboardRequest();
+        boolean inputViewShown = false;
+        assertFalse(router.isSoftKeyboardRequested());
+
+        // 3. User types Pinyin ("n", then rapidly "i" before IPC callback arrives) on physical keyboard.
+        Context idleChinese = new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, false, false, false);
+        Action firstLetter = router.onKeyDown(idleChinese, KeyEvent.KEYCODE_N, 'n', 0, 0);
+        assertEquals(ActionType.STEP, firstLetter.type());
+        assertTrue(router.requestWindowReopenIfNeeded(
+                firstLetter.type(), inputViewShown, false, true, false, showSelfCalls::incrementAndGet));
+        assertEquals(1, showSelfCalls.get());
+        assertTrue(router.isPendingHardwareWindowReopen());
+
+        // Second rapid keystroke while reopen is in flight must not enqueue a duplicate requestShowSelf(0).
+        Context composingChinese = new Context(CHINESE_POLICY, true, false, true, false, 5, true, false, false, false, false);
+        Action secondLetter = router.onKeyDown(composingChinese, KeyEvent.KEYCODE_I, 'i', 0, 0);
+        assertEquals(ActionType.STEP, secondLetter.type());
+        assertFalse(router.requestWindowReopenIfNeeded(
+                secondLetter.type(), inputViewShown, false, true, false, showSelfCalls::incrementAndGet));
+        assertEquals(1, showSelfCalls.get());
+
+        // AOSP ImeVisibilityStateComputer translates requestShowSelf(0) into InputMethod.SHOW_EXPLICIT.
+        // super accepts it (even with virtual keyboard setting off), while HardwareKeyRouter keeps soft keys collapsed.
+        boolean reopened = router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT,
+                false,
+                () -> simulateAospSuperOnShowInputRequested(
+                        InputMethod.SHOW_EXPLICIT,
+                        false,
+                        hardwareKeyboardActive,
+                        showVirtualKeyboardSetting,
+                        HardwareKeyRouter.shouldShowInputView(
+                                hardwareKeyboardActive, false, true, false, false, false, router.isSoftKeyboardRequested())),
+                refreshCount::incrementAndGet);
+        assertTrue(reopened);
+        inputViewShown = true;
+        assertFalse(router.isPendingHardwareWindowReopen());
+        assertFalse(router.isSoftKeyboardRequested());
+        assertEquals(0, refreshCount.get());
+        assertTrue(HardwareKeyRouter.shouldCollapseSoftKeys(
+                hardwareKeyboardActive, router.isSoftKeyboardRequested(), false));
+
+        // 4. Subsequently, user explicitly requests the soft keyboard -> full soft keyboard expands.
+        boolean expanded = router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT,
+                false,
+                () -> simulateAospSuperOnShowInputRequested(
+                        InputMethod.SHOW_EXPLICIT,
+                        false,
+                        hardwareKeyboardActive,
+                        showVirtualKeyboardSetting,
+                        HardwareKeyRouter.shouldShowInputView(
+                                hardwareKeyboardActive, false, true, false, false, false, router.isSoftKeyboardRequested())),
+                refreshCount::incrementAndGet);
+        assertTrue(expanded);
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(1, refreshCount.get());
+        assertFalse(HardwareKeyRouter.shouldCollapseSoftKeys(
+                hardwareKeyboardActive, router.isSoftKeyboardRequested(), false));
+
+        // 5. Lifecycle cleanup (onStartInputView / reset / clearSoftKeyboardRequest) clears any stale pending reopen
+        //    so a subsequent user SHOW_EXPLICIT is never swallowed, and SHOW_FORCED always expands.
+        router.clearSoftKeyboardRequest();
+        assertTrue(router.requestWindowReopenIfNeeded(
+                ActionType.SWITCH_LANGUAGE, false, false, false, false, showSelfCalls::incrementAndGet));
+        assertTrue(router.isPendingHardwareWindowReopen());
+        router.clearPendingHardwareWindowReopen();
+        assertFalse(router.isPendingHardwareWindowReopen());
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_EXPLICIT, false, () -> true, refreshCount::incrementAndGet));
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(2, refreshCount.get());
+
+        router.clearSoftKeyboardRequest();
+        assertTrue(router.requestWindowReopenIfNeeded(
+                ActionType.STEP, false, false, true, false, showSelfCalls::incrementAndGet));
+        assertTrue(router.onShowInputRequested(
+                InputMethod.SHOW_FORCED, false, () -> true, refreshCount::incrementAndGet));
+        assertFalse(router.isPendingHardwareWindowReopen());
+        assertTrue(router.isSoftKeyboardRequested());
+        assertEquals(3, refreshCount.get());
+    }
+
+    /** Mirrors AOSP InputMethodService.onShowInputRequested when evaluating hard-keyboard implicit requests. */
+    private static boolean simulateAospSuperOnShowInputRequested(int flags, boolean configChange,
+                                                                 boolean hardwareKeyboardActive,
+                                                                 boolean showVirtualKeyboardSetting,
+                                                                 boolean evaluateInputViewShown) {
+        if (!evaluateInputViewShown) return false;
+        if ((flags & InputMethod.SHOW_EXPLICIT) == 0 && !configChange
+                && hardwareKeyboardActive && !showVirtualKeyboardSetting) {
+            return false;
+        }
+        return true;
+    }
 }

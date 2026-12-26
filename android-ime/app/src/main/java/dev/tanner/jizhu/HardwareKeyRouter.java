@@ -71,10 +71,12 @@ final class HardwareKeyRouter {
     private boolean doubleQuoteOpen;
     private boolean singleQuoteOpen;
     private boolean softKeyboardRequested;
+    private boolean pendingHardwareWindowReopen;
 
     void reset() {
         interceptedKeys.clear();
         pendingShiftKeyCode = 0;
+        pendingHardwareWindowReopen = false;
         resetQuotes();
     }
 
@@ -89,6 +91,15 @@ final class HardwareKeyRouter {
 
     void clearSoftKeyboardRequest() {
         softKeyboardRequested = false;
+        pendingHardwareWindowReopen = false;
+    }
+
+    boolean isPendingHardwareWindowReopen() {
+        return pendingHardwareWindowReopen;
+    }
+
+    void clearPendingHardwareWindowReopen() {
+        pendingHardwareWindowReopen = false;
     }
 
     static boolean isExplicitShowRequest(int flags, boolean configChange) {
@@ -100,12 +111,31 @@ final class HardwareKeyRouter {
         return !restarting || !sameField || policyChanged;
     }
 
+    boolean requestWindowReopenIfNeeded(ActionType actionType, boolean inputViewShown,
+                                        boolean directOnly, boolean composing, boolean hasPending,
+                                        Runnable requestShow) {
+        if (pendingHardwareWindowReopen
+                || !shouldRequestShowWindow(actionType, inputViewShown, directOnly, composing, hasPending)) {
+            return false;
+        }
+        pendingHardwareWindowReopen = true;
+        requestShow.run();
+        return true;
+    }
+
     boolean onShowInputRequested(int flags, boolean configChange,
                                  BooleanSupplier superCall, Runnable refreshView) {
-        boolean explicit = isExplicitShowRequest(flags, configChange);
+        boolean hardwareReopen = pendingHardwareWindowReopen
+                && !configChange
+                && (flags & InputMethod.SHOW_FORCED) == 0;
+        if (hardwareReopen) {
+            pendingHardwareWindowReopen = false;
+        }
+        boolean explicit = !hardwareReopen && isExplicitShowRequest(flags, configChange);
         boolean previous = softKeyboardRequested;
         if (explicit) {
             softKeyboardRequested = true;
+            pendingHardwareWindowReopen = false;
         }
         boolean shown = superCall.getAsBoolean();
         if (!shown) {
@@ -135,6 +165,16 @@ final class HardwareKeyRouter {
                                           boolean softKeyboardRequested,
                                           boolean showingPanel) {
         return showingPanel || (hardwareKeyboardActive && !softKeyboardRequested);
+    }
+
+    static boolean shouldRequestShowWindow(ActionType actionType, boolean inputViewShown,
+                                           boolean directOnly, boolean composing, boolean hasPending) {
+        if (actionType == null || inputViewShown || directOnly) return false;
+        return switch (actionType) {
+            case SWITCH_LANGUAGE -> true;
+            case STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER -> composing || hasPending;
+            case PASS_THROUGH, CONSUME, RESET, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT -> false;
+        };
     }
 
     static boolean hasShortcutModifier(int metaState) {
