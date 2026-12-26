@@ -1,17 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-
-const EXCLUDED_DIRS = new Set([
-  '.git',
-  '.deps',
-  '.gradle',
-  '.cxx',
-  'build',
-  'node_modules',
-  'data',
-  'coverage',
-]);
+import {
+  isExcludedPath,
+  parseArgs,
+  readStagedBlob,
+  walkDirectory,
+} from './check-shared.mjs';
 
 const BINARY_EXTENSIONS = new Set([
   '.7z',
@@ -53,32 +48,6 @@ const BINARY_EXTENSIONS = new Set([
 const FULLWIDTH_DOUBLE_QUOTES = /[\u201c\u201d\uff02]/;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
-function parseArgs(argv) {
-  let staged = false;
-  let root = null;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--staged') {
-      staged = true;
-    } else if (arg === '--root') {
-      const next = argv[i + 1];
-      if (!next) {
-        throw new Error('--root requires a directory path');
-      }
-      root = path.resolve(next);
-      i += 1;
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
-  return { staged, root };
-}
-
-function isExcludedPath(relPath) {
-  const parts = relPath.replace(/\\/g, '/').split('/');
-  return parts.some((part) => EXCLUDED_DIRS.has(part));
-}
-
 function isBinaryFile(relPath) {
   return BINARY_EXTENSIONS.has(path.extname(relPath).toLowerCase());
 }
@@ -89,32 +58,6 @@ function isBatchFile(relPath) {
 
 function isMarkdownFile(relPath) {
   return path.extname(relPath).toLowerCase() === '.md';
-}
-
-function walkDirectory(rootDir) {
-  const results = [];
-
-  function walk(currentDir, relPrefix) {
-    const entries = readdirSync(currentDir, { withFileTypes: true });
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
-      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        if (!EXCLUDED_DIRS.has(entry.name)) {
-          walk(path.join(currentDir, entry.name), relPath);
-        }
-      } else if (entry.isFile()) {
-        results.push(relPath);
-      }
-    }
-  }
-
-  walk(rootDir, '');
-  return results;
 }
 
 function collectFiles(rootDir, useGit) {
@@ -193,7 +136,7 @@ function main() {
       continue;
     }
     const bytes = staged
-      ? execFileSync('git', ['show', `:${relPath}`], { cwd: rootDir })
+      ? readStagedBlob(rootDir, relPath)
       : readFileSync(path.join(rootDir, relPath));
     checked += 1;
     allIssues.push(...checkContent(relPath, bytes));
