@@ -29,6 +29,7 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 import dev.tanner.jizhu.UploadRetry.Result;
 
@@ -93,6 +94,45 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             return dictation ? voice : englishChoice ? english : enabled;
         }
     }
+
+    static final class PendingCounter {
+        private Settings bound;
+        private Integer count;
+
+        synchronized void reset(Settings settings) {
+            bound = settings;
+            count = null;
+        }
+
+        synchronized int seed(Settings settings, int value) {
+            int clamped = Math.max(0, value);
+            if (settings != null && (bound == null || bound == settings)) {
+                bound = settings;
+                count = clamped;
+            }
+            return clamped;
+        }
+
+        synchronized Integer incrementIfSeeded(Settings settings) {
+            if (settings == null || bound != settings || count == null) return null;
+            count = count + 1;
+            return count;
+        }
+
+        synchronized Integer decrementIfSeeded(Settings settings) {
+            if (settings == null || bound != settings || count == null) return null;
+            count = Math.max(0, count - 1);
+            return count;
+        }
+
+        int decrementOrSeed(Settings settings, IntSupplier fallbackCount) {
+            Integer remaining = decrementIfSeeded(settings);
+            if (remaining != null) return remaining;
+            return seed(settings, fallbackCount.getAsInt());
+        }
+    }
+
+    private final PendingCounter pendingCounter = new PendingCounter();
     private volatile Settings settings;
     private volatile SyncStatus syncStatus;
     private final Context context;
@@ -112,6 +152,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         settings = new Settings(preferences.getString("server_url", ""), preferences.getString("api_token", ""),
                 preferences.getBoolean("share_selections", false), preferences.getBoolean("share_voice", false),
                 preferences.getBoolean("share_english", false), preferences.getBoolean("dream", false));
+        pendingCounter.reset(settings);
         syncStatus = new SyncStatus(settings.uploadsEnabled() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED, 0, "", 0);
         deviceId = preferences.getString("device_id", UUID.randomUUID().toString());
         preferences.edit().putString("device_id", deviceId).apply();
@@ -184,6 +225,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         var previous = settings;
         var updated = validate(address, token, enable, voice, english, dream);
         settings = updated;
+        pendingCounter.reset(updated);
         preferences.edit().putString("server_url", updated.address()).putString("api_token", updated.token())
                 .putBoolean("share_selections", enable).putBoolean("share_voice", voice)
                 .putBoolean("share_english", english).putBoolean("dream", dream).apply();
@@ -434,7 +476,10 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         storage.execute(() -> {
             try {
                 getWritableDatabase().insertOrThrow("events", null, row);
-                if (share) retry();
+                if (share) {
+                    pendingCounter.incrementIfSeeded(current);
+                    retry();
+                }
             } catch (SQLiteException error) {
                 Log.e("Jizhu", "Cannot save input event: " + error.getClass().getSimpleName());
             }
@@ -457,7 +502,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
         storage.execute(() -> {
             if (settings != current) return;
-            int pending = countPendingSafe(current);
+            int pending = pendingCounter.seed(current, countPendingSafe(current));
             SyncStatus prev = syncStatus;
             if (prev.state() == SyncStatus.State.PAUSED_AUTH || prev.state() == SyncStatus.State.PAUSED_ERROR) {
                 if (pending == 0) {
@@ -477,7 +522,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         });
     }
 
-    private static String pendingTypeClause(Settings current) {
+    static String pendingTypeClause(Settings current) {
         String typeClause = "";
         if (!current.enabled()) typeClause += "AND (voice=1 OR english=1) ";
         if (!current.voice()) typeClause += "AND voice=0 ";
@@ -516,6 +561,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
                     + typeClause + "ORDER BY occurred, rowid LIMIT 1", new String[]{current.address()})) {
                 if (!cursor.moveToFirst()) {
+                    pendingCounter.seed(current, 0);
                     publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0));
                     return Result.IDLE;
                 }
@@ -534,25 +580,30 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
                 }
             } else post(current, "/events", new JSONObject(body), "event_id");
             db.execSQL("UPDATE events SET destination=NULL WHERE id=?", new Object[]{id});
-            publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", countPending(db, current)));
+            int pending = pendingCounter.decrementOrSeed(current, () -> countPending(db, current));
+            publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", pending));
             return Result.SENT;
         } catch (TransientHttpException error) {
             Log.w("Jizhu", "Retrying upload: HTTP " + error.code);
+            int pending = pendingCounter.seed(current, countPendingSafe(current));
             publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, error.code, "服务端暂时不可用，将自动重试",
-                    countPendingSafe(current)));
+                    pending));
             return Result.RETRY;
         } catch (IOException error) {
             Log.w("Jizhu", "Retrying upload: " + error.getClass().getSimpleName());
+            int pending = pendingCounter.seed(current, countPendingSafe(current));
             publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, 0, "网络连接异常，将自动重试",
-                    countPendingSafe(current)));
+                    pending));
             return Result.RETRY;
         } catch (HttpStatusException error) {
             Log.w("Jizhu", "Upload paused: HTTP " + error.code);
-            publishSyncStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", countPendingSafe(current)));
+            int pending = pendingCounter.seed(current, countPendingSafe(current));
+            publishSyncStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", pending));
             return Result.STOP;
         } catch (JSONException | SQLiteException | IllegalArgumentException error) {
             Log.w("Jizhu", "Upload paused: " + error.getClass().getSimpleName());
-            publishSyncStatus(statusForUploadFailure(0, "本地数据或服务回执异常", countPendingSafe(current)));
+            int pending = pendingCounter.seed(current, countPendingSafe(current));
+            publishSyncStatus(statusForUploadFailure(0, "本地数据或服务回执异常", pending));
             return Result.STOP;
         }
     }

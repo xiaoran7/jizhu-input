@@ -7,8 +7,19 @@ import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
@@ -203,5 +214,216 @@ public class SyncHealthTest {
         var tooLarge = probeWithResponse(200, "application/json", oversized, "token", new StringBuilder());
         assertEquals(JizhuEventReporter.VerificationResult.State.REQUEST_ERROR, tooLarge.state());
         assertEquals(200, tooLarge.httpCode());
+    }
+
+    @Test public void pendingCounterSeedsDecrementsIncrementsResetsAndClampsZero() {
+        var counter = new JizhuEventReporter.PendingCounter();
+        var s1 = new JizhuEventReporter.Settings("https://sync.example.com", "t1", true, false, false, false);
+        var s2 = new JizhuEventReporter.Settings("https://sync.example.com", "t1", true, true, false, false);
+
+        // Unseeded counter returns null for increment/decrement.
+        assertNull(counter.incrementIfSeeded(s1));
+        assertNull(counter.decrementIfSeeded(s1));
+
+        // Initial seed and zero clamping on negative seed.
+        assertEquals(0, counter.seed(s1, -5));
+        assertEquals(Integer.valueOf(0), counter.decrementIfSeeded(s1));
+
+        // Seed positive count, decrement without extra fallback, and increment on enqueue.
+        assertEquals(3, counter.seed(s1, 3));
+        assertEquals(Integer.valueOf(2), counter.decrementIfSeeded(s1));
+        assertEquals(Integer.valueOf(3), counter.incrementIfSeeded(s1));
+        assertEquals(Integer.valueOf(2), counter.decrementIfSeeded(s1));
+        assertEquals(Integer.valueOf(1), counter.decrementIfSeeded(s1));
+        assertEquals(Integer.valueOf(0), counter.decrementIfSeeded(s1));
+        // Further decrements clamp at 0.
+        assertEquals(Integer.valueOf(0), counter.decrementIfSeeded(s1));
+
+        // Settings reset invalidates old Settings immediately and ignores stale operations.
+        counter.reset(s2);
+        assertNull(counter.decrementIfSeeded(s1));
+        assertNull(counter.incrementIfSeeded(s1));
+        assertNull(counter.decrementIfSeeded(s2));
+        assertNull(counter.incrementIfSeeded(s2));
+
+        // Stale seed for old Settings must not overwrite reset binding to s2.
+        assertEquals(9, counter.seed(s1, 9));
+        assertNull(counter.decrementIfSeeded(s1));
+        assertNull(counter.decrementIfSeeded(s2));
+
+        // Seeding for active Settings s2 works normally.
+        assertEquals(4, counter.seed(s2, 4));
+        assertEquals(Integer.valueOf(3), counter.decrementIfSeeded(s2));
+    }
+
+    @Test public void pendingCounterSupportsConcurrentEnqueueIncrementsAndReconciliation() throws Exception {
+        var counter = new JizhuEventReporter.PendingCounter();
+        var active = new JizhuEventReporter.Settings("https://sync.example.com", "tok", true, false, false, false);
+        counter.reset(active);
+        assertEquals(10, counter.seed(active, 10));
+
+        int workers = 4;
+        int incrementsPerWorker = 25;
+        var start = new CountDownLatch(1);
+        var done = new CountDownLatch(workers);
+        for (int w = 0; w < workers; w++) {
+            new Thread(() -> {
+                try {
+                    start.await();
+                    for (int i = 0; i < incrementsPerWorker; i++) {
+                        assertNotNull(counter.incrementIfSeeded(active));
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            }).start();
+        }
+        start.countDown();
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+
+        // 10 initial + 100 concurrent enqueues = 110; next decrement must yield 109.
+        assertEquals(Integer.valueOf(109), counter.decrementIfSeeded(active));
+
+        // Error reconciliation or refreshSyncStatus overwrites any drift from SQLite truth.
+        assertEquals(42, counter.seed(active, 42));
+        assertEquals(Integer.valueOf(41), counter.decrementIfSeeded(active));
+
+        // Empty-queue reconciliation resets to 0.
+        assertEquals(0, counter.seed(active, 0));
+        assertEquals(Integer.valueOf(0), counter.decrementIfSeeded(active));
+    }
+
+    private static void execSql(Connection connection, String sql) {
+        try (Statement st = connection.createStatement()) {
+            st.execute(sql);
+        } catch (SQLException error) {
+            throw new AssertionError("Failed to execute SQL: " + sql, error);
+        }
+    }
+
+    private static int countPendingSql(Connection connection, JizhuEventReporter.Settings settings) {
+        String sql = "SELECT COUNT(*) FROM events WHERE destination=? "
+                + JizhuEventReporter.pendingTypeClause(settings);
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, settings.address());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        } catch (SQLException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    @Test public void multiEventDrainInvokesCountFallbackAtMostOnceAndReconcilesBoundaries() throws Exception {
+        var active = new JizhuEventReporter.Settings("https://sync.example.com", "tok", true, false, false, false);
+        var counter = new JizhuEventReporter.PendingCounter();
+        counter.reset(active);
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+            JizhuEventReporter.createSchema(sql -> execSql(conn, sql));
+
+            int initialEvents = 25;
+            try (PreparedStatement insert = conn.prepareStatement(
+                    "INSERT INTO events(id, occurred, destination, body, voice, english) VALUES(?, ?, ?, ?, ?, ?)")) {
+                for (int i = 0; i < initialEvents; i++) {
+                    insert.setString(1, "ev-" + i);
+                    insert.setLong(2, 1000L + i);
+                    insert.setString(3, active.address());
+                    insert.setString(4, "{\"i\":" + i + "}");
+                    insert.setInt(5, 0);
+                    insert.setInt(6, 0);
+                    insert.executeUpdate();
+                }
+                // Non-matching voice row should not be counted when share_voice=false.
+                insert.setString(1, "voice-ignored");
+                insert.setLong(2, 500L);
+                insert.setString(3, active.address());
+                insert.setString(4, "{}");
+                insert.setInt(5, 1);
+                insert.setInt(6, 0);
+                insert.executeUpdate();
+            }
+
+            var countFallbackCalls = new AtomicInteger();
+            List<Integer> publishedPending = new ArrayList<>();
+            var directExecutor = new ScheduledThreadPoolExecutor(1) {
+                @Override public void execute(Runnable task) { task.run(); }
+            };
+
+            try {
+                var insertedDuringDrain = new AtomicInteger();
+                String selectSql = "SELECT id FROM events WHERE destination=? "
+                        + JizhuEventReporter.pendingTypeClause(active)
+                        + "ORDER BY occurred, rowid LIMIT 1";
+                var uploads = new UploadRetry(directExecutor, () -> {
+                    try {
+                        String id;
+                        try (PreparedStatement ps = conn.prepareStatement(selectSql)) {
+                            ps.setString(1, active.address());
+                            try (ResultSet rs = ps.executeQuery()) {
+                                if (!rs.next()) {
+                                    counter.seed(active, 0);
+                                    publishedPending.add(0);
+                                    return UploadRetry.Result.IDLE;
+                                }
+                                id = rs.getString(1);
+                            }
+                        }
+                        try (PreparedStatement upd = conn.prepareStatement(
+                                "UPDATE events SET destination=NULL WHERE id=?")) {
+                            upd.setString(1, id);
+                            upd.executeUpdate();
+                        }
+                        int pending = counter.decrementOrSeed(active, () -> {
+                            countFallbackCalls.incrementAndGet();
+                            return countPendingSql(conn, active);
+                        });
+                        publishedPending.add(pending);
+
+                        // Simulate a concurrent store() inserting a new shareable event mid-drain.
+                        if (insertedDuringDrain.get() == 0 && publishedPending.size() == 5) {
+                            insertedDuringDrain.incrementAndGet();
+                            execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                                    + "VALUES('ev-concurrent', 9999, '" + active.address() + "', '{}', 0, 0)");
+                            counter.incrementIfSeeded(active);
+                        }
+                        return UploadRetry.Result.SENT;
+                    } catch (SQLException error) {
+                        throw new AssertionError(error);
+                    }
+                });
+
+                uploads.request();
+
+                // Fallback COUNT(*) must run at most once for the entire 26-event drain.
+                assertEquals(1, countFallbackCalls.get());
+                assertEquals(0, countPendingSql(conn, active));
+                // 26 SENT statuses + 1 final IDLE status = 27 published statuses.
+                assertEquals(27, publishedPending.size());
+                assertEquals(Integer.valueOf(24), publishedPending.get(0));
+                assertEquals(Integer.valueOf(20), publishedPending.get(4));
+                // After concurrent enqueue at step 5 (+1), step 6 decrements 21 -> 20.
+                assertEquals(Integer.valueOf(20), publishedPending.get(5));
+                assertEquals(Integer.valueOf(0), publishedPending.get(25));
+                assertEquals(Integer.valueOf(0), publishedPending.get(26));
+
+                // Subsequent drain when already seeded (e.g., after empty queue or refreshSyncStatus)
+                // invokes the fallback 0 additional times.
+                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                        + "VALUES('ev-next-1', 10001, '" + active.address() + "', '{}', 0, 0)");
+                counter.incrementIfSeeded(active);
+                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                        + "VALUES('ev-next-2', 10002, '" + active.address() + "', '{}', 0, 0)");
+                counter.incrementIfSeeded(active);
+
+                uploads.request();
+                assertEquals(1, countFallbackCalls.get());
+                assertEquals(0, countPendingSql(conn, active));
+            } finally {
+                directExecutor.shutdownNow();
+            }
+        }
     }
 }
