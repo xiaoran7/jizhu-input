@@ -35,11 +35,19 @@ final class UploadRetry {
     }
 
     void reconfigure() {
+        reconfigure(null);
+    }
+
+    void reconfigure(Runnable onSettled) {
         worker.execute(() -> {
             if (timer != null) timer.cancel(false);
             step = 0;
             paused = false;
-            drain();
+            try {
+                drain();
+            } finally {
+                if (onSettled != null) onSettled.run();
+            }
         });
     }
 

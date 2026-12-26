@@ -107,4 +107,109 @@ public class SetupStateTest {
         assertNull(SetupState.SyncForm.normalizedOrigin("ftp://example.com"));
         assertNull(SetupState.SyncForm.normalizedOrigin("not a uri ://"));
     }
+
+    @Test public void backGuardRegistersOnlyWhileDirtyUnregistersWhenCleanOrDestroyed() {
+        var guard = new SetupState.BackGuard();
+        assertFalse(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(false));
+        assertEquals(SetupState.BackGuard.BackHandling.EXIT, SetupState.BackGuard.onBackRequested(false));
+        assertEquals(SetupState.BackGuard.BackHandling.PROMPT_DIRTY, SetupState.BackGuard.onBackRequested(true));
+
+        assertEquals(SetupState.BackGuard.Action.REGISTER, guard.onDirtyChanged(true));
+        assertTrue(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(true));
+
+        assertEquals(SetupState.BackGuard.Action.UNREGISTER, guard.onDirtyChanged(false));
+        assertFalse(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(false));
+
+        assertEquals(SetupState.BackGuard.Action.REGISTER, guard.onDirtyChanged(true));
+        assertEquals(SetupState.BackGuard.Action.UNREGISTER, guard.onDestroy());
+        assertFalse(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDestroy());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(true));
+    }
+
+    @Test public void tokenClearedNoticeShowsOnOriginClearAndClearsOnUserEditOrSave() {
+        var saved = new JizhuEventReporter.Settings("https://sync.example.com/jizhu", "saved-secret",
+                true, false, false, false);
+        var form = new SetupState.SyncForm(saved);
+        assertFalse(form.isTokenClearedNoticeVisible());
+
+        // Same-origin or unparseable mid-edit address does not show notice.
+        assertFalse(form.shouldClearTokenOnAddressChange("https://sync.example.com/other"));
+        assertFalse(form.shouldClearTokenOnAddressChange("https://"));
+        assertFalse(form.isTokenClearedNoticeVisible());
+
+        // Origin change clears preloaded token and enables inline security notice.
+        assertTrue(form.shouldClearTokenOnAddressChange("https://other.example.com"));
+        assertTrue(form.isTokenClearedNoticeVisible());
+
+        // Further address edits keep notice visible until user edits token or saves.
+        assertFalse(form.shouldClearTokenOnAddressChange("https://third.example.com"));
+        assertTrue(form.isTokenClearedNoticeVisible());
+
+        // Typing a new token clears the notice.
+        form.onTokenUserEdited();
+        assertFalse(form.isTokenClearedNoticeVisible());
+
+        // Saving also clears the notice after an origin-triggered token clear.
+        form.onSaved(saved);
+        assertTrue(form.shouldClearTokenOnAddressChange("https://other.example.com:8443"));
+        assertTrue(form.isTokenClearedNoticeVisible());
+        form.onSaved(new JizhuEventReporter.Settings("https://other.example.com:8443", "new-secret",
+                true, false, false, false));
+        assertFalse(form.isTokenClearedNoticeVisible());
+    }
+
+    @Test public void tokenVisibilityTogglesUpdatesDescriptionsAndResetsOnPauseOrSave() {
+        var saved = new JizhuEventReporter.Settings("https://sync.example.com", "saved-secret",
+                true, false, false, false);
+        var form = new SetupState.SyncForm(saved);
+        assertFalse(form.isTokenVisible());
+        assertEquals("显示", form.tokenVisibilityButtonLabel());
+        assertEquals("显示访问令牌", form.tokenVisibilityContentDescription());
+
+        assertTrue(form.toggleTokenVisibility());
+        assertTrue(form.isTokenVisible());
+        assertEquals("隐藏", form.tokenVisibilityButtonLabel());
+        assertEquals("隐藏访问令牌", form.tokenVisibilityContentDescription());
+
+        assertTrue(form.resetTokenVisibility());
+        assertFalse(form.isTokenVisible());
+        assertEquals("显示", form.tokenVisibilityButtonLabel());
+        assertFalse(form.resetTokenVisibility());
+
+        assertTrue(form.toggleTokenVisibility());
+        form.onSaved(saved);
+        assertFalse(form.isTokenVisible());
+    }
+
+    @Test public void saveVerificationTracksGenerationsAndCancelsOnUserEdit() {
+        var verification = new SetupState.SaveVerification();
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+
+        int gen1 = verification.begin();
+        assertTrue(verification.isVerifying());
+        assertEquals("正在验证…", verification.saveButtonLabel());
+
+        // Stale or mismatched generation does not clear busy state.
+        assertFalse(verification.finish(gen1 - 1));
+        assertFalse(verification.finish(gen1 + 1));
+        assertTrue(verification.isVerifying());
+
+        // Matching generation completes verification and re-enables save button.
+        assertTrue(verification.finish(gen1));
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+
+        // User edit cancels in-flight verification and invalidates late callback.
+        int gen2 = verification.begin();
+        assertTrue(verification.isVerifying());
+        verification.cancel();
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+        assertFalse(verification.finish(gen2));
+    }
 }

@@ -877,4 +877,85 @@ public class SyncHealthTest {
         assertEquals(0, counter.reconcile(s1, () -> null));
         assertEquals(Integer.valueOf(3), counter.decrementIfSeeded(s2));
     }
+
+    @Test public void manualRetryTrackerTracksSingleDualChannelSettlementAndCancellation() {
+        var tracker = new JizhuEventReporter.ManualRetryTracker();
+        assertFalse(tracker.isActive());
+
+        // Upload-only manual retry.
+        int g1 = tracker.begin(true, false);
+        assertTrue(tracker.isActive());
+        assertFalse(tracker.onUploadSettled(g1 - 1));
+        assertFalse(tracker.onDreamSettled());
+        assertTrue(tracker.isActive());
+        assertTrue(tracker.onUploadSettled(g1));
+        assertFalse(tracker.isActive());
+        assertFalse(tracker.onUploadSettled(g1));
+
+        // Dream-only manual retry.
+        int g2 = tracker.begin(false, true);
+        assertTrue(tracker.isActive());
+        assertFalse(tracker.onUploadSettled(g2));
+        assertTrue(tracker.onDreamSettled());
+        assertFalse(tracker.isActive());
+
+        // Dual-channel retry stays active until both upload and dream settle (upload first).
+        int g3 = tracker.begin(true, true);
+        assertTrue(tracker.isActive());
+        assertTrue(tracker.onUploadSettled(g3));
+        assertTrue(tracker.isActive());
+        assertTrue(tracker.onDreamSettled());
+        assertFalse(tracker.isActive());
+
+        // Dual-channel retry (dream first, then upload).
+        int g4 = tracker.begin(true, true);
+        assertTrue(tracker.onDreamSettled(g4));
+        assertTrue(tracker.isActive());
+        assertTrue(tracker.onUploadSettled(g4));
+        assertFalse(tracker.isActive());
+
+        // Cancelling (e.g. saving new settings) clears active state and ignores stale settlements.
+        int g5 = tracker.begin(true, true);
+        assertTrue(tracker.cancel());
+        assertFalse(tracker.isActive());
+        assertFalse(tracker.cancel());
+        assertFalse(tracker.onUploadSettled(g5));
+        assertFalse(tracker.onDreamSettled(g5));
+        assertFalse(tracker.onDreamSettled());
+    }
+
+    @Test public void combineSyncStatusAndRetryButtonLabelExposeManualRetryingState() {
+        var bothEnabled = new JizhuEventReporter.Settings("https://sync.example.com", "secret-token",
+                true, false, false, true);
+        var dreamOnly = new JizhuEventReporter.Settings("https://sync.example.com", "secret-token",
+                false, false, false, true);
+        var allOff = new JizhuEventReporter.Settings("https://sync.example.com", "secret-token",
+                false, false, false, false);
+        var idle = new JizhuEventReporter.SyncStatus(
+                JizhuEventReporter.SyncStatus.State.IDLE, 0, "", 0, JizhuEventReporter.SyncStatus.Scope.NONE);
+        var disabledUpload = new JizhuEventReporter.SyncStatus(
+                JizhuEventReporter.SyncStatus.State.DISABLED, 0, "", 0, JizhuEventReporter.SyncStatus.Scope.NONE);
+        var uploadAuth = JizhuEventReporter.statusForUploadFailure(401, "", 2);
+        var dreamAuth = JizhuEventReporter.statusForDreamFailure(DreamHabits.FetchResult.authError(403));
+
+        var uploadBusy = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadAuth, idle, true);
+        assertTrue(uploadBusy.manualRetrying());
+        assertEquals("正在重试…", JizhuEventReporter.retryButtonLabel(uploadBusy));
+        var uploadIdle = JizhuEventReporter.combineSyncStatus(bothEnabled, uploadAuth, idle, false);
+        assertFalse(uploadIdle.manualRetrying());
+        assertEquals("重试上传", JizhuEventReporter.retryButtonLabel(uploadIdle));
+
+        var dreamBusy = JizhuEventReporter.combineSyncStatus(dreamOnly, disabledUpload, dreamAuth, true);
+        assertTrue(dreamBusy.manualRetrying());
+        assertEquals("正在重试…", JizhuEventReporter.retryButtonLabel(dreamBusy));
+
+        var idleBusy = JizhuEventReporter.combineSyncStatus(bothEnabled, idle, idle, true);
+        assertEquals(JizhuEventReporter.SyncStatus.State.IDLE, idleBusy.state());
+        assertTrue(idleBusy.manualRetrying());
+        assertEquals("正在重试…", JizhuEventReporter.retryButtonLabel(idleBusy));
+
+        var disabled = JizhuEventReporter.combineSyncStatus(allOff, disabledUpload, dreamAuth, true);
+        assertEquals(JizhuEventReporter.SyncStatus.State.DISABLED, disabled.state());
+        assertFalse(disabled.manualRetrying());
+    }
 }

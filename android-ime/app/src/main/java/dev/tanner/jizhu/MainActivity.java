@@ -1,6 +1,8 @@
 package dev.tanner.jizhu;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
+import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
@@ -12,6 +14,7 @@ import android.database.ContentObserver;
 import android.graphics.Typeface;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -31,6 +34,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 public final class MainActivity extends Activity {
     static final String EXTRA_MIC_RECOVERY = "mic_recovery";
@@ -57,15 +62,39 @@ public final class MainActivity extends Activity {
     private Switch voice;
     private EditText address;
     private EditText token;
+    private Button tokenVisibilityButton;
+    private TextView tokenClearNotice;
+    private Button saveButton;
     private JizhuEventReporter events;
     private SharedPreferences preferences;
     private SetupState.SyncForm syncForm;
+    private final SetupState.BackGuard backGuard = new SetupState.BackGuard();
+    private final SetupState.SaveVerification saveVerification = new SetupState.SaveVerification();
+    private Api33Back api33Back;
+    private AlertDialog unsavedDialog;
     private boolean updatingFields;
     private boolean micRecoveryHighlight;
-    private int verifyGeneration;
     private final ContentObserver keyboardChanges = new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override public void onChange(boolean selfChange) { updateKeyboard(); }
     };
+
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private static final class Api33Back {
+        private final OnBackInvokedCallback callback;
+
+        Api33Back(Runnable onBack) {
+            this.callback = onBack::run;
+        }
+
+        void register(Activity activity) {
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        }
+
+        void unregister(Activity activity) {
+            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(callback);
+        }
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -73,6 +102,9 @@ public final class MainActivity extends Activity {
         events = JizhuEventReporter.get(this);
         preferences = getSharedPreferences("jizhu_input", Context.MODE_PRIVATE);
         syncForm = new SetupState.SyncForm(events.settings());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            api33Back = new Api33Back(this::handleBackPressed);
+        }
         int cream = getColor(R.color.jizhu_cream);
         WindowInsetsHelper.applyLegacySystemBarColors(getWindow(), cream);
         var root = new FrameLayout(this);
@@ -233,10 +265,10 @@ public final class MainActivity extends Activity {
         voice = syncOption(panel, "同步听写和纠错", events.settings().voice(),
                 "听写在本机识别。确认上屏后保存识别原文、改稿、时间、模型版本、应用和设备标识。开启后将新记录同步到自建服务，录音只在内存中处理。");
 
-        share.setOnCheckedChangeListener((button, checked) -> updateDirtyState());
-        english.setOnCheckedChangeListener((button, checked) -> updateDirtyState());
-        dream.setOnCheckedChangeListener((button, checked) -> updateDirtyState());
-        voice.setOnCheckedChangeListener((button, checked) -> updateDirtyState());
+        share.setOnCheckedChangeListener((button, checked) -> onFormUserEdited());
+        english.setOnCheckedChangeListener((button, checked) -> onFormUserEdited());
+        dream.setOnCheckedChangeListener((button, checked) -> onFormUserEdited());
+        voice.setOnCheckedChangeListener((button, checked) -> onFormUserEdited());
 
         var divider = new View(this);
         divider.setBackgroundColor(ui.palette.line);
@@ -244,7 +276,16 @@ public final class MainActivity extends Activity {
         address = field("https://", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addField(panel, "服务地址", address);
         token = field("本机回环可留空", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        addField(panel, "访问令牌", token);
+        addTokenField(panel);
+
+        tokenClearNotice = ui.label("服务地址源站已变更，已自动清空原访问令牌，请重新填写。", 13);
+        tokenClearNotice.setTextColor(ui.palette.statusWarn);
+        tokenClearNotice.setBackground(ui.surface(ui.palette.statusWarnBg, 10));
+        tokenClearNotice.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+        tokenClearNotice.setVisibility(View.GONE);
+        var noticeParams = new LinearLayout.LayoutParams(-1, -2);
+        noticeParams.topMargin = ui.dp(8);
+        panel.addView(tokenClearNotice, noticeParams);
 
         updatingFields = true;
         address.setText(events.settings().address());
@@ -258,7 +299,8 @@ public final class MainActivity extends Activity {
                 if (updatingFields) return;
                 syncForm.onTokenUserEdited();
                 token.setError(null);
-                updateDirtyState();
+                updateTokenClearNotice();
+                onFormUserEdited();
             }
         });
         address.addTextChangedListener(new TextWatcher() {
@@ -271,26 +313,107 @@ public final class MainActivity extends Activity {
                     updatingFields = true;
                     token.getText().clear();
                     updatingFields = false;
+                    updateTokenClearNotice();
                 }
-                updateDirtyState();
+                onFormUserEdited();
             }
         });
         token.setSaveEnabled(false);
         token.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
-        var save = ui.button("保存设置", ui.palette.gold, 16, v -> saveSyncSettings(v));
+        applyTokenVisibility(false);
+
+        saveButton = ui.button("保存设置", ui.palette.gold, 16, v -> saveSyncSettings(v, false));
         var params = new LinearLayout.LayoutParams(-1, ui.dp(50));
         params.topMargin = ui.dp(20);
-        panel.addView(save, params);
+        panel.addView(saveButton, params);
 
         saveFeedback = ui.label("", 13);
         saveFeedback.setPadding(0, ui.dp(10), 0, 0);
         saveFeedback.setVisibility(View.GONE);
         panel.addView(saveFeedback, -1, -2);
+        renderSaveButton();
         updateDirtyState();
         return panel;
     }
 
-    private void saveSyncSettings(View anchor) {
+    private void addTokenField(LinearLayout panel) {
+        var label = ui.label("访问令牌", 14);
+        label.setPadding(0, ui.dp(16), 0, ui.dp(8));
+        token.setId(View.generateViewId());
+        label.setLabelFor(token.getId());
+        panel.addView(label);
+
+        var row = ui.row();
+        row.addView(token, new LinearLayout.LayoutParams(0, -2, 1));
+        tokenVisibilityButton = ui.button(syncForm.tokenVisibilityButtonLabel(), ui.palette.fieldSurface, 13,
+                v -> applyTokenVisibility(syncForm.toggleTokenVisibility()));
+        tokenVisibilityButton.setBackground(ui.ripple(ui.palette.fieldSurface, 12, 1, ui.palette.border));
+        tokenVisibilityButton.setMinWidth(ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        tokenVisibilityButton.setMinimumWidth(ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        tokenVisibilityButton.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        var toggleParams = new LinearLayout.LayoutParams(-2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        toggleParams.leftMargin = ui.dp(8);
+        row.addView(tokenVisibilityButton, toggleParams);
+        panel.addView(row, -1, -2);
+    }
+
+    private void applyTokenVisibility(boolean visible) {
+        syncForm.setTokenVisible(visible);
+        if (token != null) {
+            int selectionStart = token.getSelectionStart();
+            int selectionEnd = token.getSelectionEnd();
+            int inputType = InputType.TYPE_CLASS_TEXT
+                    | (visible ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD : InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            if (token.getInputType() != inputType) {
+                Typeface currentTypeface = token.getTypeface();
+                boolean previousUpdating = updatingFields;
+                updatingFields = true;
+                try {
+                    token.setInputType(inputType);
+                    token.setTypeface(currentTypeface);
+                    token.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
+                    token.setSaveEnabled(false);
+                    int length = token.getText() == null ? 0 : token.getText().length();
+                    if (selectionStart >= 0 && selectionEnd >= 0) {
+                        int clampedStart = Math.max(0, Math.min(selectionStart, length));
+                        int clampedEnd = Math.max(0, Math.min(selectionEnd, length));
+                        token.setSelection(clampedStart, clampedEnd);
+                    }
+                } finally {
+                    updatingFields = previousUpdating;
+                }
+            }
+        }
+        if (tokenVisibilityButton != null) {
+            tokenVisibilityButton.setText(syncForm.tokenVisibilityButtonLabel());
+            tokenVisibilityButton.setContentDescription(syncForm.tokenVisibilityContentDescription());
+        }
+    }
+
+    private void updateTokenClearNotice() {
+        if (tokenClearNotice != null) {
+            tokenClearNotice.setVisibility(syncForm.isTokenClearedNoticeVisible() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void onFormUserEdited() {
+        if (saveVerification.isVerifying()) {
+            saveVerification.cancel();
+            renderSaveButton();
+        }
+        updateDirtyState();
+    }
+
+    private void renderSaveButton() {
+        if (saveButton == null) return;
+        boolean verifying = saveVerification.isVerifying();
+        saveButton.setText(saveVerification.saveButtonLabel());
+        saveButton.setEnabled(!verifying);
+        saveButton.setAlpha(verifying ? 0.65f : 1f);
+    }
+
+    private boolean saveSyncSettings(View anchor, boolean finishOnSuccess) {
+        if (saveVerification.isVerifying() && !finishOnSuccess) return false;
         address.setError(null);
         token.setError(null);
         try {
@@ -304,32 +427,45 @@ public final class MainActivity extends Activity {
                 address.setError("请填写 HTTPS 服务地址，本机可用 http://127.0.0.1:4393");
                 address.requestFocus();
             }
-            return;
+            return false;
         } catch (IllegalArgumentException error) {
             address.setError("请填写 HTTPS 服务地址，本机可用 http://127.0.0.1:4393");
             address.requestFocus();
-            return;
+            return false;
         }
         JizhuEventReporter.Settings saved = events.settings();
         syncForm.onSaved(saved);
+        applyTokenVisibility(false);
+        updateTokenClearNotice();
         updatingFields = true;
         address.setText(saved.address());
         token.setText(saved.token());
         updatingFields = false;
         updateDirtyState();
         InputMethodManager imm = getSystemService(InputMethodManager.class);
-        if (imm != null) imm.hideSoftInputFromWindow(anchor.getWindowToken(), 0);
+        if (imm != null && anchor != null) imm.hideSoftInputFromWindow(anchor.getWindowToken(), 0);
 
-        int generation = ++verifyGeneration;
-        if (!saved.uploadsEnabled() && !saved.dream()) {
-            showSaveFeedback("已保存（同步已关闭）", ui.palette.muted);
-            return;
+        if (finishOnSuccess) {
+            saveVerification.cancel();
+            renderSaveButton();
+            return true;
         }
+        if (!saved.uploadsEnabled() && !saved.dream()) {
+            saveVerification.cancel();
+            renderSaveButton();
+            showSaveFeedback("已保存（同步已关闭）", ui.palette.muted);
+            return true;
+        }
+        int generation = saveVerification.begin();
+        renderSaveButton();
         showSaveFeedback("已保存，正在验证服务连接与令牌…", ui.palette.muted);
         events.verifyConnection(saved, result -> {
-            if (generation != verifyGeneration || isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed()) return;
+            if (!saveVerification.finish(generation)) return;
+            renderSaveButton();
             renderVerificationResult(result);
         });
+        return true;
     }
 
     private void showSaveFeedback(String text, int color) {
@@ -355,15 +491,90 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void updateDirtyState() {
-        boolean dirty = syncForm.isDirty(
+    private boolean isSyncFormDirty() {
+        return syncForm.isDirty(
                 address.getText().toString(),
                 token.getText().toString(),
                 share.isChecked(),
                 voice.isChecked(),
                 english.isChecked(),
                 dream.isChecked());
+    }
+
+    private void updateDirtyState() {
+        boolean dirty = isSyncFormDirty();
         unsavedBadge.setVisibility(dirty ? View.VISIBLE : View.GONE);
+        syncBackGuard(dirty);
+    }
+
+    private void syncBackGuard(boolean dirty) {
+        SetupState.BackGuard.Action action = backGuard.onDirtyChanged(dirty);
+        if (api33Back == null) return;
+        if (action == SetupState.BackGuard.Action.REGISTER) {
+            api33Back.register(this);
+        } else if (action == SetupState.BackGuard.Action.UNREGISTER) {
+            api33Back.unregister(this);
+        }
+    }
+
+    private void unregisterBackGuardOnDestroy() {
+        if (backGuard.onDestroy() == SetupState.BackGuard.Action.UNREGISTER && api33Back != null) {
+            api33Back.unregister(this);
+        }
+    }
+
+    private void handleBackPressed() {
+        if (SetupState.BackGuard.onBackRequested(isSyncFormDirty()) == SetupState.BackGuard.BackHandling.EXIT) {
+            finish();
+            return;
+        }
+        showUnsavedChangesDialog();
+    }
+
+    // API 33+ uses OnBackInvokedCallback via Api33Back; onBackPressed serves API 26-32 without AndroidX.
+    @Override
+    @SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            super.onBackPressed();
+            return;
+        }
+        if (SetupState.BackGuard.onBackRequested(isSyncFormDirty()) == SetupState.BackGuard.BackHandling.EXIT) {
+            super.onBackPressed();
+            return;
+        }
+        showUnsavedChangesDialog();
+    }
+
+    private void showUnsavedChangesDialog() {
+        if (unsavedDialog != null && unsavedDialog.isShowing()) return;
+        unsavedDialog = new AlertDialog.Builder(this)
+                .setTitle("未保存的同步设置")
+                .setMessage("当前同步设置尚未保存，是否保存后再退出？")
+                .setPositiveButton("保存并退出", (dialog, which) -> {
+                    if (saveSyncSettings(saveButton, true)) {
+                        finish();
+                    }
+                })
+                .setNegativeButton("放弃更改", (dialog, which) -> {
+                    unregisterBackGuardOnDestroy();
+                    finish();
+                })
+                .setNeutralButton("继续编辑", null)
+                .create();
+        unsavedDialog.setOnDismissListener(dialog -> {
+            if (unsavedDialog == dialog) unsavedDialog = null;
+        });
+        unsavedDialog.show();
+    }
+
+    private void renderSyncRetryButton(JizhuEventReporter.SyncStatus status) {
+        boolean busy = status.manualRetrying();
+        syncRetryButton.setText(JizhuEventReporter.retryButtonLabel(status));
+        syncRetryButton.setEnabled(!busy);
+        syncRetryButton.setAlpha(busy ? 0.65f : 1f);
+        syncRetryButton.setVisibility(View.VISIBLE);
     }
 
     private void renderSyncHealth(JizhuEventReporter.SyncStatus status) {
@@ -377,20 +588,24 @@ public final class MainActivity extends Activity {
                 syncBanner.setBackground(ui.surface(ui.palette.statusErrorBg, 12, 1, ui.palette.statusError));
                 syncBannerText.setTextColor(ui.palette.statusError);
                 syncBannerText.setText(message);
-                syncRetryButton.setText(JizhuEventReporter.retryButtonLabel(status));
-                syncRetryButton.setVisibility(View.VISIBLE);
+                renderSyncRetryButton(status);
                 syncBanner.setVisibility(View.VISIBLE);
             }
             case RETRYING -> {
                 syncBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12, 1, ui.palette.statusWarn));
                 syncBannerText.setTextColor(ui.palette.statusWarn);
                 syncBannerText.setText(message);
-                syncRetryButton.setText(JizhuEventReporter.retryButtonLabel(status));
-                syncRetryButton.setVisibility(View.VISIBLE);
+                renderSyncRetryButton(status);
                 syncBanner.setVisibility(View.VISIBLE);
             }
             case IDLE -> {
-                if (!message.isEmpty()) {
+                if (status.manualRetrying()) {
+                    syncBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12));
+                    syncBannerText.setTextColor(ui.palette.muted);
+                    syncBannerText.setText(message.isEmpty() ? "正在重试同步…" : message);
+                    renderSyncRetryButton(status);
+                    syncBanner.setVisibility(View.VISIBLE);
+                } else if (!message.isEmpty()) {
                     syncBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12));
                     syncBannerText.setTextColor(ui.palette.muted);
                     syncBannerText.setText(message);
@@ -537,9 +752,19 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        applyTokenVisibility(false);
         events.setSyncStatusListener(null);
         getContentResolver().unregisterContentObserver(keyboardChanges);
         super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        unregisterBackGuardOnDestroy();
+        if (unsavedDialog != null) {
+            unsavedDialog.dismiss();
+            unsavedDialog = null;
+        }
+        super.onDestroy();
     }
 
     private void updateKeyboard() {
