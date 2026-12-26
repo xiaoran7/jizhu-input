@@ -2,7 +2,10 @@ package dev.tanner.jizhu;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Handler;
@@ -24,6 +27,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
@@ -37,9 +42,19 @@ final class Dictation {
     private static final ScheduledExecutorService worker = newWorker();
     private static final ModelCache<Model> modelCache = new ModelCache<>(worker, IDLE_RELEASE_MS,
             error -> Log.e("Jizhu", "Failed to close cached dictation model", error));
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Consumer<Runnable> uiDispatcher;
     private volatile boolean stopping;
-    private boolean cancelled;
+    private volatile boolean cancelled;
+    private volatile boolean focusLost;
+
+    Dictation() {
+        Handler main = new Handler(Looper.getMainLooper());
+        this.uiDispatcher = main::post;
+    }
+
+    Dictation(Consumer<Runnable> uiDispatcher) {
+        this.uiDispatcher = uiDispatcher;
+    }
 
     record Result(String text, long started, long finished) {}
 
@@ -85,6 +100,125 @@ final class Dictation {
     interface IdleScheduler {
         void execute(Runnable task);
         Runnable schedule(Runnable task, long delayMs);
+    }
+
+    @FunctionalInterface
+    interface RecordingRunner {
+        Result run() throws IOException, JSONException;
+    }
+
+    interface AudioFocusClient {
+        int request(AudioManager.OnAudioFocusChangeListener listener);
+        void abandon();
+    }
+
+    static final class AudioFocusSession implements AutoCloseable {
+        private final AudioFocusClient client;
+        private final Runnable onFocusLost;
+        private final BiConsumer<String, Throwable> onWarning;
+        private final AtomicBoolean abandoned = new AtomicBoolean();
+        private volatile boolean closed;
+        private boolean granted;
+
+        private AudioFocusSession(AudioFocusClient client, Runnable onFocusLost,
+                BiConsumer<String, Throwable> onWarning) {
+            this.client = client;
+            this.onFocusLost = onFocusLost;
+            this.onWarning = onWarning;
+        }
+
+        static AudioFocusSession acquire(Context context, Runnable onFocusLost) {
+            return acquire(androidClient(context), onFocusLost, AudioFocusSession::logWarning);
+        }
+
+        static AudioFocusClient androidClient(Context context) {
+            AudioManager manager = context.getSystemService(AudioManager.class);
+            return manager == null ? null : androidAudioFocusClient(manager);
+        }
+
+        static void logWarning(String message, Throwable error) {
+            if (error == null) Log.w("Jizhu", message);
+            else Log.w("Jizhu", message, error);
+        }
+
+        static AudioFocusSession acquire(AudioFocusClient client, Runnable onFocusLost,
+                BiConsumer<String, Throwable> onWarning) {
+            AudioFocusSession session = new AudioFocusSession(client, onFocusLost, onWarning);
+            session.request();
+            return session;
+        }
+
+        boolean isGranted() {
+            return granted;
+        }
+
+        private void request() {
+            if (client == null) {
+                warn("AudioManager unavailable; starting dictation without audio focus", null);
+                return;
+            }
+            int result;
+            try {
+                result = client.request(this::onFocusChange);
+            } catch (RuntimeException error) {
+                warn("Failed to request dictation audio focus", error);
+                return;
+            }
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                granted = true;
+            } else {
+                warn("Dictation audio focus request denied: " + result, null);
+            }
+        }
+
+        private void onFocusChange(int focusChange) {
+            if (closed) return;
+            if ((focusChange == AudioManager.AUDIOFOCUS_LOSS
+                    || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                    && onFocusLost != null) {
+                onFocusLost.run();
+            }
+        }
+
+        @Override public void close() {
+            closed = true;
+            if (!granted || client == null || !abandoned.compareAndSet(false, true)) return;
+            try {
+                client.abandon();
+            } catch (RuntimeException error) {
+                warn("Failed to abandon dictation audio focus", error);
+            }
+        }
+
+        private void warn(String message, Throwable error) {
+            if (onWarning != null) onWarning.accept(message, error);
+        }
+
+        private static AudioFocusClient androidAudioFocusClient(AudioManager manager) {
+            return new AudioFocusClient() {
+                private AudioFocusRequest request;
+
+                @Override public int request(AudioManager.OnAudioFocusChangeListener listener) {
+                    AudioAttributes attributes = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                    request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                            .setAudioAttributes(attributes)
+                            .setOnAudioFocusChangeListener(listener)
+                            .build();
+                    return manager.requestAudioFocus(request);
+                }
+
+                @Override public void abandon() {
+                    AudioFocusRequest active = request;
+                    request = null;
+                    if (active != null) {
+                        manager.abandonAudioFocusRequest(active);
+                    }
+                }
+            };
+        }
     }
 
     static final class ModelCache<T extends AutoCloseable> {
@@ -166,10 +300,10 @@ final class Dictation {
 
     void start(Context context, Consumer<String> preview, Consumer<Result> complete, Consumer<FailureReason> failed) {
         worker.execute(() -> {
-            if (stopping) return;
+            if (stopBeforeRecording(complete, failed)) return;
             try {
                 Model model = load(context);
-                if (stopping) return;
+                if (stopBeforeRecording(complete, failed)) return;
                 Recognizer recognizer;
                 try {
                     recognizer = new Recognizer(model, RATE);
@@ -177,7 +311,7 @@ final class Dictation {
                     throw new FailureException(FailureReason.DECODING_FAILED, "Cannot create recognizer", error);
                 }
                 try (recognizer) {
-                    if (stopping) return;
+                    if (stopBeforeRecording(complete, failed)) return;
                     if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                         throw new FailureException(FailureReason.PERMISSION_DENIED, "Microphone permission revoked");
                     }
@@ -196,28 +330,38 @@ final class Dictation {
                     } catch (IllegalArgumentException error) {
                         throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Unsupported microphone format", error);
                     }
+                    boolean micHandled = false;
                     try {
-                        if (stopping) return;
+                        if (stopBeforeRecording(complete, failed)) return;
                         if (mic.getState() != AudioRecord.STATE_INITIALIZED) {
                             throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable");
                         }
-                        try {
-                            mic.startRecording();
-                        } catch (SecurityException error) {
-                            throw new FailureException(FailureReason.PERMISSION_DENIED, "Microphone permission denied", error);
-                        } catch (IllegalStateException error) {
-                            throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable", error);
-                        }
-                        if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                            throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable");
-                        }
-                        long started = System.currentTimeMillis();
-                        post(() -> preview.accept("正在听…"));
-                        String text = decode(recognizer, mic, partial -> post(() -> preview.accept(partial)));
-                        var result = new Result(text, started, System.currentTimeMillis());
-                        post(() -> complete.accept(result));
+                        AudioFocusClient focusClient = AudioFocusSession.androidClient(context);
+                        micHandled = true;
+                        runWithAudioFocus(
+                                focusClient,
+                                AudioFocusSession::logWarning,
+                                () -> {
+                                    try {
+                                        mic.startRecording();
+                                    } catch (SecurityException error) {
+                                        throw new FailureException(FailureReason.PERMISSION_DENIED, "Microphone permission denied", error);
+                                    } catch (IllegalStateException error) {
+                                        throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable", error);
+                                    }
+                                    if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                                        throw new FailureException(FailureReason.MICROPHONE_UNAVAILABLE, "Microphone unavailable");
+                                    }
+                                    long started = System.currentTimeMillis();
+                                    post(() -> preview.accept("正在听…"));
+                                    String text = decode(recognizer, mic, partial -> post(() -> preview.accept(partial)));
+                                    return new Result(text, started, System.currentTimeMillis());
+                                },
+                                mic::release,
+                                complete,
+                                failed);
                     } finally {
-                        mic.release();
+                        if (!micHandled) mic.release();
                     }
                 }
             } catch (IOException | RuntimeException | JSONException | LinkageError error) {
@@ -230,6 +374,47 @@ final class Dictation {
         });
     }
 
+    void runWithAudioFocus(
+            AudioFocusClient focusClient,
+            BiConsumer<String, Throwable> onWarning,
+            RecordingRunner record,
+            Runnable releaseMic,
+            Consumer<Result> complete,
+            Consumer<FailureReason> failed) throws IOException, JSONException {
+        AudioFocusSession focus = null;
+        try {
+            if (stopBeforeRecording(complete, failed)) return;
+            focus = AudioFocusSession.acquire(focusClient, this::onFocusLost, onWarning);
+            if (stopBeforeRecording(complete, failed)) return;
+            Result result = record.run();
+            post(() -> complete.accept(result));
+        } finally {
+            try {
+                releaseMic.run();
+            } finally {
+                if (focus != null) focus.close();
+            }
+        }
+    }
+
+    private boolean stopBeforeRecording(Consumer<Result> complete, Consumer<FailureReason> failed) {
+        if (!stopping) return false;
+        if (!cancelled) {
+            if (focusLost) {
+                post(() -> failed.accept(FailureReason.MICROPHONE_UNAVAILABLE));
+            } else {
+                long now = System.currentTimeMillis();
+                post(() -> complete.accept(new Result("", now, now)));
+            }
+        }
+        return true;
+    }
+
+    private void onFocusLost() {
+        focusLost = true;
+        stopping = true;
+    }
+
     void finish() { stopping = true; }
 
     void cancel() {
@@ -238,7 +423,7 @@ final class Dictation {
     }
 
     private void post(Runnable action) {
-        main.post(() -> {
+        uiDispatcher.accept(() -> {
             if (!cancelled) action.run();
         });
     }
