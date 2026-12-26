@@ -191,7 +191,7 @@ jobs:
             [ -f "$src" ] || continue
             name="$(basename "$src" .cpp)"
             echo "Building and running $src"
-            g++ -std=c++20 -Iinput-core -I.deps/android "$src" -o "$out_dir/input_core_${name}"
+            g++ -std=c++20 -Wall -Wextra -Werror -Iinput-core -I.deps/android "$src" -o "$out_dir/input_core_${name}"
             "$out_dir/input_core_${name}"
             ran=$((ran + 1))
           done
@@ -203,7 +203,7 @@ jobs:
             fi
             name="$(basename "$src" .cpp)"
             echo "Building and running $src"
-            g++ -std=c++20 -Iwindows-tsf/src "$src" -o "$out_dir/windows_tsf_${name}"
+            g++ -std=c++20 -Wall -Wextra -Werror -Iwindows-tsf/src "$src" -o "$out_dir/windows_tsf_${name}"
             "$out_dir/windows_tsf_${name}"
             ran=$((ran + 1))
           done
