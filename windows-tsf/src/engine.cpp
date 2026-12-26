@@ -286,7 +286,8 @@ bool Runtime::load() {
     library_ = LoadLibraryExW((folder / "rime.dll").c_str(), nullptr,
                               LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!library_) return false;
-    const auto get = reinterpret_cast<decltype(&rime_get_api)>(GetProcAddress(library_, "rime_get_api"));
+    const auto get = reinterpret_cast<decltype(&rime_get_api)>(
+        reinterpret_cast<void*>(GetProcAddress(library_, "rime_get_api")));
     if (!get) return false;
     api = get();
     const auto built = profile / "build" / "jizhu.table.bin";
