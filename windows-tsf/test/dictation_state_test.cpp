@@ -226,6 +226,53 @@ void testErrorRepliesAndDraftCap() {
     }
 }
 
+void testPermissionDeniedSelectsPrivacySettingsAction() {
+    std::string buffer = "error 10 permission_denied microphone access denied for desktop apps\n";
+    auto phase = jizhu::DictationPhase::loading;
+    bool reusedWorker = true;
+    bool errorSeen = false;
+    jizhu::DictationErrorKind observedKind = jizhu::DictationErrorKind::fatal;
+    jizhu::voice::ErrorCode observedCode = jizhu::voice::ErrorCode::unknown;
+    jizhu::voice::ErrorAction observedAction = jizhu::voice::ErrorAction::dismiss;
+
+    const bool shouldDisplay = jizhu::processDictationBuffer(
+        buffer, phase, 10, reusedWorker,
+        [](std::string_view, bool) { return true; },
+        []() {},
+        [&](jizhu::DictationErrorKind kind, jizhu::voice::ErrorCode code) {
+            errorSeen = true;
+            observedKind = kind;
+            observedCode = code;
+            observedAction = jizhu::dictationErrorAction(kind, code, phase == jizhu::DictationPhase::saving);
+            phase = jizhu::DictationPhase::error;
+        });
+
+    assert(!shouldDisplay);
+    assert(errorSeen);
+    assert(phase == jizhu::DictationPhase::error);
+    assert(observedKind == jizhu::DictationErrorKind::workerFailed);
+    assert(observedCode == jizhu::voice::ErrorCode::permission_denied);
+    assert(observedAction == jizhu::voice::ErrorAction::open_privacy_settings);
+    assert(jizhu::dictationErrorAcceptsEnter(observedAction));
+    assert(std::wstring_view(jizhu::voice::errorMessage(observedCode)) ==
+           L"未获得麦克风权限，请在系统隐私设置中开启");
+    assert(std::wstring_view(jizhu::voice::errorHint(observedAction)) ==
+           L"Enter 打开隐私设置    Esc 关闭");
+
+    // Non-permission errors keep retryable action, while save failures stay dismiss-only.
+    assert(jizhu::dictationErrorAction(jizhu::DictationErrorKind::workerFailed,
+                                       jizhu::voice::ErrorCode::microphone_unavailable,
+                                       false) == jizhu::voice::ErrorAction::retry);
+    assert(jizhu::dictationErrorAcceptsEnter(jizhu::voice::ErrorAction::retry));
+    assert(jizhu::dictationErrorAction(jizhu::DictationErrorKind::saveFailed,
+                                       jizhu::voice::ErrorCode::permission_denied,
+                                       false) == jizhu::voice::ErrorAction::dismiss);
+    assert(jizhu::dictationErrorAction(jizhu::DictationErrorKind::fatal,
+                                       jizhu::voice::ErrorCode::permission_denied,
+                                       true) == jizhu::voice::ErrorAction::dismiss);
+    assert(!jizhu::dictationErrorAcceptsEnter(jizhu::voice::ErrorAction::dismiss));
+}
+
 }  // namespace
 
 int main() {
@@ -234,6 +281,7 @@ int main() {
     testSavingPhaseFatalLineReportsFatalError();
     testNormalLifecycleAndDisplayViews();
     testErrorRepliesAndDraftCap();
+    testPermissionDeniedSelectsPrivacySettingsAction();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }
