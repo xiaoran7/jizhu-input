@@ -62,8 +62,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private View voiceButton;
     private CandidateStrip candidateStrip;
     private Button comma;
-    private TextView period;
-    private Button dreamKey;
+    private Button period;
     private Button enterKey;
     private Button numericEnterKey;
     private final SelectionTracker selection = new SelectionTracker();
@@ -569,8 +568,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 v -> openPanel(chineseMarks() ? Symbols.Category.CHINESE : Symbols.Category.ENGLISH));
         symbolsKey = addTouchDownKey(controls, "123", ImeLayout.SYMBOLS_KEY_WEIGHT, ui.palette.action, false,
                 controlRowResetters, v -> toggleSymbols());
-        comma = ui.imeKeyButton(",", ui.palette.key, 21, keyHeight(), null);
-        period = hinted(controls, comma, controlRowResetters, v -> punctuation(comma.getText().toString()));
+        comma = addTouchDownKey(controls, ",", ImeLayout.COMMA_KEY_WEIGHT, ui.palette.key, true,
+                controlRowResetters, v -> punctuation(comma.getText().toString()));
         spaceKey = addKey(controls, "", ImeLayout.SPACE_KEY_WEIGHT, ui.palette.key, v -> {
             if (!spaceKeyState.shouldRunClick()) return;
             settleBeforeKeyDown(spaceKey);
@@ -589,10 +588,8 @@ public final class JizhuInputMethodService extends InputMethodService {
             @Override public void onViewDetachedFromWindow(View v) { resetSpace.run(); }
         });
         controlRowResetters.add(resetSpace);
-        dreamKey = addTouchDownKey(controls, "", ImeLayout.DREAM_KEY_WEIGHT, ui.palette.action, false,
-                controlRowResetters, v -> openSettings(true));
-        ui.keyIcon(dreamKey, R.drawable.ic_dream, ui.palette.text);
-        dreamKey.setContentDescription("梦游设置");
+        period = addTouchDownKey(controls, ".", ImeLayout.PERIOD_KEY_WEIGHT, ui.palette.key, true,
+                controlRowResetters, v -> punctuation(period.getText().toString()));
         langKey = addTouchDownKey(controls, "中/英", ImeLayout.LANG_KEY_WEIGHT, ui.palette.action, false,
                 controlRowResetters, v -> switchLanguage());
         enterKey = addTouchDownKey(controls, "", ImeLayout.ENTER_KEY_WEIGHT, ui.palette.action, false,
@@ -832,7 +829,6 @@ public final class JizhuInputMethodService extends InputMethodService {
         letterRows.setVisibility(layer.showLetters() ? View.VISIBLE : View.GONE);
         symbolRows.setVisibility(showSymbols ? View.VISIBLE : View.GONE);
         controls.setVisibility(showNumeric ? View.GONE : View.VISIBLE);
-        dreamKey.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
         if (!showNumeric) {
             if (showSymbols) updateSymbolKeys();
             else updateShift();
