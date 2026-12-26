@@ -16,6 +16,9 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -358,41 +361,42 @@ public class SyncHealthTest {
                         + JizhuEventReporter.pendingTypeClause(active)
                         + "ORDER BY occurred, rowid LIMIT 1";
                 var uploads = new UploadRetry(directExecutor, () -> {
-                    try {
-                        String id;
+                    String id = counter.peekOrSeedEmpty(active, () -> {
                         try (PreparedStatement ps = conn.prepareStatement(selectSql)) {
                             ps.setString(1, active.address());
                             try (ResultSet rs = ps.executeQuery()) {
-                                if (!rs.next()) {
-                                    counter.seed(active, 0);
-                                    publishedPending.add(0);
-                                    return UploadRetry.Result.IDLE;
-                                }
-                                id = rs.getString(1);
+                                return rs.next() ? rs.getString(1) : null;
                             }
+                        } catch (SQLException error) {
+                            throw new AssertionError(error);
                         }
+                    });
+                    if (id == null) {
+                        publishedPending.add(0);
+                        return UploadRetry.Result.IDLE;
+                    }
+                    int pending = counter.markUploadedAndCount(active, () -> {
                         try (PreparedStatement upd = conn.prepareStatement(
                                 "UPDATE events SET destination=NULL WHERE id=?")) {
                             upd.setString(1, id);
                             upd.executeUpdate();
+                        } catch (SQLException error) {
+                            throw new AssertionError(error);
                         }
-                        int pending = counter.decrementOrSeed(active, () -> {
-                            countFallbackCalls.incrementAndGet();
-                            return countPendingSql(conn, active);
-                        });
-                        publishedPending.add(pending);
+                    }, () -> {
+                        countFallbackCalls.incrementAndGet();
+                        return countPendingSql(conn, active);
+                    });
+                    publishedPending.add(pending);
 
-                        // Simulate a concurrent store() inserting a new shareable event mid-drain.
-                        if (insertedDuringDrain.get() == 0 && publishedPending.size() == 5) {
-                            insertedDuringDrain.incrementAndGet();
-                            execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
-                                    + "VALUES('ev-concurrent', 9999, '" + active.address() + "', '{}', 0, 0)");
-                            counter.incrementIfSeeded(active);
-                        }
-                        return UploadRetry.Result.SENT;
-                    } catch (SQLException error) {
-                        throw new AssertionError(error);
+                    // Simulate a concurrent store() inserting a new shareable event mid-drain.
+                    if (insertedDuringDrain.get() == 0 && publishedPending.size() == 5) {
+                        insertedDuringDrain.incrementAndGet();
+                        counter.recordInsert(active, true, () -> execSql(conn,
+                                "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                                        + "VALUES('ev-concurrent', 9999, '" + active.address() + "', '{}', 0, 0)"));
                     }
+                    return UploadRetry.Result.SENT;
                 });
 
                 uploads.request();
@@ -411,12 +415,12 @@ public class SyncHealthTest {
 
                 // Subsequent drain when already seeded (e.g., after empty queue or refreshSyncStatus)
                 // invokes the fallback 0 additional times.
-                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
-                        + "VALUES('ev-next-1', 10001, '" + active.address() + "', '{}', 0, 0)");
-                counter.incrementIfSeeded(active);
-                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
-                        + "VALUES('ev-next-2', 10002, '" + active.address() + "', '{}', 0, 0)");
-                counter.incrementIfSeeded(active);
+                counter.recordInsert(active, true, () -> execSql(conn,
+                        "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                                + "VALUES('ev-next-1', 10001, '" + active.address() + "', '{}', 0, 0)"));
+                counter.recordInsert(active, true, () -> execSql(conn,
+                        "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                                + "VALUES('ev-next-2', 10002, '" + active.address() + "', '{}', 0, 0)"));
 
                 uploads.request();
                 assertEquals(1, countFallbackCalls.get());
@@ -424,6 +428,218 @@ public class SyncHealthTest {
             } finally {
                 directExecutor.shutdownNow();
             }
+        }
+    }
+
+    @Test public void interleavedUpdateAndRefreshCannotUnderCount() throws Exception {
+        for (boolean preSeeded : new boolean[]{false, true}) {
+            var active = new JizhuEventReporter.Settings("https://sync.example.com", "tok", true, false, false, false);
+            var counter = new JizhuEventReporter.PendingCounter();
+            counter.reset(active);
+            if (preSeeded) counter.seed(active, 2);
+
+            ExecutorService uploadsExec = Executors.newSingleThreadExecutor();
+            ExecutorService storageExec = Executors.newSingleThreadExecutor();
+            try (Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+                JizhuEventReporter.createSchema(sql -> execSql(conn, sql));
+                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                        + "VALUES('ev-1', 1001, '" + active.address() + "', '{}', 0, 0)");
+                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                        + "VALUES('ev-2', 1002, '" + active.address() + "', '{}', 0, 0)");
+
+                var afterUpdate = new CountDownLatch(1);
+                var allowFinishUpdate = new CountDownLatch(1);
+                var reconcileStarted = new CountDownLatch(1);
+                var fallbackCalls = new AtomicInteger();
+
+                Future<Integer> uploadFuture = uploadsExec.submit(() -> counter.markUploadedAndCount(active, () -> {
+                    execSql(conn, "UPDATE events SET destination=NULL WHERE id='ev-1'");
+                    afterUpdate.countDown();
+                    try {
+                        assertTrue(allowFinishUpdate.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(error);
+                    }
+                }, () -> {
+                    fallbackCalls.incrementAndGet();
+                    return countPendingSql(conn, active);
+                }));
+
+                assertTrue(afterUpdate.await(5, TimeUnit.SECONDS));
+
+                // refreshSyncStatus() on storage executor attempts to COUNT(*) + seed while
+                // uploads executor is between UPDATE and decrement/fallback.
+                Future<Integer> refreshFuture = storageExec.submit(() -> counter.reconcile(active, () -> {
+                    reconcileStarted.countDown();
+                    return countPendingSql(conn, active);
+                }));
+
+                // Storage reconcile must wait until UPDATE + counter update finishes atomically.
+                assertFalse(reconcileStarted.await(150, TimeUnit.MILLISECONDS));
+
+                allowFinishUpdate.countDown();
+                assertEquals(Integer.valueOf(1), uploadFuture.get(5, TimeUnit.SECONDS));
+                assertEquals(Integer.valueOf(1), refreshFuture.get(5, TimeUnit.SECONDS));
+                assertTrue(reconcileStarted.await(5, TimeUnit.SECONDS));
+
+                assertEquals(1, countPendingSql(conn, active));
+                assertEquals(preSeeded ? 0 : 1, fallbackCalls.get());
+                // Counter holds 1 (not 0), so one more decrement yields 0.
+                assertEquals(Integer.valueOf(0), counter.decrementIfSeeded(active));
+            } finally {
+                uploadsExec.shutdownNow();
+                storageExec.shutdownNow();
+            }
+        }
+    }
+
+    @Test public void interleavedInsertAndReconcileCannotDoubleCount() throws Exception {
+        for (boolean preSeeded : new boolean[]{false, true}) {
+            var active = new JizhuEventReporter.Settings("https://sync.example.com", "tok", true, false, false, false);
+            var counter = new JizhuEventReporter.PendingCounter();
+            counter.reset(active);
+            if (preSeeded) counter.seed(active, 1);
+
+            ExecutorService storageExec = Executors.newSingleThreadExecutor();
+            ExecutorService uploadsExec = Executors.newSingleThreadExecutor();
+            try (Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+                JizhuEventReporter.createSchema(sql -> execSql(conn, sql));
+                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                        + "VALUES('ev-1', 1001, '" + active.address() + "', '{}', 0, 0)");
+
+                var afterInsert = new CountDownLatch(1);
+                var allowFinishInsert = new CountDownLatch(1);
+                var reconcileStarted = new CountDownLatch(1);
+
+                Future<?> insertFuture = storageExec.submit(() -> counter.recordInsert(active, true, () -> {
+                    execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                            + "VALUES('ev-2', 1002, '" + active.address() + "', '{}', 0, 0)");
+                    afterInsert.countDown();
+                    try {
+                        assertTrue(allowFinishInsert.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(error);
+                    }
+                }));
+
+                assertTrue(afterInsert.await(5, TimeUnit.SECONDS));
+
+                // Uploads executor attempts COUNT(*) + seed while storage is between INSERT and increment.
+                Future<Integer> reconcileFuture = uploadsExec.submit(() -> counter.reconcile(active, () -> {
+                    reconcileStarted.countDown();
+                    return countPendingSql(conn, active);
+                }));
+
+                assertFalse(reconcileStarted.await(150, TimeUnit.MILLISECONDS));
+
+                allowFinishInsert.countDown();
+                insertFuture.get(5, TimeUnit.SECONDS);
+                assertEquals(Integer.valueOf(2), reconcileFuture.get(5, TimeUnit.SECONDS));
+                assertTrue(reconcileStarted.await(5, TimeUnit.SECONDS));
+
+                assertEquals(2, countPendingSql(conn, active));
+                // Counter holds 2 (not double-counted to 3), so one decrement yields 1.
+                assertEquals(Integer.valueOf(1), counter.decrementIfSeeded(active));
+            } finally {
+                storageExec.shutdownNow();
+                uploadsExec.shutdownNow();
+            }
+        }
+    }
+
+    @Test public void interleavedEmptyPeekAndInsertCannotLoseNewEvent() throws Exception {
+        var active = new JizhuEventReporter.Settings("https://sync.example.com", "tok", true, false, false, false);
+        var counter = new JizhuEventReporter.PendingCounter();
+        counter.reset(active);
+
+        ExecutorService uploadsExec = Executors.newSingleThreadExecutor();
+        ExecutorService storageExec = Executors.newSingleThreadExecutor();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+            JizhuEventReporter.createSchema(sql -> execSql(conn, sql));
+
+            var afterEmptySelect = new CountDownLatch(1);
+            var allowSeedEmpty = new CountDownLatch(1);
+            var insertStarted = new CountDownLatch(1);
+
+            Future<String> peekFuture = uploadsExec.submit(() -> counter.peekOrSeedEmpty(active, () -> {
+                assertEquals(0, countPendingSql(conn, active));
+                afterEmptySelect.countDown();
+                try {
+                    assertTrue(allowSeedEmpty.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(error);
+                }
+                return null;
+            }));
+
+            assertTrue(afterEmptySelect.await(5, TimeUnit.SECONDS));
+
+            // Storage executor inserts a new event while uploads is between empty SELECT and seed(0).
+            Future<?> insertFuture = storageExec.submit(() -> counter.recordInsert(active, true, () -> {
+                insertStarted.countDown();
+                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) "
+                        + "VALUES('ev-new', 1001, '" + active.address() + "', '{}', 0, 0)");
+            }));
+
+            assertFalse(insertStarted.await(150, TimeUnit.MILLISECONDS));
+
+            allowSeedEmpty.countDown();
+            assertNull(peekFuture.get(5, TimeUnit.SECONDS));
+            insertFuture.get(5, TimeUnit.SECONDS);
+
+            assertEquals(1, countPendingSql(conn, active));
+            // peekOrSeedEmpty seeded 0, then recordInsert incremented 0 -> 1.
+            assertEquals(Integer.valueOf(0), counter.decrementIfSeeded(active));
+        } finally {
+            uploadsExec.shutdownNow();
+            storageExec.shutdownNow();
+        }
+    }
+
+    @Test public void resetDoesNotBlockOnDbLockAndStaleMutationsInvalidateNewSettings() throws Exception {
+        var s1 = new JizhuEventReporter.Settings("https://sync.example.com", "t1", true, false, false, false);
+        var s2 = new JizhuEventReporter.Settings("https://sync.example.com", "t1", true, true, false, false);
+        var counter = new JizhuEventReporter.PendingCounter();
+        counter.reset(s1);
+        counter.seed(s1, 3);
+
+        ExecutorService storageExec = Executors.newSingleThreadExecutor();
+        try {
+            var insideDbLock = new CountDownLatch(1);
+            var releaseDbLock = new CountDownLatch(1);
+
+            Future<?> staleInsert = storageExec.submit(() -> counter.recordInsert(s1, true, () -> {
+                insideDbLock.countDown();
+                try {
+                    assertTrue(releaseDbLock.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(error);
+                }
+            }));
+
+            assertTrue(insideDbLock.await(5, TimeUnit.SECONDS));
+
+            // reset(s2) on caller/UI thread must complete immediately without waiting for dbLock.
+            counter.reset(s2);
+            releaseDbLock.countDown();
+            staleInsert.get(5, TimeUnit.SECONDS);
+
+            assertNull(counter.decrementIfSeeded(s2));
+
+            // If s2 was already seeded, a late stale s1 mutation invalidates s2 so next drain re-counts.
+            assertEquals(5, counter.seed(s2, 5));
+            counter.recordInsert(s1, true, () -> {});
+            assertNull(counter.decrementIfSeeded(s2));
+
+            assertEquals(5, counter.seed(s2, 5));
+            assertEquals(4, counter.markUploadedAndCount(s1, () -> {}, () -> 4));
+            assertNull(counter.decrementIfSeeded(s2));
+        } finally {
+            storageExec.shutdownNow();
         }
     }
 }
