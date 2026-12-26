@@ -95,4 +95,149 @@ public class DreamHabitsTest {
             assertTrue(headers.contains("Authorization: Bearer " + settings.token()));
         }
     }
+
+    @Test public void transientFailuresUseSteppedBackoffAndResetOnSuccessOrManualRetry() throws Exception {
+        var refresh = new DreamHabits.Refresh();
+        long now = 0;
+        assertTrue(refresh.start(now));
+        var initial = DreamHabits.parse(snapshot(1));
+        refresh.finishResult(now, DreamHabits.FetchResult.ok(initial));
+        now += TimeUnit.MINUTES.toMillis(5);
+
+        int[] expectedMinutes = {1, 5, 15, 60, 60};
+        for (int minutes : expectedMinutes) {
+            assertTrue(refresh.start(now));
+            refresh.finishResult(now, DreamHabits.FetchResult.transientError(503));
+            assertFalse(refresh.isPaused());
+            assertEquals(3, refresh.snapshot.triples.length);
+            assertEquals(503, refresh.lastFailure().httpCode());
+            assertFalse(refresh.start(now + TimeUnit.MINUTES.toMillis(minutes) - 1));
+            now += TimeUnit.MINUTES.toMillis(minutes);
+        }
+
+        // Success resets backoff step back to 1 minute.
+        assertTrue(refresh.start(now));
+        refresh.finishResult(now, DreamHabits.FetchResult.ok(DreamHabits.parse(snapshot(2))));
+        assertEquals(6, refresh.snapshot.triples.length);
+        assertNull(refresh.lastFailure());
+        now += TimeUnit.MINUTES.toMillis(5);
+
+        assertTrue(refresh.start(now));
+        refresh.finishResult(now, DreamHabits.FetchResult.transientError(0));
+        assertFalse(refresh.start(now + TimeUnit.MINUTES.toMillis(1) - 1));
+
+        // Manual retry clears backoff immediately while keeping snapshot.
+        refresh.resetRetry();
+        assertNull(refresh.lastFailure());
+        assertEquals(6, refresh.snapshot.triples.length);
+        assertTrue(refresh.start(now + 10));
+        refresh.finishResult(now + 10, DreamHabits.FetchResult.transientError(429));
+        assertFalse(refresh.start(now + 10 + TimeUnit.MINUTES.toMillis(1) - 1));
+        assertTrue(refresh.start(now + 10 + TimeUnit.MINUTES.toMillis(1)));
+    }
+
+    @Test public void authAndPermanentErrorsPauseImmediatelyUntilManualRetry() throws Exception {
+        for (DreamHabits.FetchResult failure : new DreamHabits.FetchResult[]{
+                DreamHabits.FetchResult.authError(401),
+                DreamHabits.FetchResult.authError(403),
+                DreamHabits.FetchResult.permanentError(404),
+                DreamHabits.FetchResult.permanentError(200)
+        }) {
+            var refresh = new DreamHabits.Refresh();
+            assertTrue(refresh.start(0));
+            refresh.finishResult(10, DreamHabits.FetchResult.ok(DreamHabits.parse(snapshot(1))));
+            long next = 10 + TimeUnit.MINUTES.toMillis(5);
+            assertTrue(refresh.start(next));
+            refresh.finishResult(next, failure);
+            assertTrue(refresh.isPaused());
+            assertEquals(3, refresh.snapshot.triples.length);
+            assertEquals(failure, refresh.lastFailure());
+            assertFalse(refresh.start(next + TimeUnit.HOURS.toMillis(24)));
+
+            refresh.resetRetry();
+            assertFalse(refresh.isPaused());
+            assertNull(refresh.lastFailure());
+            assertEquals(3, refresh.snapshot.triples.length);
+            assertTrue(refresh.start(next + 1));
+        }
+    }
+
+    private static DreamHabits.FetchResult fetchWithStatus(int status, String body) throws Exception {
+        try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            var responder = new Thread(() -> {
+                try (var socket = server.accept()) {
+                    socket.setSoTimeout(4000);
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                    String line;
+                    while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                        // Drain request headers.
+                    }
+                    byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+                    String headers = "HTTP/1.1 " + status + " Status\r\n"
+                            + "Content-Type: application/json; charset=utf-8\r\n"
+                            + "Content-Length: " + payload.length + "\r\n"
+                            + "Connection: close\r\n\r\n";
+                    socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
+                    socket.getOutputStream().write(payload);
+                } catch (Exception ignored) {
+                }
+            });
+            responder.start();
+            var settings = new JizhuEventReporter.Settings("http://127.0.0.1:" + server.getLocalPort(),
+                    "secret-token", false, false, false, true);
+            var result = DreamHabits.fetchResult(settings, "test-device");
+            responder.join(4000);
+            return result;
+        }
+    }
+
+    @Test public void fetchResultClassifiesHttpAndPayloadResponses() throws Exception {
+        var ok = fetchWithStatus(200, snapshot(1).toString());
+        assertTrue(ok.ok());
+        assertEquals(DreamHabits.Failure.NONE, ok.failure());
+        assertEquals(200, ok.httpCode());
+        assertEquals(3, ok.habits().triples.length);
+
+        for (int authCode : new int[]{401, 403}) {
+            var auth = fetchWithStatus(authCode, "{\"error\":\"unauthorized\"}");
+            assertFalse(auth.ok());
+            assertEquals(DreamHabits.Failure.AUTH, auth.failure());
+            assertEquals(authCode, auth.httpCode());
+        }
+
+        for (int transientCode : new int[]{408, 429, 500, 503}) {
+            var transientErr = fetchWithStatus(transientCode, "{\"error\":\"busy\"}");
+            assertFalse(transientErr.ok());
+            assertEquals(DreamHabits.Failure.TRANSIENT, transientErr.failure());
+            assertEquals(transientCode, transientErr.httpCode());
+        }
+
+        for (int permanentCode : new int[]{400, 404}) {
+            var permanent = fetchWithStatus(permanentCode, "{\"error\":\"not found\"}");
+            assertFalse(permanent.ok());
+            assertEquals(DreamHabits.Failure.PERMANENT, permanent.failure());
+            assertEquals(permanentCode, permanent.httpCode());
+        }
+
+        var malformed = fetchWithStatus(200, "{not-valid-json");
+        assertFalse(malformed.ok());
+        assertEquals(DreamHabits.Failure.PERMANENT, malformed.failure());
+        assertEquals(200, malformed.httpCode());
+
+        var invalidPayload = fetchWithStatus(200, "{\"version\":-1,\"habits\":[]}");
+        assertFalse(invalidPayload.ok());
+        assertEquals(DreamHabits.Failure.PERMANENT, invalidPayload.failure());
+        assertEquals(200, invalidPayload.httpCode());
+
+        int closedPort;
+        try (var server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            closedPort = server.getLocalPort();
+        }
+        var offline = DreamHabits.fetchResult(
+                new JizhuEventReporter.Settings("http://127.0.0.1:" + closedPort, "token", false, false, false, true),
+                "test-device");
+        assertFalse(offline.ok());
+        assertEquals(DreamHabits.Failure.TRANSIENT, offline.failure());
+        assertEquals(0, offline.httpCode());
+    }
 }
