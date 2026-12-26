@@ -1,72 +1,16 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
 import path from 'node:path';
-
-const EXCLUDED_DIRS = new Set([
-  '.git',
-  '.deps',
-  '.gradle',
-  '.cxx',
-  'build',
-  'node_modules',
-]);
+import {
+  isExcludedPath,
+  parseArgs,
+  readStagedBlob,
+  walkDirectory,
+} from './check-shared.mjs';
 
 const JS_EXTENSIONS = new Set(['.js', '.mjs']);
 
-function parseArgs(argv) {
-  let staged = false;
-  let root = process.cwd();
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--staged') {
-      staged = true;
-    } else if (arg === '--root') {
-      const next = argv[i + 1];
-      if (!next) {
-        throw new Error('--root requires a directory path');
-      }
-      root = path.resolve(next);
-      i += 1;
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
-  return { staged, root };
-}
-
-function isExcludedPath(relPath) {
-  const parts = relPath.replace(/\\/g, '/').split('/');
-  return parts.some((part) => EXCLUDED_DIRS.has(part));
-}
-
 function isJsFile(relPath) {
   return JS_EXTENSIONS.has(path.extname(relPath).toLowerCase());
-}
-
-function collectJsFiles(rootDir) {
-  const results = [];
-
-  function walk(currentDir, relPrefix) {
-    const entries = readdirSync(currentDir, { withFileTypes: true });
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
-      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        if (!EXCLUDED_DIRS.has(entry.name)) {
-          walk(path.join(currentDir, entry.name), relPath);
-        }
-      } else if (entry.isFile() && isJsFile(entry.name)) {
-        results.push(relPath);
-      }
-    }
-  }
-
-  walk(rootDir, '');
-  return results;
 }
 
 function isUnderDir(relPath, dir) {
@@ -164,10 +108,7 @@ function getStagedPackageType(rootDir, pkgRelPath, indexContext) {
   }
   let inputType = 'commonjs';
   try {
-    const raw = execFileSync('git', ['show', `:${pkgRelPath}`], {
-      cwd: rootDir,
-      encoding: 'utf8',
-    });
+    const raw = readStagedBlob(rootDir, pkgRelPath, 'utf8');
     const pkg = JSON.parse(raw);
     if (pkg && pkg.type === 'module') {
       inputType = 'module';
@@ -208,9 +149,7 @@ function detectStagedInputType(rootDir, relPath, indexContext) {
 }
 
 function checkStagedFile(rootDir, relPath, indexContext) {
-  const stagedBytes = execFileSync('git', ['show', `:${relPath}`], {
-    cwd: rootDir,
-  });
+  const stagedBytes = readStagedBlob(rootDir, relPath);
   const inputType = detectStagedInputType(rootDir, relPath, indexContext);
   const result = spawnSync(
     process.execPath,
@@ -230,8 +169,11 @@ function checkStagedFile(rootDir, relPath, indexContext) {
 
 function main() {
   const { staged, root } = parseArgs(process.argv.slice(2));
-  const indexContext = staged ? createStagedIndexContext(root) : null;
-  const files = staged ? collectStagedJsFiles(root, indexContext) : collectJsFiles(root);
+  const rootDir = root ?? process.cwd();
+  const indexContext = staged ? createStagedIndexContext(rootDir) : null;
+  const files = staged
+    ? collectStagedJsFiles(rootDir, indexContext)
+    : walkDirectory(rootDir, isJsFile);
 
   if (files.length === 0) {
     if (!staged) {
@@ -244,8 +186,8 @@ function main() {
   let failed = 0;
   for (const relPath of files) {
     const error = staged
-      ? checkStagedFile(root, relPath, indexContext)
-      : checkWorkingTreeFile(root, relPath);
+      ? checkStagedFile(rootDir, relPath, indexContext)
+      : checkWorkingTreeFile(rootDir, relPath);
     if (error) {
       failed += 1;
       console.error(`Syntax error in ${relPath}:\n${error}`);

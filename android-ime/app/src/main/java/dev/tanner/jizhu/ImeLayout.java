@@ -3,6 +3,7 @@ package dev.tanner.jizhu;
 final class ImeLayout {
     static final int MIN_TOUCH_TARGET_DP = 48;
     static final int CANDIDATE_ACTION_WIDTH_DP = 42;
+    static final int APOSTROPHE_KEY_WIDTH_DP = 56;
     static final int PORTRAIT_PREEDIT_BAR_HEIGHT_DP = 24;
     static final int PORTRAIT_CANDIDATE_BAR_HEIGHT_DP = MIN_TOUCH_TARGET_DP;
     static final int LANDSCAPE_PREEDIT_BAR_HEIGHT_DP = 20;
@@ -19,12 +20,12 @@ final class ImeLayout {
     static final int ROW2_LETTER_COUNT = 7;
     static final float SHIFT_KEY_WEIGHT = 1.5f;
     static final float BACKSPACE_KEY_WEIGHT = 1.5f;
-    static final float SYMBOLS_KEY_WEIGHT = 1.45f;
-    static final float LANG_KEY_WEIGHT = 1.45f;
+    static final float SYMBOLS_KEY_WEIGHT = 1.15f;
+    static final float LANG_KEY_WEIGHT = 1.30f;
     static final float COMMA_KEY_WEIGHT = 1.0f;
-    static final float SPACE_KEY_WEIGHT = 2.38f;
-    static final float DREAM_KEY_WEIGHT = 1.0f;
-    static final float ENTER_KEY_WEIGHT = 1.45f;
+    static final float SPACE_KEY_WEIGHT = 3.0f;
+    static final float PERIOD_KEY_WEIGHT = 1.0f;
+    static final float ENTER_KEY_WEIGHT = 1.40f;
     static final int NUMERIC_ROWS = 4;
     static final int NUMERIC_PIN_COLUMNS = 3;
     static final int NUMERIC_STANDARD_COLUMNS = 4;
@@ -65,9 +66,10 @@ final class ImeLayout {
 
     static float controlRowTotalWeight(boolean direct) {
         return 2 * SYMBOLS_KEY_WEIGHT
-                + (direct ? 0f : LANG_KEY_WEIGHT + DREAM_KEY_WEIGHT)
                 + COMMA_KEY_WEIGHT
                 + SPACE_KEY_WEIGHT
+                + PERIOD_KEY_WEIGHT
+                + (direct ? 0f : LANG_KEY_WEIGHT)
                 + ENTER_KEY_WEIGHT;
     }
 
@@ -88,7 +90,7 @@ final class ImeLayout {
     }
 
     static float controlKeyWidthDp(int screenWidthDp, boolean direct, float keyWeight) {
-        int keyCount = direct ? 5 : 7;
+        int keyCount = direct ? 6 : 7;
         return keyWidthDp(screenWidthDp, 0, keyCount, keyWeight, controlRowTotalWeight(direct));
     }
 

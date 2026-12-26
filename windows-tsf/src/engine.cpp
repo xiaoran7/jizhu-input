@@ -286,7 +286,8 @@ bool Runtime::load() {
     library_ = LoadLibraryExW((folder / "rime.dll").c_str(), nullptr,
                               LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!library_) return false;
-    const auto get = reinterpret_cast<decltype(&rime_get_api)>(GetProcAddress(library_, "rime_get_api"));
+    const auto get = reinterpret_cast<decltype(&rime_get_api)>(
+        reinterpret_cast<void*>(GetProcAddress(library_, "rime_get_api")));
     if (!get) return false;
     api = get();
     const auto built = profile / "build" / "jizhu.table.bin";
@@ -364,7 +365,7 @@ static bool preserves_quotes(WPARAM key) {
     if ((key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z') ||
         (key >= VK_NUMPAD0 && key <= VK_NUMPAD9)) return true;
     switch (key) {
-        case VK_SPACE:
+        case VK_CAPITAL: case VK_SPACE:
         case VK_MULTIPLY: case VK_ADD: case VK_SEPARATOR:
         case VK_SUBTRACT: case VK_DECIMAL: case VK_DIVIDE:
         case VK_OEM_1: case VK_OEM_PLUS: case VK_OEM_COMMA: case VK_OEM_MINUS:
