@@ -91,8 +91,34 @@ constexpr const wchar_t* errorMessage(ErrorCode code) noexcept {
     return L"听写失败，请重试";
 }
 
+enum class ErrorAction {
+    dismiss,
+    retry,
+    open_privacy_settings,
+};
+
+constexpr const wchar_t* kMicrophonePrivacySettingsUri = L"ms-settings:privacy-microphone";
+
+constexpr ErrorAction errorActionFor(ErrorCode code, bool retryable = true) noexcept {
+    if (!retryable) return ErrorAction::dismiss;
+    if (code == ErrorCode::permission_denied) return ErrorAction::open_privacy_settings;
+    return ErrorAction::retry;
+}
+
+constexpr const wchar_t* errorHint(ErrorAction action) noexcept {
+    switch (action) {
+        case ErrorAction::retry:
+            return L"Enter 重试    Esc 关闭";
+        case ErrorAction::open_privacy_settings:
+            return L"Enter 打开隐私设置    Esc 关闭";
+        case ErrorAction::dismiss:
+            return L"Esc 关闭";
+    }
+    return L"Esc 关闭";
+}
+
 constexpr const wchar_t* errorHint(bool retryable) noexcept {
-    return retryable ? L"Enter 重试    Esc 关闭" : L"Esc 关闭";
+    return errorHint(retryable ? ErrorAction::retry : ErrorAction::dismiss);
 }
 
 struct WorkerReply {

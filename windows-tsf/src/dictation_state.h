@@ -34,6 +34,16 @@ enum class DictationErrorKind {
     workerFailed,
 };
 
+constexpr voice::ErrorAction dictationErrorAction(DictationErrorKind kind, voice::ErrorCode code,
+                                                  bool saving) noexcept {
+    if (saving || kind == DictationErrorKind::saveFailed) return voice::ErrorAction::dismiss;
+    return voice::errorActionFor(code, true);
+}
+
+constexpr bool dictationErrorAcceptsEnter(voice::ErrorAction action) noexcept {
+    return action != voice::ErrorAction::dismiss;
+}
+
 template <typename OnDraft, typename OnSaved, typename OnError>
 bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uint64_t session,
                             bool& reusedWorker, OnDraft&& onDraft, OnSaved&& onSaved, OnError&& onError) {

@@ -1,13 +1,61 @@
 #include "microphone.h"
 #include "dictation_error.h"
+#include "microphone_consent.h"
 
 #include <windows.h>
 #include <mmsystem.h>
 #include <array>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 namespace jizhu::voice {
 namespace {
+
+std::optional<std::wstring> readRegistryString(HKEY root, const wchar_t* subkey,
+                                               const wchar_t* valueName) {
+    DWORD bytes = 0;
+    const LSTATUS queryStatus =
+        RegGetValueW(root, subkey, valueName, RRF_RT_REG_SZ, nullptr, nullptr, &bytes);
+    if (queryStatus != ERROR_SUCCESS || bytes < sizeof(wchar_t) || bytes > 4096) {
+        return std::nullopt;
+    }
+    std::wstring value((bytes + sizeof(wchar_t) - 1) / sizeof(wchar_t), L'\0');
+    DWORD readBytes = bytes;
+    const LSTATUS readStatus =
+        RegGetValueW(root, subkey, valueName, RRF_RT_REG_SZ, nullptr, value.data(), &readBytes);
+    if (readStatus != ERROR_SUCCESS) return std::nullopt;
+    value.resize(readBytes / sizeof(wchar_t));
+    while (!value.empty() && value.back() == L'\0') value.pop_back();
+    return value;
+}
+
+std::optional<std::uint32_t> readRegistryDword(HKEY root, const wchar_t* subkey,
+                                               const wchar_t* valueName) {
+    DWORD value = 0;
+    DWORD bytes = sizeof(value);
+    const LSTATUS status =
+        RegGetValueW(root, subkey, valueName, RRF_RT_REG_DWORD, nullptr, &value, &bytes);
+    if (status != ERROR_SUCCESS || bytes != sizeof(value)) return std::nullopt;
+    return static_cast<std::uint32_t>(value);
+}
+
+void throwIfMicrophoneConsentDenied() {
+    MicrophoneConsentReadings readings;
+    readings.policyLetAppsAccessMicrophone = readRegistryDword(
+        HKEY_LOCAL_MACHINE, kAppPrivacyPolicySubkey, kLetAppsAccessMicrophoneValueName);
+    readings.deviceConsent = readRegistryString(
+        HKEY_LOCAL_MACHINE, kMicrophoneConsentSubkey, kConsentValueName);
+    readings.userConsent = readRegistryString(
+        HKEY_CURRENT_USER, kMicrophoneConsentSubkey, kConsentValueName);
+    readings.nonPackagedConsent = readRegistryString(
+        HKEY_CURRENT_USER, kNonPackagedMicrophoneConsentSubkey, kConsentValueName);
+    const auto decision = evaluateMicrophoneConsent(readings);
+    if (isMicrophoneConsentDenied(decision)) {
+        throw VoiceError(ErrorCode::permission_denied, microphoneConsentDeniedDetail(decision));
+    }
+}
 
 // WinMM signals an event. Only the capture thread touches the device or requeues buffers.
 struct Microphone {
@@ -36,9 +84,14 @@ struct Microphone {
     }
 
     void start() {
+        throwIfMicrophoneConsentDenied();
         WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0};
-        if (!ready || waveInOpen(&input, WAVE_MAPPER, &format, reinterpret_cast<DWORD_PTR>(ready),
-                                 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
+        if (!ready) {
+            throw VoiceError(ErrorCode::microphone_unavailable, "cannot open microphone");
+        }
+        if (waveInOpen(&input, WAVE_MAPPER, &format, reinterpret_cast<DWORD_PTR>(ready),
+                       0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
+            throwIfMicrophoneConsentDenied();
             throw VoiceError(ErrorCode::microphone_unavailable, "cannot open microphone");
         }
         for (std::size_t index = 0; index < headers.size(); ++index) {
