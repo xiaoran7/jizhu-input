@@ -53,6 +53,8 @@ private:
     std::string buffer_;
     std::wstring draft_;
     std::size_t cursor_ = 0;
+    QuoteParity hostQuotes_{};
+    bool committed_ = false;
     bool retry_ = false;
     voice::ErrorAction errorAction_ = voice::ErrorAction::dismiss;
 };
