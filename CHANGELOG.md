@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Windows TSF 将 `VK_CAPITAL` 加入 `is_passthrough_key` 与 `preserves_quotes`，正常输入期间按下 Caps Lock 直接放行而不重置编辑器状态，保留当前中英文组词、候选高亮、待重试上屏文本、成对中文引号及数字后小数点状态（同时保持 Shift+CapsLock 取消轻按切语、听写期间放行以及中文模式下大写锁定开启后按字母直出大写 ASCII 的既有行为），并在 `windows-tsf/test/composer_test.cpp` 补充真实 `VK_CAPITAL` 按键回归测试。
 - 修复梦游管理页状态实时区域在空闲时被隐藏导致屏幕阅读器漏报的问题：`src/web/index.html` 移除 `#status` 的 `hidden` 属性，移除 `#undo-banner` 上的 `role="status"` 与 `aria-live="polite"` 以避免将交互控件 `#undo-btn` 包裹在实时区域内，并在 `<main>` 内紧邻 `#status` 新增 `.sr-only` 的 `#undo-live` 礼貌实时区域；`src/web/manage.css` 将 `#status:empty` 纳入 `.sr-only` 视觉隐藏规则以保持空闲布局不变；`src/web/manage.js` 不再切换 `#status.hidden`，对 `#status` 与 `#undo-live` 仅在文本变化时写入以防后台 2 秒轮询重复播报，并在恢复与退出登录时清空 `#undo-live`，同时在 `test/manage.test.js` 补充相应回归测试。
 - 重构 Android 输入法 `KeyTouch` 长按状态机：抽取包内私有抽象基类 `HoldKeyState` 统一管理 `active`、`armed` 与 `generation` 生命周期及按下、位移容差取消、代数校验、抬起与取消转换，`RepeatKeyState`、`ShiftKeyState` 与 `HintedKeyState` 继承复用且保持全部包内类签名与边界行为不变，并在 `KeyTouchTest` 补充长按超时后 `ShiftKeyState` 保持 `generation` 不变而 `HintedKeyState` 递增 `generation` 的断言。
 - Android 输入法底行控制栏移除与顶部工具栏重复的梦游入口键（`dreamKey`，保留顶部工具栏 `✦` 梦游设置按钮及 `openSettings(true)` 流程），在空格键右侧新增独立句号键（`period`，直输与非直输模式均随逗号键显示，中文标点模式提交 `。`、英文模式及数字后提交 `.`），移除逗号键上的句号长按上标使其成为单一标点键；同时重平衡 `ImeLayout` 底行权重（非直输总权重 `10.0f`、直输总权重 `8.7f`，`SPACE_KEY_WEIGHT = 3.0f`、`PERIOD_KEY_WEIGHT = 1.0f`），在 360dp 竖屏将空格键宽度由 75.7dp 拓宽至 97.2dp 且所有底行按键宽度不低于 31.6dp，并同步更新 `ImeLayoutTest` 单元测试。
