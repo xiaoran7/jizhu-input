@@ -1,5 +1,6 @@
 package dev.tanner.jizhu;
 
+import android.annotation.TargetApi;
 import android.graphics.Insets;
 import android.os.Build;
 import android.view.DisplayCutout;
@@ -163,6 +164,7 @@ final class WindowInsetsHelper {
         window.setNavigationBarColor(color);
     }
 
+    @TargetApi(Build.VERSION_CODES.P)
     private static final class Api28 {
         private static Edges displayCutoutSideInsets(WindowInsets insets) {
             DisplayCutout cutout = insets.getDisplayCutout();
@@ -171,6 +173,7 @@ final class WindowInsetsHelper {
         }
     }
 
+    @TargetApi(Build.VERSION_CODES.R)
     private static final class Api30 {
         private static int toPlatformTypeMask(int insetMask) {
             int types = 0;

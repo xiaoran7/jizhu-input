@@ -30,11 +30,12 @@
       <button type="submit" class="primary" id="connect">连接</button>
     </form>
     <p id="message" role="status" aria-live="polite"></p>
-    <p id="status" role="status" aria-live="polite" hidden></p>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p id="undo-live" class="sr-only" role="status" aria-live="polite"></p>
     <div id="dashboard" hidden>
       <div class="summary"><span id="summary"></span><time id="date"></time></div>
       <h2 id="habits-heading" tabindex="-1">强化词</h2>
-      <div id="undo-banner" class="undo-banner" role="status" aria-live="polite" hidden>
+      <div id="undo-banner" class="undo-banner" hidden>
         <span id="undo-text"></span>
         <button type="button" id="undo-btn">撤销</button>
       </div>

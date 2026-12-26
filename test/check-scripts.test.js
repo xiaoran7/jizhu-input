@@ -32,6 +32,8 @@ test('check-syntax.mjs discovers nested .js/.mjs files, skips excluded dirs, and
     mkdirSync(path.join(dir, 'build'), { recursive: true });
     mkdirSync(path.join(dir, 'node_modules', 'pkg'), { recursive: true });
     mkdirSync(path.join(dir, '.deps'), { recursive: true });
+    mkdirSync(path.join(dir, 'data'), { recursive: true });
+    mkdirSync(path.join(dir, 'coverage'), { recursive: true });
 
     writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n', 'utf8');
     writeFileSync(path.join(dir, 'src', 'ok.js'), 'export const value = 1;\n', 'utf8');
@@ -40,6 +42,8 @@ test('check-syntax.mjs discovers nested .js/.mjs files, skips excluded dirs, and
     writeFileSync(path.join(dir, 'build', 'broken.js'), 'const x = (;\n', 'utf8');
     writeFileSync(path.join(dir, 'node_modules', 'pkg', 'broken.mjs'), 'const y = (;\n', 'utf8');
     writeFileSync(path.join(dir, '.deps', 'broken.js'), 'const z = (;\n', 'utf8');
+    writeFileSync(path.join(dir, 'data', 'broken.js'), 'const d = (;\n', 'utf8');
+    writeFileSync(path.join(dir, 'coverage', 'broken.mjs'), 'const c = (;\n', 'utf8');
 
     const okResult = runScript(SYNTAX_SCRIPT, ['--root', dir]);
     assert.equal(okResult.status, 0, okResult.stderr);
@@ -119,6 +123,15 @@ test('check-syntax.mjs --staged and check-hygiene.mjs --staged inspect staged bl
     writeFileSync(path.join(dir, 'cjs-sub', 'helper.js'), 'module.exports = { updated: true };\n', 'utf8');
     const stagedCjsOk = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
     assert.equal(stagedCjsOk.status, 0, stagedCjsOk.stderr);
+
+    // Broken JS staged under excluded data/ and coverage/ directories must be skipped.
+    mkdirSync(path.join(dir, 'data'), { recursive: true });
+    mkdirSync(path.join(dir, 'coverage'), { recursive: true });
+    writeFileSync(path.join(dir, 'data', 'broken.js'), 'const d = (;\n', 'utf8');
+    writeFileSync(path.join(dir, 'coverage', 'broken.mjs'), 'const c = (;\n', 'utf8');
+    execFileSync('git', ['add', 'data/broken.js', 'coverage/broken.mjs'], { cwd: dir });
+    const stagedExcludedOk = runScript(SYNTAX_SCRIPT, ['--staged'], dir);
+    assert.equal(stagedExcludedOk.status, 0, stagedExcludedOk.stderr);
 
     // Stage CRLF text file: hygiene --staged must fail even when global core.autocrlf=true.
     writeFileSync(path.join(dir, 'bad.txt'), 'a\r\nb\r\n', 'utf8');

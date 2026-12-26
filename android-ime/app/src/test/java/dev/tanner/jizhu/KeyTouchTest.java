@@ -309,6 +309,7 @@ public class KeyTouchTest {
         int gen2 = shift.generation();
         assertFalse(shift.onMove(10f, 10f, 100, 100, 24));
         assertTrue(shift.onLongPressTimeout(gen2));
+        assertEquals(gen2, shift.generation());
         assertFalse(shift.onLongPressTimeout(gen2));
         assertTrue(shift.onUp());
 
@@ -382,6 +383,7 @@ public class KeyTouchTest {
         assertTrue(state.isPending());
 
         assertTrue(state.onLongPressTimeout(gen));
+        assertEquals(gen + 1, state.generation());
         assertFalse(state.isPending());
         assertTrue(state.isActive());
         assertFalse(state.onLongPressTimeout(gen));

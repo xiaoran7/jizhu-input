@@ -21,6 +21,11 @@ public class ImeLayoutTest {
         assertEquals(24, ImeLayout.preeditBarHeightDp(false));
         assertEquals(48, ImeLayout.candidateBarHeightDp(false));
         assertEquals(72, ImeLayout.toolbarHeightDp(false));
+        assertEquals(56, ImeLayout.APOSTROPHE_KEY_WIDTH_DP);
+        assertTrue("apostrophe key width must meet 48dp touch target",
+                ImeLayout.APOSTROPHE_KEY_WIDTH_DP >= ImeLayout.MIN_TOUCH_TARGET_DP);
+        assertTrue("portrait candidate bar height must meet 48dp touch target",
+                ImeLayout.candidateBarHeightDp(false) >= ImeLayout.MIN_TOUCH_TARGET_DP);
     }
 
     @Test public void landscapeHeightRespectsRatioBudgetOn360dpAndScalesUp() {
@@ -172,10 +177,39 @@ public class ImeLayoutTest {
     }
 
     @Test public void controlRowKeepsRoomForSpaceGestures() {
+        assertEquals(10.0f, ImeLayout.controlRowTotalWeight(false), 0.0001f);
+        assertEquals(8.7f, ImeLayout.controlRowTotalWeight(true), 0.0001f);
+
+        float minWidth = ImeLayout.row2LetterWidthDp(360);
         float space = ImeLayout.controlKeyWidthDp(360, false, ImeLayout.SPACE_KEY_WEIGHT);
-        assertTrue(space > 2 * ImeLayout.row2LetterWidthDp(360));
-        assertTrue(ImeLayout.controlKeyWidthDp(360, false, ImeLayout.DREAM_KEY_WEIGHT)
-                >= ImeLayout.row2LetterWidthDp(360));
+        assertTrue("non-direct spacebar must be at least 95dp on 360dp screens", space >= 95.0f);
+        assertEquals(97.2f, space, 0.01f);
+
+        float[] nonDirectWeights = {
+                ImeLayout.SYMBOLS_KEY_WEIGHT,
+                ImeLayout.COMMA_KEY_WEIGHT,
+                ImeLayout.SPACE_KEY_WEIGHT,
+                ImeLayout.PERIOD_KEY_WEIGHT,
+                ImeLayout.LANG_KEY_WEIGHT,
+                ImeLayout.ENTER_KEY_WEIGHT
+        };
+        for (float weight : nonDirectWeights) {
+            assertTrue("non-direct control key weight " + weight + " must be >= " + minWidth + "dp",
+                    ImeLayout.controlKeyWidthDp(360, false, weight) >= minWidth);
+        }
+
+        float[] directWeights = {
+                ImeLayout.SYMBOLS_KEY_WEIGHT,
+                ImeLayout.COMMA_KEY_WEIGHT,
+                ImeLayout.SPACE_KEY_WEIGHT,
+                ImeLayout.PERIOD_KEY_WEIGHT,
+                ImeLayout.ENTER_KEY_WEIGHT
+        };
+        for (float weight : directWeights) {
+            assertTrue("direct control key weight " + weight + " must be >= " + minWidth + "dp",
+                    ImeLayout.controlKeyWidthDp(360, true, weight) >= minWidth);
+        }
+
         assertTrue(ImeLayout.controlKeyWidthDp(360, true, ImeLayout.SPACE_KEY_WEIGHT) > space);
     }
 
@@ -248,8 +282,8 @@ public class ImeLayoutTest {
         int[][] surfaces = {
                 {14, portraitPreedit},
                 {14, landscapePreedit},
-                {13, portraitPreedit},
-                {13, landscapePreedit},
+                {13, portraitCandidate},
+                {13, landscapeCandidate},
                 {12, portraitPreedit},
                 {12, landscapePreedit},
                 {24, portraitCandidate},
@@ -326,8 +360,8 @@ public class ImeLayoutTest {
                 {15, 36},
                 {21, 34},
                 {15, 34},
-                {13, 24},
-                {13, 20},
+                {13, 48},
+                {13, 40},
                 {24, 48},
                 {24, 40},
                 {19, 48},

@@ -90,202 +90,155 @@ final class KeyTouch {
         static final RepeatAction CANCELLED = new RepeatAction(false, -1L, false, true);
     }
 
-    static final class RepeatKeyState {
+    private static abstract class HoldKeyState {
         private boolean active;
-        private boolean repeating;
+        private boolean armed;
         private int generation;
 
-        RepeatAction onDown() {
-            if (active) return RepeatAction.NONE_PRESSED;
+        final boolean startHold() {
+            if (active) return false;
             active = true;
-            repeating = true;
+            armed = true;
             generation++;
+            return true;
+        }
+
+        final boolean isArmed() {
+            return armed;
+        }
+
+        final boolean isArmedActive() {
+            return active && armed;
+        }
+
+        final boolean disarm() {
+            if (!active || !armed) return false;
+            armed = false;
+            generation++;
+            return true;
+        }
+
+        final boolean disarmOnDrift(float x, float y, int width, int height, int driftSlop) {
+            if (!active || !armed) return false;
+            if (isWithinDrift(x, y, width, height, driftSlop)) return false;
+            armed = false;
+            generation++;
+            return true;
+        }
+
+        final boolean matchesArmedGeneration(int expectedGeneration) {
+            return active && armed && expectedGeneration == generation;
+        }
+
+        final boolean disarmOnTimeout(int expectedGeneration, boolean incrementGeneration) {
+            if (!matchesArmedGeneration(expectedGeneration)) return false;
+            armed = false;
+            if (incrementGeneration) generation++;
+            return true;
+        }
+
+        boolean onUp() {
+            if (!active) return false;
+            active = false;
+            armed = false;
+            generation++;
+            return true;
+        }
+
+        boolean onCancel() {
+            if (!active && !armed) return false;
+            active = false;
+            armed = false;
+            generation++;
+            return true;
+        }
+
+        int generation() {
+            return generation;
+        }
+
+        boolean isActive() {
+            return active;
+        }
+
+        boolean shouldRunClick() {
+            return !active;
+        }
+    }
+
+    static final class RepeatKeyState extends HoldKeyState {
+        RepeatAction onDown() {
+            if (!startHold()) return RepeatAction.NONE_PRESSED;
             return new RepeatAction(true, BACKSPACE_INITIAL_DELAY_MS, true, false);
         }
 
         RepeatAction onMove(float x, float y, int width, int height, int driftSlop) {
-            if (!active || !repeating) return RepeatAction.NONE_RELEASED;
-            if (isWithinDrift(x, y, width, height, driftSlop)) {
-                return RepeatAction.NONE_PRESSED;
+            if (!isArmedActive()) return RepeatAction.NONE_RELEASED;
+            if (disarmOnDrift(x, y, width, height, driftSlop)) {
+                return RepeatAction.CANCELLED;
             }
-            repeating = false;
-            generation++;
-            return RepeatAction.CANCELLED;
+            return RepeatAction.NONE_PRESSED;
         }
 
         RepeatAction onRepeatTick(int expectedGeneration) {
-            if (!active || !repeating || expectedGeneration != generation) {
+            if (!matchesArmedGeneration(expectedGeneration)) {
                 return RepeatAction.NONE_RELEASED;
             }
             return new RepeatAction(true, BACKSPACE_REPEAT_INTERVAL_MS, true, false);
         }
 
-        boolean onUp() {
-            if (!active) return false;
-            active = false;
-            repeating = false;
-            generation++;
-            return true;
-        }
-
-        boolean onCancel() {
-            if (!active && !repeating) return false;
-            active = false;
-            repeating = false;
-            generation++;
-            return true;
-        }
-
-        int generation() {
-            return generation;
-        }
-
-        boolean isActive() {
-            return active;
-        }
-
         boolean isRepeating() {
-            return repeating;
-        }
-
-        boolean shouldRunClick() {
-            return !active;
+            return isArmed();
         }
     }
 
-    static final class ShiftKeyState {
-        private boolean active;
-        private boolean longPressPending;
-        private int generation;
-
+    static final class ShiftKeyState extends HoldKeyState {
         boolean onDown() {
-            if (active) return false;
-            active = true;
-            longPressPending = true;
-            generation++;
-            return true;
+            return startHold();
         }
 
         boolean onMove(float x, float y, int width, int height, int driftSlop) {
-            if (!active || !longPressPending) return false;
-            if (isWithinDrift(x, y, width, height, driftSlop)) return false;
-            longPressPending = false;
-            generation++;
-            return true;
+            return disarmOnDrift(x, y, width, height, driftSlop);
         }
 
         boolean onOtherKeyDown() {
-            if (!active || !longPressPending) return false;
-            longPressPending = false;
-            generation++;
-            return true;
+            return disarm();
         }
 
         boolean onLongPressTimeout(int expectedGeneration) {
-            if (!active || !longPressPending || expectedGeneration != generation) return false;
-            longPressPending = false;
-            return true;
-        }
-
-        boolean onUp() {
-            if (!active) return false;
-            active = false;
-            longPressPending = false;
-            generation++;
-            return true;
-        }
-
-        boolean onCancel() {
-            if (!active && !longPressPending) return false;
-            active = false;
-            longPressPending = false;
-            generation++;
-            return true;
-        }
-
-        int generation() {
-            return generation;
-        }
-
-        boolean isActive() {
-            return active;
+            return disarmOnTimeout(expectedGeneration, false);
         }
 
         boolean isLongPressPending() {
-            return longPressPending;
-        }
-
-        boolean shouldRunClick() {
-            return !active;
+            return isArmed();
         }
     }
 
-    static final class HintedKeyState {
-        private boolean active;
-        private boolean pending;
-        private int generation;
-
+    static final class HintedKeyState extends HoldKeyState {
         boolean onDown() {
-            if (active) return false;
-            active = true;
-            pending = true;
-            generation++;
-            return true;
+            return startHold();
         }
 
         boolean onMove(float x, float y, int width, int height, int driftSlop) {
-            if (!active || !pending) return false;
-            if (isWithinDrift(x, y, width, height, driftSlop)) return false;
-            pending = false;
-            generation++;
-            return true;
+            return disarmOnDrift(x, y, width, height, driftSlop);
         }
 
         boolean onLongPressTimeout(int expectedGeneration) {
-            if (!active || !pending || expectedGeneration != generation) return false;
-            pending = false;
-            generation++;
-            return true;
+            return disarmOnTimeout(expectedGeneration, true);
         }
 
         boolean onSettle() {
-            if (!active || !pending) return false;
-            pending = false;
-            generation++;
-            return true;
+            return disarm();
         }
 
-        boolean onUp() {
-            if (!active) return false;
-            boolean fireTap = pending;
-            active = false;
-            pending = false;
-            generation++;
+        @Override boolean onUp() {
+            boolean fireTap = isArmed();
+            if (!super.onUp()) return false;
             return fireTap;
         }
 
-        boolean onCancel() {
-            if (!active && !pending) return false;
-            active = false;
-            pending = false;
-            generation++;
-            return true;
-        }
-
-        int generation() {
-            return generation;
-        }
-
-        boolean isActive() {
-            return active;
-        }
-
         boolean isPending() {
-            return pending;
-        }
-
-        boolean shouldRunClick() {
-            return !active;
+            return isArmed();
         }
     }
 

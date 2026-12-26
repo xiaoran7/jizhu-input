@@ -5,6 +5,8 @@ import android.content.res.Configuration;
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
+import android.os.IBinder;
 import android.text.InputType;
 import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableString;
@@ -62,8 +64,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private View voiceButton;
     private CandidateStrip candidateStrip;
     private Button comma;
-    private TextView period;
-    private Button dreamKey;
+    private Button period;
     private Button enterKey;
     private Button numericEnterKey;
     private final SelectionTracker selection = new SelectionTracker();
@@ -366,7 +367,24 @@ public final class JizhuInputMethodService extends InputMethodService {
                 policy.directOnly(),
                 state.active(),
                 !pending.isEmpty(),
-                () -> requestShowSelf(0));
+                this::requestShowHardwareWindow);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void requestShowHardwareWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            requestShowSelf(0);
+            return;
+        }
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
+        Window imeWindow = getWindow() != null ? getWindow().getWindow() : null;
+        IBinder token = imeWindow != null ? imeWindow.getAttributes().token : null;
+        if (imm != null && token != null) {
+            imm.showSoftInputFromInputMethod(token, 0);
+        } else {
+            hardwareKeys.clearPendingHardwareWindowReopen();
+            updateInputViewShown();
+        }
     }
 
     private void applyKeyboardInsets(View root, WindowInsets insets) {
@@ -571,8 +589,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 v -> openPanel(chineseMarks() ? Symbols.Category.CHINESE : Symbols.Category.ENGLISH));
         symbolsKey = addTouchDownKey(controls, "123", ImeLayout.SYMBOLS_KEY_WEIGHT, ui.palette.action, false,
                 controlRowResetters, v -> toggleSymbols());
-        comma = ui.imeKeyButton(",", ui.palette.key, 21, keyHeight(), null);
-        period = hinted(controls, comma, controlRowResetters, v -> punctuation(comma.getText().toString()));
+        comma = addTouchDownKey(controls, ",", ImeLayout.COMMA_KEY_WEIGHT, ui.palette.key, true,
+                controlRowResetters, v -> punctuation(comma.getText().toString()));
         spaceKey = addKey(controls, "", ImeLayout.SPACE_KEY_WEIGHT, ui.palette.key, v -> {
             if (!spaceKeyState.shouldRunClick()) return;
             settleBeforeKeyDown(spaceKey);
@@ -591,10 +609,8 @@ public final class JizhuInputMethodService extends InputMethodService {
             @Override public void onViewDetachedFromWindow(View v) { resetSpace.run(); }
         });
         controlRowResetters.add(resetSpace);
-        dreamKey = addTouchDownKey(controls, "", ImeLayout.DREAM_KEY_WEIGHT, ui.palette.action, false,
-                controlRowResetters, v -> openSettings(true));
-        ui.keyIcon(dreamKey, R.drawable.ic_dream, ui.palette.text);
-        dreamKey.setContentDescription("梦游设置");
+        period = addTouchDownKey(controls, ".", ImeLayout.PERIOD_KEY_WEIGHT, ui.palette.key, true,
+                controlRowResetters, v -> punctuation(period.getText().toString()));
         langKey = addTouchDownKey(controls, "中/英", ImeLayout.LANG_KEY_WEIGHT, ui.palette.action, false,
                 controlRowResetters, v -> switchLanguage());
         enterKey = addTouchDownKey(controls, "", ImeLayout.ENTER_KEY_WEIGHT, ui.palette.action, false,
@@ -834,7 +850,6 @@ public final class JizhuInputMethodService extends InputMethodService {
         letterRows.setVisibility(layer.showLetters() ? View.VISIBLE : View.GONE);
         symbolRows.setVisibility(showSymbols ? View.VISIBLE : View.GONE);
         controls.setVisibility(showNumeric ? View.GONE : View.VISIBLE);
-        dreamKey.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
         if (!showNumeric) {
             if (showSymbols) updateSymbolKeys();
             else updateShift();
@@ -960,20 +975,20 @@ public final class JizhuInputMethodService extends InputMethodService {
         return state.words().length > 0 && !state.words()[0].equals(state.input());
     }
 
-    private void syncEnterKey(Button key, String label) {
+    private void syncEnterKey(Button key, InputPolicy.EnterAction action) {
         if (key == null) return;
-        if (!TextUtils.equals(label, key.getContentDescription())) {
-            if (label.equals("换行")) ui.keyIcon(key, R.drawable.ic_enter, ui.palette.text);
-            else key.setText(label);
-            key.setContentDescription(label);
+        if (!TextUtils.equals(action.label(), key.getContentDescription())) {
+            if (action.useIcon()) ui.keyIcon(key, R.drawable.ic_enter, ui.palette.text);
+            else key.setText(action.label());
+            key.setContentDescription(action.label());
         }
     }
 
     private void updateControls() {
         if (enterKey == null || comma == null || period == null) return;
-        String label = enterLabel();
-        syncEnterKey(enterKey, label);
-        syncEnterKey(numericEnterKey, label);
+        InputPolicy.EnterAction action = enterAction();
+        syncEnterKey(enterKey, action);
+        syncEnterKey(numericEnterKey, action);
         boolean fullWidth = chineseMarks();
         comma.setText(fullWidth ? "，" : ",");
         boolean decimal = afterDigit && !state.active() && pending.isEmpty();
@@ -1077,30 +1092,26 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
     }
 
-    private String enterLabel() {
-        if (!pending.isEmpty()) return "重试";
-        if (state.active()) return "原文";
-        if (transcript != null) return "确认";
-        EditorInfo info = getCurrentInputEditorInfo();
-        if (info == null || (info.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) return "换行";
-        return switch (info.imeOptions & EditorInfo.IME_MASK_ACTION) {
-            case EditorInfo.IME_ACTION_DONE -> "完成";
-            case EditorInfo.IME_ACTION_NEXT -> "下一项";
-            case EditorInfo.IME_ACTION_SEARCH -> "搜索";
-            case EditorInfo.IME_ACTION_SEND -> "发送";
-            case EditorInfo.IME_ACTION_GO -> "前往";
-            default -> "换行";
-        };
+    private InputPolicy.EnterAction enterAction() {
+        return InputPolicy.resolveEnterAction(
+                state.active(), !pending.isEmpty(), transcript != null, getCurrentInputEditorInfo());
     }
 
     private void enter() {
         dismissVoiceError();
-        if (state.active() || !pending.isEmpty()) flushRaw();
-        else if (transcript != null) confirmVoice();
-        else if (!sendDefaultEditorAction(true)) {
-            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
-            selection.onEnter();
+        switch (enterAction().kind()) {
+            case FLUSH_RAW -> flushRaw();
+            case CONFIRM_VOICE -> confirmVoice();
+            case NEWLINE_KEY -> sendEnterKey();
+            case EDITOR_ACTION -> {
+                if (!sendDefaultEditorAction(true)) sendEnterKey();
+            }
         }
+    }
+
+    private void sendEnterKey() {
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+        selection.onEnter();
     }
 
     private void replaceDraft(String text) {
