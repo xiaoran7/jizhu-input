@@ -99,7 +99,7 @@ jobs:
         run: npm test
 
   android-ci:
-    name: Android Unit Tests
+    name: Android Build, Test & Lint
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: changes
@@ -142,13 +142,38 @@ jobs:
       - name: Accept Android SDK licenses
         shell: bash
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "$android_home" ]; then
+            echo "ANDROID_HOME=$android_home" >> "$GITHUB_ENV"
+            if [ -x "$android_home/cmdline-tools/latest/bin/sdkmanager" ]; then
+              yes | "$android_home/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            fi
           fi
 
-      - name: Run Android JUnit4 unit tests
+      - name: Cache Android NDK and CMake
+        if: env.ANDROID_HOME != ''
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: android-ndk-cmake-${{ runner.os }}-${{ hashFiles('android-ime/app/build.gradle') }}
+          restore-keys: |
+            android-ndk-cmake-${{ runner.os }}-
+
+      - name: Build, test, and lint Android IME
         working-directory: android-ime
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: ./gradlew testDebugUnitTest assembleDebug lintDebug --no-daemon
+
+      - name: Upload Android Lint reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-lint-reports
+          path: |
+            android-ime/app/build/reports/lint-results-debug.html
+            android-ime/app/build/reports/lint-results-debug.xml
+          if-no-files-found: ignore
 
   cpp-linux-ci:
     name: Linux C++20 Unit Tests
