@@ -1131,10 +1131,12 @@ int wmain(int argc, wchar_t** argv) {
     shift(true);
     press(VK_OEM_7);
     shift(false);
+    press(VK_CAPITAL, false);
     caps(true);
     shift(true);
     press(VK_OEM_7, false);
     shift(false);
+    press(VK_CAPITAL, false);
     caps(false);
     shift(true);
     press(VK_OEM_7);
@@ -1154,8 +1156,10 @@ int wmain(int argc, wchar_t** argv) {
     shift(true);
     press(VK_OEM_7);
     shift(false);
+    press(VK_CAPITAL, false);
     caps(true);
     press('A', false);
+    press(VK_CAPITAL, false);
     caps(false);
     shift(true);
     press(VK_OEM_7);
@@ -1370,7 +1374,7 @@ int wmain(int argc, wchar_t** argv) {
     const WPARAM passthrough_keys[] = {
         VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP,
         VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_MEDIA_PLAY_PAUSE,
-        VK_NUMLOCK, VK_SCROLL, VK_SNAPSHOT, VK_PAUSE, VK_PRINT, VK_SLEEP,
+        VK_CAPITAL, VK_NUMLOCK, VK_SCROLL, VK_SNAPSHOT, VK_PAUSE, VK_PRINT, VK_SLEEP,
         VK_BROWSER_BACK, VK_BROWSER_HOME, VK_LAUNCH_MAIL, VK_LAUNCH_APP2
     };
     // The earlier selection promoted 涂层, so 图层 is now the second candidate.
@@ -1398,6 +1402,16 @@ int wmain(int argc, wchar_t** argv) {
     press('3', false);
     for (WPARAM key : passthrough_keys) press(key, false);
     press(VK_OEM_PERIOD, false);
+    // Caps Lock passes through without discarding pending failed-commit retry text.
+    type("NIHAO");
+    first.reject = true;
+    press(VK_SPACE);
+    assert(popup().find(L"空格重试") != std::wstring::npos);
+    press(VK_CAPITAL, false);
+    assert(popup().find(L"空格重试") != std::wstring::npos);
+    first.reject = false;
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"你好"));
     // English context must not leak across focus loss or idle shortcut reset.
     type("HELLO ");
     assert(first.contents().ends_with(L"hello "));
@@ -1525,6 +1539,12 @@ int wmain(int argc, wchar_t** argv) {
     assert(popup().find(L"English") != std::wstring::npos);
     toggle(false);
     waitFor([] { return popup().empty(); });
+    // Pressing Caps Lock while Shift is held still cancels a pending Shift tap.
+    shift(true);
+    press(VK_LSHIFT);
+    press(VK_CAPITAL, false);
+    releaseShift(VK_LSHIFT, false);
+    assert(popup().empty());
     // Host lock (TF_E_SYNCHRONOUS) avoids arming or firing Shift tap on stale selection.
     first.deny_lock = true;
     shift(true);
@@ -1551,11 +1571,13 @@ int wmain(int argc, wchar_t** argv) {
     type("ELLO");
     assert(popup().find(L"2 纠错") == std::wstring::npos);
     press(VK_OEM_COMMA);
+    press(VK_CAPITAL, false);
     caps(true);
     type("AI");
     shift(true);
     press('S');
     shift(false);
+    press(VK_CAPITAL, false);
     caps(false);
     press(VK_OEM_PERIOD);
     type("DON");
@@ -1578,6 +1600,7 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_SPACE);
     assert(first.contents().ends_with(L"nihao Hello,AIs.don't-=!\"[]pinyinhe "));
     assert(fs::file_size(typing) == bytes);
+    press(VK_CAPITAL, false);
     caps(true);
     type("HELLO");
     assert(popup().find(L"2 纠错") == std::wstring::npos);
@@ -1587,10 +1610,25 @@ int wmain(int argc, wchar_t** argv) {
     type("T");
     assert(popup().find(L"2 纠错") == std::wstring::npos);
     press(VK_ESCAPE);
+    press(VK_CAPITAL, false);
     caps(false);
     toggle(false);
     press(VK_OEM_COMMA);
     assert(first.contents().ends_with(L"he ，"));
+    // Mid-word Caps Lock toggle in English mode preserves active composition and updates letter case.
+    toggle(true);
+    type("MY");
+    press(VK_CAPITAL, false);
+    caps(true);
+    type("API");
+    press(VK_CAPITAL, false);
+    caps(false);
+    type("KEY");
+    assert(popup().find(L"1 myAPIkey") != std::wstring::npos);
+    press(VK_SPACE);
+    assert(first.contents().ends_with(L"myAPIkey "));
+    toggle(false);
+    waitFor([] { return popup().empty(); });
     if (argc == 3) {
         auto reactivate = [&] {
             ime->Deactivate();

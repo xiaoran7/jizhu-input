@@ -364,7 +364,7 @@ static bool preserves_quotes(WPARAM key) {
     if ((key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z') ||
         (key >= VK_NUMPAD0 && key <= VK_NUMPAD9)) return true;
     switch (key) {
-        case VK_SPACE:
+        case VK_CAPITAL: case VK_SPACE:
         case VK_MULTIPLY: case VK_ADD: case VK_SEPARATOR:
         case VK_SUBTRACT: case VK_DECIMAL: case VK_DIVIDE:
         case VK_OEM_1: case VK_OEM_PLUS: case VK_OEM_COMMA: case VK_OEM_MINUS:
