@@ -10,7 +10,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-import android.widget.Toast;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -29,6 +28,8 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 import dev.tanner.jizhu.UploadRetry.Result;
 
@@ -60,8 +61,18 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
-    record SyncStatus(State state, int httpCode, String reason, int pendingCount) {
+    record SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope,
+                      SyncStatus uploadDetail, SyncStatus dreamDetail) {
         enum State { DISABLED, IDLE, RETRYING, PAUSED_AUTH, PAUSED_ERROR }
+        enum Scope { NONE, UPLOAD, DREAM, BOTH }
+
+        SyncStatus(State state, int httpCode, String reason, int pendingCount) {
+            this(state, httpCode, reason, pendingCount, Scope.NONE, null, null);
+        }
+
+        SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope) {
+            this(state, httpCode, reason, pendingCount, scope, null, null);
+        }
     }
 
     record VerificationResult(State state, int httpCode) {
@@ -93,9 +104,115 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             return dictation ? voice : englishChoice ? english : enabled;
         }
     }
+
+    private record PendingEvent(String id, String body, boolean voice) {}
+
+    static final class PendingCounter {
+        private final Object dbLock = new Object();
+        private final Object stateLock = new Object();
+        private Settings bound;
+        private Integer count;
+
+        void reset(Settings settings) {
+            synchronized (stateLock) {
+                bound = settings;
+                count = null;
+            }
+        }
+
+        int seed(Settings settings, int value) {
+            int clamped = Math.max(0, value);
+            synchronized (stateLock) {
+                if (settings != null && (bound == null || bound == settings)) {
+                    bound = settings;
+                    count = clamped;
+                }
+            }
+            return clamped;
+        }
+
+        Integer incrementIfSeeded(Settings settings) {
+            synchronized (stateLock) {
+                if (settings == null || bound != settings || count == null) return null;
+                count = count + 1;
+                return count;
+            }
+        }
+
+        Integer decrementIfSeeded(Settings settings) {
+            synchronized (stateLock) {
+                if (settings == null || bound != settings || count == null) return null;
+                count = Math.max(0, count - 1);
+                return count;
+            }
+        }
+
+        void recordInsert(Settings settings, boolean share, Runnable insertAction) {
+            if (!share) {
+                insertAction.run();
+                return;
+            }
+            synchronized (dbLock) {
+                insertAction.run();
+                synchronized (stateLock) {
+                    if (settings == null) return;
+                    if (bound == settings && count != null) {
+                        count = count + 1;
+                    } else if (bound != null && bound != settings) {
+                        count = null;
+                    }
+                }
+            }
+        }
+
+        <T> T peekOrSeedEmpty(Settings settings, Supplier<T> queryNext) {
+            synchronized (dbLock) {
+                T next = queryNext.get();
+                if (next == null) {
+                    seed(settings, 0);
+                }
+                return next;
+            }
+        }
+
+        int markUploadedAndCount(Settings settings, Runnable markUploaded, IntSupplier fallbackCount) {
+            synchronized (dbLock) {
+                markUploaded.run();
+                synchronized (stateLock) {
+                    if (settings != null && bound == settings && count != null) {
+                        count = Math.max(0, count - 1);
+                        return count;
+                    }
+                    if (settings != null && bound != null && bound != settings) {
+                        count = null;
+                    }
+                }
+                return seed(settings, fallbackCount.getAsInt());
+            }
+        }
+
+        int reconcile(Settings settings, Supplier<Integer> countQuery) {
+            synchronized (dbLock) {
+                Integer value = countQuery.get();
+                if (value == null) {
+                    synchronized (stateLock) {
+                        if (settings != null && bound == settings) {
+                            count = null;
+                        }
+                    }
+                    return 0;
+                }
+                return seed(settings, value);
+            }
+        }
+    }
+
+    private final PendingCounter pendingCounter = new PendingCounter();
+    private final Object syncStatusLock = new Object();
     private volatile Settings settings;
+    private SyncStatus uploadSyncStatus;
+    private SyncStatus dreamSyncStatus;
     private volatile SyncStatus syncStatus;
-    private final Context context;
     private DreamHabits.Refresh habits = new DreamHabits.Refresh();
     private Consumer<DreamHabits> habitListener;
     private Consumer<SyncStatus> syncStatusListener;
@@ -107,12 +224,16 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
 
     private JizhuEventReporter(Context context) {
         super(context, "selection.db", null, SCHEMA_VERSION);
-        this.context = context;
         preferences = context.getSharedPreferences("jizhu_input", Context.MODE_PRIVATE);
         settings = new Settings(preferences.getString("server_url", ""), preferences.getString("api_token", ""),
                 preferences.getBoolean("share_selections", false), preferences.getBoolean("share_voice", false),
                 preferences.getBoolean("share_english", false), preferences.getBoolean("dream", false));
-        syncStatus = new SyncStatus(settings.uploadsEnabled() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED, 0, "", 0);
+        pendingCounter.reset(settings);
+        uploadSyncStatus = new SyncStatus(settings.uploadsEnabled() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED,
+                0, "", 0, SyncStatus.Scope.NONE);
+        dreamSyncStatus = new SyncStatus(settings.dream() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED,
+                0, "", 0, SyncStatus.Scope.NONE);
+        syncStatus = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus);
         deviceId = preferences.getString("device_id", UUID.randomUUID().toString());
         preferences.edit().putString("device_id", deviceId).apply();
     }
@@ -184,17 +305,31 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         var previous = settings;
         var updated = validate(address, token, enable, voice, english, dream);
         settings = updated;
+        pendingCounter.reset(updated);
         preferences.edit().putString("server_url", updated.address()).putString("api_token", updated.token())
                 .putBoolean("share_selections", enable).putBoolean("share_voice", voice)
                 .putBoolean("share_english", english).putBoolean("dream", dream).apply();
-        if (!updated.uploadsEnabled()) {
-            publishSyncStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0));
-        }
-        uploads.reconfigure();
-        if (dream != previous.dream() || !updated.address().equals(previous.address()) || !updated.token().equals(previous.token())) {
+        boolean dreamChanged = dream != previous.dream()
+                || !updated.address().equals(previous.address())
+                || !updated.token().equals(previous.token());
+        if (dreamChanged) {
             habits = new DreamHabits.Refresh();
             if (habitListener != null) habitListener.accept(habits.snapshot);
+        } else if (updated.dream()) {
+            habits.resetRetry();
         }
+        SyncStatus combined;
+        synchronized (syncStatusLock) {
+            if (!updated.uploadsEnabled()) {
+                uploadSyncStatus = new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0, SyncStatus.Scope.NONE);
+            }
+            dreamSyncStatus = new SyncStatus(updated.dream() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED,
+                    0, "", 0, SyncStatus.Scope.NONE);
+            combined = combineSyncStatus(updated, uploadSyncStatus, dreamSyncStatus);
+            syncStatus = combined;
+        }
+        notifySyncStatus(combined);
+        uploads.reconfigure();
         refreshHabits();
     }
 
@@ -210,20 +345,175 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         if (listener != null) listener.accept(syncStatus);
     }
 
-    private void publishSyncStatus(SyncStatus next) {
-        syncStatus = next;
+    private void notifySyncStatus(SyncStatus next) {
         main.post(() -> {
             if (syncStatusListener != null) syncStatusListener.accept(next);
         });
     }
 
+    private void updateUploadStatus(SyncStatus next) {
+        SyncStatus combined;
+        synchronized (syncStatusLock) {
+            uploadSyncStatus = next;
+            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus);
+            syncStatus = combined;
+        }
+        notifySyncStatus(combined);
+    }
+
+    private void updateDreamStatus(SyncStatus next) {
+        SyncStatus combined;
+        synchronized (syncStatusLock) {
+            dreamSyncStatus = next;
+            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus);
+            syncStatus = combined;
+        }
+        notifySyncStatus(combined);
+    }
+
     static SyncStatus statusForUploadFailure(int httpCode, String fallbackReason, int pendingCount) {
         int safePending = Math.max(0, pendingCount);
         if (httpCode == 401 || httpCode == 403) {
-            return new SyncStatus(SyncStatus.State.PAUSED_AUTH, httpCode, "认证失败，请检查访问令牌", safePending);
+            return new SyncStatus(SyncStatus.State.PAUSED_AUTH, httpCode, "认证失败，请检查访问令牌",
+                    safePending, SyncStatus.Scope.UPLOAD);
         }
         String reason = fallbackReason == null || fallbackReason.isEmpty() ? "服务端拒绝上传，请检查配置" : fallbackReason;
-        return new SyncStatus(SyncStatus.State.PAUSED_ERROR, httpCode, reason, safePending);
+        return new SyncStatus(SyncStatus.State.PAUSED_ERROR, httpCode, reason, safePending, SyncStatus.Scope.UPLOAD);
+    }
+
+    static SyncStatus statusForDreamFailure(DreamHabits.FetchResult result) {
+        if (result == null || result.ok()) {
+            return new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE);
+        }
+        return switch (result.failure()) {
+            case NONE -> new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE);
+            case AUTH -> new SyncStatus(SyncStatus.State.PAUSED_AUTH, result.httpCode(), "认证失败，请检查访问令牌",
+                    0, SyncStatus.Scope.DREAM);
+            case PERMANENT -> {
+                String reason = result.httpCode() == 200
+                        ? "响应格式异常，请检查服务地址"
+                        : result.httpCode() > 0 ? "服务端拒绝请求，请检查配置" : "配置或响应异常，请检查服务地址";
+                yield new SyncStatus(SyncStatus.State.PAUSED_ERROR, result.httpCode(), reason, 0, SyncStatus.Scope.DREAM);
+            }
+            case TRANSIENT -> {
+                String reason = result.httpCode() > 0 ? "服务端暂时不可用，将自动重试" : "网络连接异常，将自动重试";
+                yield new SyncStatus(SyncStatus.State.RETRYING, result.httpCode(), reason, 0, SyncStatus.Scope.DREAM);
+            }
+        };
+    }
+
+    private static int stateSeverity(SyncStatus.State state) {
+        return switch (state) {
+            case PAUSED_AUTH -> 3;
+            case PAUSED_ERROR -> 2;
+            case RETRYING -> 1;
+            case IDLE, DISABLED -> 0;
+        };
+    }
+
+    static SyncStatus combineSyncStatus(Settings current, SyncStatus upload, SyncStatus dream) {
+        if (current == null || (!current.uploadsEnabled() && !current.dream())) {
+            return new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0, SyncStatus.Scope.NONE);
+        }
+        SyncStatus effectiveUpload = (!current.uploadsEnabled() || upload == null || upload.state() == SyncStatus.State.DISABLED)
+                ? new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE)
+                : upload;
+        SyncStatus effectiveDream = (!current.dream() || dream == null || dream.state() == SyncStatus.State.DISABLED)
+                ? new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE)
+                : dream;
+        int uploadSeverity = stateSeverity(effectiveUpload.state());
+        int dreamSeverity = stateSeverity(effectiveDream.state());
+        int pending = Math.max(0, effectiveUpload.pendingCount());
+        if (uploadSeverity == 0 && dreamSeverity == 0) {
+            return new SyncStatus(SyncStatus.State.IDLE, 0, "", pending,
+                    pending > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE);
+        }
+        if (uploadSeverity > 0 && dreamSeverity == 0) {
+            return new SyncStatus(effectiveUpload.state(), effectiveUpload.httpCode(), effectiveUpload.reason(),
+                    pending, SyncStatus.Scope.UPLOAD);
+        }
+        if (uploadSeverity == 0) {
+            return new SyncStatus(effectiveDream.state(), effectiveDream.httpCode(), effectiveDream.reason(),
+                    pending, SyncStatus.Scope.DREAM);
+        }
+        SyncStatus uploadSnapshot = new SyncStatus(effectiveUpload.state(), effectiveUpload.httpCode(),
+                effectiveUpload.reason(), pending, SyncStatus.Scope.UPLOAD);
+        SyncStatus dreamSnapshot = new SyncStatus(effectiveDream.state(), effectiveDream.httpCode(),
+                effectiveDream.reason(), 0, SyncStatus.Scope.DREAM);
+        SyncStatus primary = uploadSeverity > dreamSeverity
+                ? uploadSnapshot
+                : dreamSeverity > uploadSeverity
+                ? dreamSnapshot
+                : (uploadSnapshot.httpCode() > 0 ? uploadSnapshot : dreamSnapshot);
+        return new SyncStatus(primary.state(), primary.httpCode(), primary.reason(), pending,
+                SyncStatus.Scope.BOTH, uploadSnapshot, dreamSnapshot);
+    }
+
+    private static String formatBranchBanner(SyncStatus status, boolean combined) {
+        int pending = Math.max(0, status.pendingCount());
+        String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
+        SyncStatus.Scope scope = status.scope() == null ? SyncStatus.Scope.NONE : status.scope();
+        if (scope == SyncStatus.Scope.DREAM) {
+            return switch (status.state()) {
+                case PAUSED_AUTH -> "梦游拉取已暂停：认证失败" + code + "。请更新访问令牌后保存或重试。";
+                case PAUSED_ERROR -> "梦游拉取已暂停：" + status.reason() + code + "。";
+                case RETRYING -> "梦游拉取失败：" + status.reason() + code + "。";
+                case IDLE, DISABLED -> "";
+            };
+        }
+        return switch (status.state()) {
+            case PAUSED_AUTH -> "上传已暂停：认证失败" + code + "，待上传 " + pending + " 条。请更新访问令牌后保存或重试。";
+            case PAUSED_ERROR -> "上传已暂停：" + status.reason() + code + "，待上传 " + pending + " 条。";
+            case RETRYING -> (combined ? "上传失败：" : "") + status.reason() + code + "，待上传 " + pending + " 条。";
+            case IDLE -> pending > 0 ? "待上传 " + pending + " 条记录" : "";
+            case DISABLED -> "";
+        };
+    }
+
+    static String formatSyncBanner(SyncStatus status) {
+        if (status == null || status.state() == SyncStatus.State.DISABLED) return "";
+        int pending = Math.max(0, status.pendingCount());
+        String code = status.httpCode() > 0 ? "（HTTP " + status.httpCode() + "）" : "";
+        SyncStatus.Scope scope = status.scope() == null ? SyncStatus.Scope.NONE : status.scope();
+        if (scope == SyncStatus.Scope.BOTH) {
+            SyncStatus upload = status.uploadDetail();
+            SyncStatus dream = status.dreamDetail();
+            if (upload != null && dream != null) {
+                if (upload.state() == SyncStatus.State.PAUSED_AUTH
+                        && dream.state() == SyncStatus.State.PAUSED_AUTH
+                        && upload.httpCode() == dream.httpCode()) {
+                    return "同步与梦游拉取已暂停：认证失败" + code
+                            + (pending > 0 ? "，待上传 " + pending + " 条" : "") + "。请更新访问令牌后保存或重试。";
+                }
+                int uploadSeverity = stateSeverity(upload.state());
+                int dreamSeverity = stateSeverity(dream.state());
+                boolean uploadFirst = uploadSeverity > dreamSeverity
+                        || (uploadSeverity == dreamSeverity && (upload.httpCode() > 0 || dream.httpCode() == 0));
+                SyncStatus first = uploadFirst ? upload : dream;
+                SyncStatus second = uploadFirst ? dream : upload;
+                return formatBranchBanner(first, true) + "\n" + formatBranchBanner(second, true);
+            }
+            return switch (status.state()) {
+                case PAUSED_AUTH -> "同步与梦游拉取异常：认证失败" + code
+                        + (pending > 0 ? "，待上传 " + pending + " 条" : "") + "。请更新访问令牌后保存或重试。";
+                case PAUSED_ERROR, RETRYING -> "同步与梦游拉取异常：" + status.reason() + code
+                        + (pending > 0 ? "，待上传 " + pending + " 条" : "") + "。";
+                case IDLE -> pending > 0 ? "待上传 " + pending + " 条记录" : "";
+                case DISABLED -> "";
+            };
+        }
+        return formatBranchBanner(status, false);
+    }
+
+    static String retryButtonLabel(SyncStatus status) {
+        if (status == null) return "立即重试";
+        if (status.state() == SyncStatus.State.RETRYING) return "立即重试";
+        SyncStatus.Scope scope = status.scope() == null ? SyncStatus.Scope.NONE : status.scope();
+        return switch (scope) {
+            case DREAM -> "重试拉取";
+            case BOTH -> "立即重试";
+            case UPLOAD, NONE -> "重试上传";
+        };
     }
 
     private static final int MAX_PROBE_BODY_BYTES = 16384;
@@ -260,7 +550,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             if (out.size() + read > maxBytes) return null;
             out.write(buffer, 0, read);
         }
-        return out.toString(StandardCharsets.UTF_8);
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     static VerificationResult probeConnection(Settings current) {
@@ -305,22 +595,24 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         var request = habits;
         if (!current.dream() || !request.start(SystemClock.elapsedRealtime())) return;
         new Thread(() -> {
-            try {
-                var result = DreamHabits.fetch(current, deviceId);
-                main.post(() -> finishHabits(request, result));
-            } catch (IOException | JSONException | IllegalArgumentException error) {
-                main.post(() -> finishHabits(request, null));
-            }
+            var result = DreamHabits.fetchResult(current, deviceId);
+            main.post(() -> finishHabits(request, result));
         }, "jizhu-habits").start();
     }
 
-    private void finishHabits(DreamHabits.Refresh request, DreamHabits result) {
+    private void finishHabits(DreamHabits.Refresh request, DreamHabits.FetchResult result) {
         if (request != habits) return;
-        request.finish(SystemClock.elapsedRealtime(), result);
-        if (result == null) {
-            Toast.makeText(context, "梦游拉取失败，请检查网络、服务地址和令牌", Toast.LENGTH_LONG).show();
-        } else if (habitListener != null) {
-            habitListener.accept(result);
+        request.finishResult(SystemClock.elapsedRealtime(), result);
+        if (result.ok()) {
+            updateDreamStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
+            if (habitListener != null) habitListener.accept(result.habits());
+        } else {
+            if (result.httpCode() > 0) {
+                Log.w("Jizhu", "Dream habits " + result.failure() + ": HTTP " + result.httpCode());
+            } else {
+                Log.w("Jizhu", "Dream habits " + result.failure());
+            }
+            updateDreamStatus(statusForDreamFailure(result));
         }
     }
 
@@ -433,7 +725,8 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         row.put("body", body.toString());
         storage.execute(() -> {
             try {
-                getWritableDatabase().insertOrThrow("events", null, row);
+                pendingCounter.recordInsert(current, share,
+                        () -> getWritableDatabase().insertOrThrow("events", null, row));
                 if (share) retry();
             } catch (SQLiteException error) {
                 Log.e("Jizhu", "Cannot save input event: " + error.getClass().getSimpleName());
@@ -446,38 +739,48 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     void retryNow() {
-        if (settings.uploadsEnabled()) uploads.reconfigure();
+        Settings current = settings;
+        if (current.uploadsEnabled()) uploads.reconfigure();
+        if (current.dream()) {
+            habits.resetRetry();
+            updateDreamStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
+            refreshHabits();
+        }
     }
 
     void refreshSyncStatus() {
         Settings current = settings;
         if (!current.uploadsEnabled()) {
-            publishSyncStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0));
+            updateUploadStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0, SyncStatus.Scope.NONE));
             return;
         }
         storage.execute(() -> {
             if (settings != current) return;
-            int pending = countPendingSafe(current);
-            SyncStatus prev = syncStatus;
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
+            SyncStatus prev;
+            synchronized (syncStatusLock) {
+                prev = uploadSyncStatus;
+            }
             if (prev.state() == SyncStatus.State.PAUSED_AUTH || prev.state() == SyncStatus.State.PAUSED_ERROR) {
                 if (pending == 0) {
-                    publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0));
+                    updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
                 } else {
-                    publishSyncStatus(new SyncStatus(prev.state(), prev.httpCode(), prev.reason(), pending));
+                    updateUploadStatus(new SyncStatus(prev.state(), prev.httpCode(), prev.reason(), pending, SyncStatus.Scope.UPLOAD));
                 }
             } else if (prev.state() == SyncStatus.State.RETRYING) {
                 if (pending == 0) {
-                    publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0));
+                    updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
                 } else {
-                    publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, prev.httpCode(), prev.reason(), pending));
+                    updateUploadStatus(new SyncStatus(SyncStatus.State.RETRYING, prev.httpCode(), prev.reason(), pending, SyncStatus.Scope.UPLOAD));
                 }
             } else {
-                publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", pending));
+                updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", pending,
+                        pending > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE));
             }
         });
     }
 
-    private static String pendingTypeClause(Settings current) {
+    static String pendingTypeClause(Settings current) {
         String typeClause = "";
         if (!current.enabled()) typeClause += "AND (voice=1 OR english=1) ";
         if (!current.voice()) typeClause += "AND voice=0 ";
@@ -493,66 +796,71 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
-    private int countPendingSafe(Settings current) {
+    private Integer countPendingOrNull(Settings current) {
         try {
             return countPending(getReadableDatabase(), current);
         } catch (SQLiteException error) {
-            return 0;
+            return null;
         }
     }
 
     private Result sendNext() {
         Settings current = settings;
         if (!current.uploadsEnabled()) {
-            publishSyncStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0));
+            updateUploadStatus(new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0, SyncStatus.Scope.NONE));
             return Result.IDLE;
         }
         String typeClause = pendingTypeClause(current);
         try {
             SQLiteDatabase db = getWritableDatabase();
-            String id;
-            String body;
-            boolean voice;
-            try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
-                    + typeClause + "ORDER BY occurred, rowid LIMIT 1", new String[]{current.address()})) {
-                if (!cursor.moveToFirst()) {
-                    publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0));
-                    return Result.IDLE;
+            PendingEvent next = pendingCounter.peekOrSeedEmpty(current, () -> {
+                try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
+                        + typeClause + "ORDER BY occurred, rowid LIMIT 1", new String[]{current.address()})) {
+                    if (!cursor.moveToFirst()) return null;
+                    return new PendingEvent(cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0);
                 }
-                id = cursor.getString(0);
-                body = cursor.getString(1);
-                voice = cursor.getInt(2) != 0;
+            });
+            if (next == null) {
+                updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
+                return Result.IDLE;
             }
             if (settings != current) return Result.IDLE;
-            if (voice) {
-                var bundle = new JSONObject(body);
+            if (next.voice()) {
+                var bundle = new JSONObject(next.body());
                 post(current, "/voice-sessions", bundle.getJSONObject("session"), "session_id");
                 var records = bundle.getJSONArray("events");
                 for (int i = 0; i < records.length(); ++i) {
                     if (settings != current) return Result.IDLE;
-                    post(current, "/voice-sessions/" + id + "/events", records.getJSONObject(i), "event_id");
+                    post(current, "/voice-sessions/" + next.id() + "/events", records.getJSONObject(i), "event_id");
                 }
-            } else post(current, "/events", new JSONObject(body), "event_id");
-            db.execSQL("UPDATE events SET destination=NULL WHERE id=?", new Object[]{id});
-            publishSyncStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", countPending(db, current)));
+            } else post(current, "/events", new JSONObject(next.body()), "event_id");
+            int pending = pendingCounter.markUploadedAndCount(current,
+                    () -> db.execSQL("UPDATE events SET destination=NULL WHERE id=?", new Object[]{next.id()}),
+                    () -> countPending(db, current));
+            updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", pending,
+                    pending > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE));
             return Result.SENT;
         } catch (TransientHttpException error) {
             Log.w("Jizhu", "Retrying upload: HTTP " + error.code);
-            publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, error.code, "服务端暂时不可用，将自动重试",
-                    countPendingSafe(current)));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
+            updateUploadStatus(new SyncStatus(SyncStatus.State.RETRYING, error.code, "服务端暂时不可用，将自动重试",
+                    pending, SyncStatus.Scope.UPLOAD));
             return Result.RETRY;
         } catch (IOException error) {
             Log.w("Jizhu", "Retrying upload: " + error.getClass().getSimpleName());
-            publishSyncStatus(new SyncStatus(SyncStatus.State.RETRYING, 0, "网络连接异常，将自动重试",
-                    countPendingSafe(current)));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
+            updateUploadStatus(new SyncStatus(SyncStatus.State.RETRYING, 0, "网络连接异常，将自动重试",
+                    pending, SyncStatus.Scope.UPLOAD));
             return Result.RETRY;
         } catch (HttpStatusException error) {
             Log.w("Jizhu", "Upload paused: HTTP " + error.code);
-            publishSyncStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", countPendingSafe(current)));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
+            updateUploadStatus(statusForUploadFailure(error.code, "服务端拒绝上传，请检查配置", pending));
             return Result.STOP;
         } catch (JSONException | SQLiteException | IllegalArgumentException error) {
             Log.w("Jizhu", "Upload paused: " + error.getClass().getSimpleName());
-            publishSyncStatus(statusForUploadFailure(0, "本地数据或服务回执异常", countPendingSafe(current)));
+            int pending = pendingCounter.reconcile(current, () -> countPendingOrNull(current));
+            updateUploadStatus(statusForUploadFailure(0, "本地数据或服务回执异常", pending));
             return Result.STOP;
         }
     }

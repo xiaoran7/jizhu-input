@@ -40,8 +40,8 @@ UINT queryPopupDpi(HMONITOR monitor, HWND field, HWND popup) {
     if (!fieldDpi && perMonitorAware && monitor) {
         if (HMODULE shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
             using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
-            if (auto getDpiForMonitor =
-                    reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"))) {
+            if (auto getDpiForMonitor = reinterpret_cast<GetDpiForMonitorFn>(
+                    reinterpret_cast<void*>(GetProcAddress(shcore, "GetDpiForMonitor")))) {
                 UINT dpiX = 0;
                 UINT dpiY = 0;
                 if (SUCCEEDED(getDpiForMonitor(monitor, 0, &dpiX, &dpiY))) {
@@ -509,7 +509,8 @@ void Editor::draw(bool raise) {
     // A browser or custom editor can expose a TSF caret without a Win32 caret.
     HWND field = GetFocus();
     RECT win32Caret{};
-    GUITHREADINFO info{sizeof(info)};
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
     if (GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndCaret &&
         info.rcCaret.right >= info.rcCaret.left && info.rcCaret.bottom > info.rcCaret.top) {
         win32Caret = info.rcCaret;
