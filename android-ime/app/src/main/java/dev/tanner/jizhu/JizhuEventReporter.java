@@ -260,7 +260,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             if (out.size() + read > maxBytes) return null;
             out.write(buffer, 0, read);
         }
-        return out.toString(StandardCharsets.UTF_8);
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     static VerificationResult probeConnection(Settings current) {
