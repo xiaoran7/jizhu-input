@@ -180,6 +180,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        hardwareKeys.clearPendingHardwareWindowReopen();
         if (!policy.noLearning()) JizhuEventReporter.get(this).refreshHabits();
     }
 
@@ -359,10 +360,13 @@ public final class JizhuInputMethodService extends InputMethodService {
             case CANCEL_VOICE -> cancelVoice();
             case REPLACE_DRAFT -> replaceDraft(action.text());
         }
-        if (HardwareKeyRouter.shouldRequestShowWindow(
-                action.type(), isInputViewShown(), policy.directOnly(), state.active(), !pending.isEmpty())) {
-            requestShowSelf(0);
-        }
+        hardwareKeys.requestWindowReopenIfNeeded(
+                action.type(),
+                isInputViewShown(),
+                policy.directOnly(),
+                state.active(),
+                !pending.isEmpty(),
+                () -> requestShowSelf(0));
     }
 
     private void applyKeyboardInsets(View root, WindowInsets insets) {
