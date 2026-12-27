@@ -291,14 +291,20 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (event == null) return super.onKeyDown(keyCode, null);
+        int unicodeChar = event.getUnicodeChar();
+        int metaState = event.getMetaState();
         HardwareKeyRouter.Action action = hardwareKeys.onKeyDown(
                 hardwareKeyContext(),
                 keyCode,
-                event.getUnicodeChar(),
-                event.getMetaState(),
+                unicodeChar,
+                metaState,
                 event.getRepeatCount());
         if (action.type() == HardwareKeyRouter.ActionType.PASS_THROUGH) {
-            updateAfterDigitOnPassthrough(keyCode, event.getUnicodeChar(), event.getMetaState());
+            if (showingPanel && HardwareKeyRouter.shouldDismissPanelOnPassthrough(
+                    keyCode, unicodeChar, metaState)) {
+                dismissPanel();
+            }
+            updateAfterDigitOnPassthrough(keyCode, unicodeChar, metaState);
             return super.onKeyDown(keyCode, event);
         }
         dispatchHardwareAction(action);

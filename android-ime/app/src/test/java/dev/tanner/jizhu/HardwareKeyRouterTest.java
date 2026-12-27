@@ -703,6 +703,109 @@ public class HardwareKeyRouterTest {
                 ActionType.DISMISS_PANEL, false, false, true, true));
     }
 
+    @Test public void shouldDismissPanelOnPassthroughClassifiesTypingAndControlKeys() {
+        // Printable ASCII, digits, punctuation, non-ASCII, and Shift-modified printable keys dismiss the panel.
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_A, 'a', 0));
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(
+                KeyEvent.KEYCODE_A, 'A', KeyEvent.META_SHIFT_ON));
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_5, '5', 0));
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_SLASH, '/', 0));
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_AT, '@', KeyEvent.META_SHIFT_ON));
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_UNKNOWN, 'é', 0));
+
+        // Space, Enter, Numpad Enter, Backspace, and Forward Delete dismiss the panel (including with Shift).
+        int[] editingKeyCodes = {
+                KeyEvent.KEYCODE_SPACE,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_DEL,
+                KeyEvent.KEYCODE_FORWARD_DEL
+        };
+        for (int keyCode : editingKeyCodes) {
+            assertTrue("Expected passthrough dismissal for keyCode " + keyCode,
+                    HardwareKeyRouter.shouldDismissPanelOnPassthrough(keyCode, 0, 0));
+            assertTrue("Expected passthrough dismissal with Shift for keyCode " + keyCode,
+                    HardwareKeyRouter.shouldDismissPanelOnPassthrough(keyCode, 0, KeyEvent.META_SHIFT_ON));
+        }
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_SPACE, ' ', 0));
+        assertTrue(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_ENTER, '\n', 0));
+
+        // Shortcut chords keep the panel open even on printable or editing keys.
+        int[] shortcutMetas = {
+                KeyEvent.META_CTRL_ON,
+                KeyEvent.META_ALT_ON,
+                KeyEvent.META_META_ON,
+                KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON
+        };
+        for (int meta : shortcutMetas) {
+            assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_A, 'a', meta));
+            assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_SPACE, ' ', meta));
+            assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_ENTER, '\n', meta));
+            assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_DEL, 0, meta));
+            assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_FORWARD_DEL, 0, meta));
+        }
+
+        // Pure modifier keys keep the panel open.
+        int[] modifierKeyCodes = {
+                KeyEvent.KEYCODE_SHIFT_LEFT,
+                KeyEvent.KEYCODE_SHIFT_RIGHT,
+                KeyEvent.KEYCODE_CTRL_LEFT,
+                KeyEvent.KEYCODE_CTRL_RIGHT,
+                KeyEvent.KEYCODE_ALT_LEFT,
+                KeyEvent.KEYCODE_ALT_RIGHT,
+                KeyEvent.KEYCODE_META_LEFT,
+                KeyEvent.KEYCODE_META_RIGHT,
+                KeyEvent.KEYCODE_SYM,
+                KeyEvent.KEYCODE_FUNCTION
+        };
+        for (int keyCode : modifierKeyCodes) {
+            assertFalse("Expected modifier key to keep panel open: " + keyCode,
+                    HardwareKeyRouter.shouldDismissPanelOnPassthrough(keyCode, 0, 0));
+            assertFalse("Expected shifted modifier key to keep panel open: " + keyCode,
+                    HardwareKeyRouter.shouldDismissPanelOnPassthrough(keyCode, 0, KeyEvent.META_SHIFT_ON));
+        }
+
+        // Combining accent dead keys keep the panel open until a printable character arrives.
+        assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(
+                KeyEvent.KEYCODE_GRAVE, KeyCharacterMap.COMBINING_ACCENT | '`', 0));
+        assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(
+                KeyEvent.KEYCODE_6, KeyCharacterMap.COMBINING_ACCENT | '^', KeyEvent.META_SHIFT_ON));
+
+        // Navigation keys (including Tab with control char '\t') keep the panel open.
+        int[] navKeyCodes = {
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_MOVE_HOME,
+                KeyEvent.KEYCODE_MOVE_END,
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.KEYCODE_TAB
+        };
+        for (int keyCode : navKeyCodes) {
+            assertFalse("Expected navigation key to keep panel open: " + keyCode,
+                    HardwareKeyRouter.shouldDismissPanelOnPassthrough(keyCode, 0, 0));
+        }
+        assertFalse(HardwareKeyRouter.shouldDismissPanelOnPassthrough(KeyEvent.KEYCODE_TAB, '\t', 0));
+
+        // Volume, media, Back, lock, and Escape keys keep the panel open on passthrough.
+        int[] systemKeyCodes = {
+                KeyEvent.KEYCODE_VOLUME_UP,
+                KeyEvent.KEYCODE_VOLUME_DOWN,
+                KeyEvent.KEYCODE_VOLUME_MUTE,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_NEXT,
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_CAPS_LOCK,
+                KeyEvent.KEYCODE_ESCAPE
+        };
+        for (int keyCode : systemKeyCodes) {
+            assertFalse("Expected system/media key to keep panel open: " + keyCode,
+                    HardwareKeyRouter.shouldDismissPanelOnPassthrough(keyCode, 0, 0));
+        }
+    }
+
     /** Mirrors AOSP InputMethodService.onShowInputRequested when evaluating hard-keyboard implicit requests. */
     private static boolean simulateAospSuperOnShowInputRequested(int flags, boolean configChange,
                                                                  boolean hardwareKeyboardActive,
