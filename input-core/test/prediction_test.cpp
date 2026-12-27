@@ -205,6 +205,19 @@ void testHistoryPredict() {
     assert(corr.alternative.kind == "correction");
     assert(corr.alternative.text == "机杼");
 
+    // Uppercase or non-lowercase inputs must return empty predictions (no false one-edit corrections).
+    h.remember("nihao", "你好");
+    h.remember("zhongguo", "中国");
+    h.remember("xiexie", "谢谢");
+    for (const char* rejected : {"Jizhu", "JIZHU", "JiZhu", "jizhU",
+                                 "Nihao", "NIHAO", "Zhongguo", "Xiexie", "jizhu1"}) {
+        auto emptyPred = h.predict(rejected);
+        assert(emptyPred.exact.text.empty());
+        assert(emptyPred.exact.kind.empty());
+        assert(emptyPred.alternative.text.empty());
+        assert(emptyPred.alternative.kind.empty());
+    }
+
     // Tie-breaking prefers the most recent entry with equal count.
     jizhu::History tie;
     tie.remember("ceshi", "测试A");
