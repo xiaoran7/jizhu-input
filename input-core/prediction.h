@@ -70,7 +70,8 @@ public:
     }
 
     Prediction predict(const std::string& input) const {
-        if (input.size() < 2 || input.size() > 64) return {};
+        if (input.size() < 2 || input.size() > 64 ||
+            input.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != std::string::npos) return {};
         struct EntryCount {
             std::string_view code;
             std::string_view text;
