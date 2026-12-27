@@ -231,8 +231,17 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
       }
 
       if (request.method === 'POST' && url.pathname === '/v1/input/events') {
-        const result = insertInputEvent(database, await readJson(request));
-        if (result.device_id.trim() && result.device_id.length <= 256) dream.contact(result.device_id);
+        const input = await readJson(request);
+        let result;
+        database.exec('BEGIN IMMEDIATE');
+        try {
+          result = insertInputEvent(database, input);
+          if (result.device_id.trim() && result.device_id.length <= 256) dream.contact(result.device_id);
+          database.exec('COMMIT');
+        } catch (error) {
+          database.exec('ROLLBACK');
+          throw error;
+        }
         sendCreated(response, result);
         return;
       }
