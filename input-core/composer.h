@@ -557,7 +557,7 @@ private:
                                : mixed(lower, fullPinyin);
         Prediction predicted;
         if (!englishTypo) {
-            if (!noLearning_) predicted = history.predict(raw_);
+            if (!noLearning_ && !upper) predicted = history.predict(raw_);
             if (predicted.exact.text.empty() && !extra.spelling.empty() &&
                 (extra.preferred || predicted.alternative.text.empty())) {
                 auto learned = noLearning_ ? Suggestion{} : history.predict(extra.spelling).exact;
