@@ -92,6 +92,22 @@ bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uin
     return visibleChanged && dictationPhaseVisible(phase);
 }
 
+struct QuoteParity {
+    bool double_open = false;
+    bool single_open = false;
+    constexpr bool operator==(const QuoteParity&) const noexcept = default;
+};
+
+constexpr QuoteParity applyQuoteParity(std::wstring_view text, QuoteParity parity = {}) noexcept {
+    for (wchar_t ch : text) {
+        if (ch == L'\u201C') parity.double_open = true;
+        else if (ch == L'\u201D') parity.double_open = false;
+        else if (ch == L'\u2018') parity.single_open = true;
+        else if (ch == L'\u2019') parity.single_open = false;
+    }
+    return parity;
+}
+
 struct DictationDisplayView {
     bool visible = false;
     std::wstring status;

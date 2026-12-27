@@ -1,6 +1,10 @@
 package dev.tanner.jizhu;
 
+import android.text.SpannableString;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -118,11 +122,26 @@ final class CandidateStrip {
             if (unused.getVisibility() != View.GONE) {
                 unused.setVisibility(View.GONE);
                 unused.setOnClickListener(null);
+                unused.setContentDescription(null);
             }
         }
     }
 
+    void candidate(String text, int index, int color, boolean hardwareKeyboardActive, View.OnClickListener action) {
+        CandidateLabel.Label label = CandidateLabel.candidate(text, index, hardwareKeyboardActive);
+        choice(formatLabel(label, ui.palette.secondaryTextColorFor(color)), color, label.contentDescription(), action);
+    }
+
+    void rawInput(String text, int color, boolean hardwareKeyboardActive, View.OnClickListener action) {
+        CandidateLabel.Label label = CandidateLabel.rawInput(text, hardwareKeyboardActive);
+        choice(formatLabel(label, ui.palette.secondaryTextColorFor(color)), color, label.contentDescription(), action);
+    }
+
     void choice(String text, int color, View.OnClickListener action) {
+        choice(text, color, null, action);
+    }
+
+    private void choice(CharSequence text, int color, String contentDescription, View.OnClickListener action) {
         View.OnClickListener wrapped = action == null ? null : v -> {
             if (beforeAction != null) beforeAction.run();
             action.onClick(v);
@@ -132,6 +151,7 @@ final class CandidateStrip {
             button = candidatePool.get(activeCandidates);
             button.setText(text);
             ui.setButtonColor(button, color);
+            button.setContentDescription(contentDescription);
             button.setOnClickListener(wrapped);
             button.setEnabled(true);
             if (button.getVisibility() != View.VISIBLE) button.setVisibility(View.VISIBLE);
@@ -140,6 +160,7 @@ final class CandidateStrip {
         } else {
             int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
             button = ui.imeButton(text, color, 18, candidateHeightDp, wrapped);
+            button.setContentDescription(contentDescription);
             button.setPadding(ui.dp(13), 0, ui.dp(13), 0);
             var params = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, ui.dp(candidateHeightDp));
@@ -148,6 +169,16 @@ final class CandidateStrip {
             candidatePool.add(button);
         }
         activeCandidates++;
+    }
+
+    private static CharSequence formatLabel(CandidateLabel.Label label, int hintColor) {
+        if (!label.hasHint()) return label.text();
+        SpannableString styled = new SpannableString(label.text());
+        styled.setSpan(new RelativeSizeSpan(CandidateLabel.HINT_RELATIVE_SIZE),
+                label.hintStart(), label.hintEnd(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        styled.setSpan(new ForegroundColorSpan(hintColor),
+                label.hintStart(), label.hintEnd(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return styled;
     }
 
     void setPreeditText(String text, String hint) {
