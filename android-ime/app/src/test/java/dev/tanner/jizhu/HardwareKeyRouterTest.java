@@ -607,7 +607,7 @@ public class HardwareKeyRouterTest {
         assertEquals(3, refreshCount.get());
     }
 
-    @Test public void idleEscapeDismissesOpenPanelAcrossModesAndConsumesMatchingKeyUp() {
+    @Test public void escapeDismissesOpenPanelAcrossIdleAndActiveStatesAndConsumesMatchingKeyUp() {
         HardwareKeyRouter router = new HardwareKeyRouter();
         Context directPanel = new Context(
                 DIRECT_POLICY, false, false, false, false, 0, false, false, false, false, false, true);
@@ -648,17 +648,45 @@ public class HardwareKeyRouterTest {
         assertEquals(ActionType.PASS_THROUGH,
                 router.onKeyDown(openChinese, KeyEvent.KEYCODE_ESCAPE, 0, KeyEvent.META_META_ON, 0).type());
 
-        // Active recording, pending retry, composition, and transcript keep their own Escape actions.
+        // Active recording, pending retry, composition, and transcript dismiss an open panel first,
+        // consuming the matching key-up; a follow-up Escape after the panel closes runs the active-state action.
         Context pendingPanel = new Context(
                 CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, true);
-        assertEquals(ActionType.CANCEL_VOICE,
-                router.onKeyDown(dictationRecording(true, true), KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
-        assertEquals(ActionType.RESET,
-                router.onKeyDown(pendingPanel, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
-        assertEquals(ActionType.RESET,
-                router.onKeyDown(chineseComposing(4, true), KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
-        assertEquals(ActionType.CANCEL_VOICE,
-                router.onKeyDown(dictationDraft(true, true), KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+        Context pendingClosed = new Context(
+                CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, false);
+        Context[] activeOpenContexts = {
+                dictationRecording(true, true),
+                pendingPanel,
+                chineseComposing(4, true),
+                dictationDraft(true, true)
+        };
+        Context[] activeClosedContexts = {
+                dictationRecording(true, false),
+                pendingClosed,
+                chineseComposing(4, false),
+                dictationDraft(true, false)
+        };
+        ActionType[] followUpActions = {
+                ActionType.CANCEL_VOICE,
+                ActionType.RESET,
+                ActionType.RESET,
+                ActionType.CANCEL_VOICE
+        };
+        for (int i = 0; i < activeOpenContexts.length; i++) {
+            Context openCtx = activeOpenContexts[i];
+            assertEquals(ActionType.DISMISS_PANEL,
+                    router.onKeyDown(openCtx, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+            assertEquals(ActionType.CONSUME,
+                    router.onKeyUp(openCtx, KeyEvent.KEYCODE_ESCAPE, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyUp(openCtx, KeyEvent.KEYCODE_ESCAPE, 0).type());
+
+            Context closedCtx = activeClosedContexts[i];
+            assertEquals(followUpActions[i],
+                    router.onKeyDown(closedCtx, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+            assertEquals(ActionType.CONSUME,
+                    router.onKeyUp(closedCtx, KeyEvent.KEYCODE_ESCAPE, 0).type());
+        }
 
         // Pressing Shift then Escape clears pending Shift tap so releasing Shift does not switch language.
         assertEquals(ActionType.PASS_THROUGH,
