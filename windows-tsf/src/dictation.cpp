@@ -177,7 +177,10 @@ bool Dictation::start(ITfContext* context) {
         return false;
     }
     phase_ = Phase::loading;
-    editor_.reset();
+    committed_ = false;
+    editor_.reset(0, true);
+    const auto [doubleOpen, singleOpen] = editor_.quoteParity();
+    hostQuotes_ = {doubleOpen, singleOpen};
     display();
     auto window = editor_.popup();
     if (!IsWindowVisible(window) || !SetWindowSubclass(window, onMessage, kTimer, reinterpret_cast<DWORD_PTR>(this)) ||
@@ -194,9 +197,13 @@ void Dictation::finishUtterance(bool notifyWorker) {
     if (!active()) return;
     const uint64_t activeSession = session_;
     const Phase previousPhase = phase_;
+    const bool wasCommitted = committed_;
+    const QuoteParity previousHostQuotes = hostQuotes_;
     context_ = nullptr;
     session_ = 0;
     reusedWorker_ = false;
+    committed_ = false;
+    hostQuotes_ = {};
     if (auto window = editor_.popup()) {
         KillTimer(window, kTimer);
         RemoveWindowSubclass(window, onMessage, kTimer);
@@ -209,7 +216,10 @@ void Dictation::finishUtterance(bool notifyWorker) {
     cursor_ = 0;
     retry_ = false;
     errorAction_ = voice::ErrorAction::dismiss;
-    editor_.reset();
+    if (!wasCommitted) {
+        editor_.setQuoteParity(previousHostQuotes.double_open, previousHostQuotes.single_open);
+    }
+    editor_.reset(0, true);
 }
 
 void Dictation::cancel() {
@@ -365,6 +375,9 @@ void Dictation::press(WPARAM key) {
     const bool ascii_letter = caps && !editor_.englishMode() && !editor_.composing() && key >= 'A' && key <= 'Z';
     const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing() && !editor_.englishMode();
     if (!period && !ascii_letter && editor_.accepts(key)) {
+        const QuoteParity prefixQuotes =
+            applyQuoteParity(std::wstring_view(draft_).substr(0, std::min(cursor_, draft_.size())), hostQuotes_);
+        editor_.setQuoteParity(prefixQuotes.double_open, prefixQuotes.single_open);
         editor_.press(key);
         insert = wide(editor_.commit());
     } else if (!editor_.composing()) {
@@ -421,12 +434,15 @@ void Dictation::press(WPARAM key) {
 }
 
 void Dictation::inserted() {
+    committed_ = true;
+    const QuoteParity parity = applyQuoteParity(draft_, hostQuotes_);
+    editor_.setQuoteParity(parity.double_open, parity.single_open);
+    editor_.reset(0, true);
     if (!send("commit " + std::to_string(session_) + " " + utf8(draft_) + "\n")) {
         error(L"文字已上屏，听写记录保存失败", true, voice::ErrorAction::dismiss);
         return;
     }
     phase_ = Phase::saving;
-    editor_.reset();
 }
 
 void Dictation::failed() {

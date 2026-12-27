@@ -273,6 +273,54 @@ void testPermissionDeniedSelectsPrivacySettingsAction() {
     assert(!jizhu::dictationErrorAcceptsEnter(jizhu::voice::ErrorAction::dismiss));
 }
 
+void testApplyQuoteParityTracksDraftPrefixAndHostParity() {
+    using jizhu::QuoteParity;
+    using jizhu::applyQuoteParity;
+
+    // Empty prefix keeps default closed parity or preserves initial host parity.
+    assert((applyQuoteParity(L"") == QuoteParity{false, false}));
+    assert((applyQuoteParity(L"", QuoteParity{true, false}) == QuoteParity{true, false}));
+    assert((applyQuoteParity(L"", QuoteParity{false, true}) == QuoteParity{false, true}));
+    assert((applyQuoteParity(L"", QuoteParity{true, true}) == QuoteParity{true, true}));
+
+    // Deleting an opening quote returns the prefix to closed parity.
+    std::wstring draft = L"\u201C\u4F60\u597D";  // “你好
+    assert((applyQuoteParity(draft) == QuoteParity{true, false}));
+    draft.erase(0, 1);  // delete opening “ -> 你好
+    assert((applyQuoteParity(draft) == QuoteParity{false, false}));
+
+    // Cursor moves before, inside, and after quote pairs compute prefix-only parity.
+    const std::wstring paired = L"\u524D\u201C\u4E2D\u201D\u540E";  // 前“中”后
+    assert((applyQuoteParity(std::wstring_view(paired).substr(0, 1)) == QuoteParity{false, false}));
+    assert((applyQuoteParity(std::wstring_view(paired).substr(0, 2)) == QuoteParity{true, false}));
+    assert((applyQuoteParity(std::wstring_view(paired).substr(0, 3)) == QuoteParity{true, false}));
+    assert((applyQuoteParity(std::wstring_view(paired).substr(0, 4)) == QuoteParity{false, false}));
+    assert((applyQuoteParity(paired) == QuoteParity{false, false}));
+
+    // Nested single and double quotes track independently across cursor positions.
+    const std::wstring nested = L"\u201C\u5916\u2018\u5185\u2019\u5C3E\u201D";  // “外‘内’尾”
+    assert((applyQuoteParity(std::wstring_view(nested).substr(0, 1)) == QuoteParity{true, false}));
+    assert((applyQuoteParity(std::wstring_view(nested).substr(0, 3)) == QuoteParity{true, true}));
+    assert((applyQuoteParity(std::wstring_view(nested).substr(0, 4)) == QuoteParity{true, true}));
+    assert((applyQuoteParity(std::wstring_view(nested).substr(0, 5)) == QuoteParity{true, false}));
+    assert((applyQuoteParity(nested) == QuoteParity{false, false}));
+
+    // Initial host parity carries into the draft and can be closed or reopened.
+    const QuoteParity hostDoubleOpen{true, false};
+    assert((applyQuoteParity(L"\u6B63\u6587", hostDoubleOpen) == QuoteParity{true, false}));
+    assert((applyQuoteParity(L"\u6B63\u6587\u201D", hostDoubleOpen) == QuoteParity{false, false}));
+    assert((applyQuoteParity(L"\u6B63\u6587\u201D\u201C", hostDoubleOpen) == QuoteParity{true, false}));
+
+    // Unclosed committed draft carries open parity into the host field.
+    const std::wstring unclosedDouble = L"\u4ED6\u8BF4\u201C\u4F60\u597D";  // 他说“你好
+    assert((applyQuoteParity(unclosedDouble) == QuoteParity{true, false}));
+    const std::wstring unclosedBoth = L"\u201C\u5F15\u7528\u2018\u8BCD";  // “引用‘词
+    assert((applyQuoteParity(unclosedBoth) == QuoteParity{true, true}));
+
+    // ASCII quotes do not alter Chinese smart-quote parity.
+    assert((applyQuoteParity(L"\"hello\" 'world'", QuoteParity{true, true}) == QuoteParity{true, true}));
+}
+
 }  // namespace
 
 int main() {
@@ -282,6 +330,7 @@ int main() {
     testNormalLifecycleAndDisplayViews();
     testErrorRepliesAndDraftCap();
     testPermissionDeniedSelectsPrivacySettingsAction();
+    testApplyQuoteParityTracksDraftPrefixAndHostParity();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }
