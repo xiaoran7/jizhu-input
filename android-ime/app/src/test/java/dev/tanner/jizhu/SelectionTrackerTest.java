@@ -226,4 +226,130 @@ public class SelectionTrackerTest {
         assertEquals(0, SelectionTracker.previousGraphemeStart("abc", -2));
         assertEquals(1, SelectionTracker.previousGraphemeStart(surrogate, 99));
     }
+
+    @Test public void endsWithDigitChecksTrailingCharacterSafely() {
+        assertTrue(SelectionTracker.endsWithDigit("1"));
+        assertTrue(SelectionTracker.endsWithDigit("12"));
+        assertTrue(SelectionTracker.endsWithDigit("中0"));
+        assertFalse(SelectionTracker.endsWithDigit("1a"));
+        assertFalse(SelectionTracker.endsWithDigit("中"));
+        assertFalse(SelectionTracker.endsWithDigit("1\uD83D\uDE00"));
+        assertFalse(SelectionTracker.endsWithDigit(""));
+        assertFalse(SelectionTracker.endsWithDigit(null));
+    }
+
+    @Test public void hasDigitBeforeLastGraphemeHandlesDigitsNonDigitsAndMultiUnitGraphemes() {
+        // Deleting the second digit leaves a preceding digit.
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme("12"));
+
+        // Deleting the only digit or a digit preceded by non-digit clears decimal state.
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("1"));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("中1"));
+
+        // Deleting a multi-code-unit emoji or combining cluster after a digit keeps decimal state.
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme("1\uD83D\uDE00"));
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme(
+                "1\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66"));
+        assertTrue(SelectionTracker.hasDigitBeforeLastGrapheme("1e\u0301"));
+
+        // Single-grapheme combining cluster, empty, or null cursor text falls back to false.
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("1\u0301"));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme("\uD83D\uDE00"));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme(""));
+        assertFalse(SelectionTracker.hasDigitBeforeLastGrapheme(null));
+    }
+
+    @Test public void decimalPeriodStateRestoresAndClearsOnIdleBackspaceAndSelectionSync() {
+        // 1， -> 1: second commit clears afterDigit, soft backspace restores it to true.
+        var state = new SelectionTracker.DecimalPeriodState();
+        assertTrue(state.onCommit(true, "1", false));
+        assertTrue(state.isAfterDigit());
+        assertTrue(state.onCommit(true, "，", false));
+        assertFalse(state.isAfterDigit());
+        assertTrue(state.onIdleBackspace(true, () -> "1，"));
+        assertTrue(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(true, () -> "1", false));
+        assertTrue(state.isAfterDigit());
+
+        // 12 -> 1: remains true across backspace and own selection callback.
+        assertFalse(state.onCommit(true, "2", false));
+        assertTrue(state.isAfterDigit());
+        assertFalse(state.onIdleBackspace(true, () -> "12"));
+        assertTrue(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(true, () -> "1", false));
+        assertTrue(state.isAfterDigit());
+
+        // 1 -> empty: clears afterDigit to false.
+        assertTrue(state.onIdleBackspace(true, () -> "1"));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(true, () -> "", false));
+        assertFalse(state.isAfterDigit());
+
+        // Rapid multi-backspace (1，。 -> 1， -> 1) reconciles on the final own selection update.
+        assertTrue(state.onCommit(true, "1", false));
+        assertTrue(state.onCommit(true, "，", false));
+        assertFalse(state.onCommit(true, "。", false));
+        assertFalse(state.onIdleBackspace(true, () -> "1，。"));
+        assertFalse(state.onIdleBackspace(true, () -> "1，。"));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(true, () -> "，", true));
+        assertFalse(state.isAfterDigit());
+        assertTrue(state.onOwnSelectionUpdate(true, () -> "1", false));
+        assertTrue(state.isAfterDigit());
+
+        // Normal commit clears pending backspace sync so subsequent selection updates do not read context.
+        int[] reads = {0};
+        assertTrue(state.onCommit(true, "好", false));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(true, () -> {
+            reads[0]++;
+            return "1";
+        }, false));
+        assertEquals(0, reads[0]);
+
+        // Selection-replacing empty commit (deleting selected "，" after "1") syncs on own selection update.
+        assertFalse(state.onCommit(true, "", true));
+        assertTrue(state.onOwnSelectionUpdate(true, () -> "1", false));
+        assertTrue(state.isAfterDigit());
+
+        // Enter clears afterDigit and pending backspace sync.
+        assertTrue(state.onEnter());
+        assertFalse(state.isAfterDigit());
+    }
+
+    @Test public void decimalPeriodStateHandlesUnavailableReadsAndSkipsContextReadWhenDisallowed() {
+        // Reading unavailable (null) fails closed from true -> false and stays false from false.
+        var unavailable = new SelectionTracker.DecimalPeriodState();
+        assertTrue(unavailable.onCommit(true, "1", false));
+        assertTrue(unavailable.onIdleBackspace(true, () -> null));
+        assertFalse(unavailable.isAfterDigit());
+        assertFalse(unavailable.onOwnSelectionUpdate(true, () -> null, false));
+        assertFalse(unavailable.isAfterDigit());
+
+        assertFalse(unavailable.onCommit(true, "，", false));
+        assertFalse(unavailable.onIdleBackspace(true, () -> null));
+        assertFalse(unavailable.isAfterDigit());
+        assertFalse(unavailable.onOwnSelectionUpdate(true, () -> null, false));
+        assertFalse(unavailable.isAfterDigit());
+
+        // Direct-input or sensitive (noLearning) fields never invoke the context reader.
+        int[] reads = {0};
+        var sensitive = new SelectionTracker.DecimalPeriodState();
+        assertTrue(sensitive.onCommit(true, "1", false));
+        assertTrue(sensitive.onIdleBackspace(false, () -> {
+            reads[0]++;
+            return "12";
+        }));
+        assertFalse(sensitive.isAfterDigit());
+        assertFalse(sensitive.onOwnSelectionUpdate(false, () -> {
+            reads[0]++;
+            return "1";
+        }, false));
+        assertFalse(sensitive.onIdleBackspace(false, () -> {
+            reads[0]++;
+            return "1，";
+        }));
+        assertFalse(sensitive.isAfterDigit());
+        assertEquals(0, reads[0]);
+    }
 }

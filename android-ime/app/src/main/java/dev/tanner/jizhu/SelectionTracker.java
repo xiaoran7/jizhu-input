@@ -4,12 +4,13 @@ import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /** Tracks editor selection across self-initiated commits, enters, and backspaces. */
 final class SelectionTracker {
     static final int MAX_PENDING = 16;
     static final long PENDING_TTL_MS = 1500L;
-    private static final int KEY_BACKSPACE_MAX = 16;
+    static final int KEY_BACKSPACE_MAX = 16;
 
     private record Op(int minDelta, int maxDelta, long timeMs) {}
 
@@ -43,6 +44,10 @@ final class SelectionTracker {
         return hasSelection;
     }
 
+    boolean hasPending() {
+        return !pending.isEmpty();
+    }
+
     void onCommit(int length) {
         boolean replacing = hasSelection;
         hasSelection = false;
@@ -69,6 +74,79 @@ final class SelectionTracker {
         iterator.setText(text.toString());
         int prev = iterator.preceding(clamped);
         return prev == BreakIterator.DONE ? 0 : prev;
+    }
+
+    static boolean endsWithDigit(CharSequence text) {
+        return text != null && text.length() > 0 && Character.isDigit(text.charAt(text.length() - 1));
+    }
+
+    static boolean hasDigitBeforeLastGrapheme(CharSequence text) {
+        if (text == null || text.length() == 0) return false;
+        int beforeLast = previousGraphemeStart(text, text.length());
+        return beforeLast > 0 && Character.isDigit(text.charAt(beforeLast - 1));
+    }
+
+    /** Tracks decimal-period state across commits, enters, and idle soft backspaces. */
+    static final class DecimalPeriodState {
+        private boolean afterDigit;
+        private boolean pendingBackspaceSync;
+
+        boolean isAfterDigit() {
+            return afterDigit;
+        }
+
+        void reset() {
+            afterDigit = false;
+            pendingBackspaceSync = false;
+        }
+
+        boolean onCommit(boolean chinese, CharSequence text, boolean syncSelectionUpdate) {
+            pendingBackspaceSync = syncSelectionUpdate;
+            return setAfterDigit(chinese && endsWithDigit(text));
+        }
+
+        boolean onPassthrough(boolean digit) {
+            pendingBackspaceSync = false;
+            return setAfterDigit(digit);
+        }
+
+        boolean onEnter() {
+            pendingBackspaceSync = false;
+            return setAfterDigit(false);
+        }
+
+        boolean onIdleBackspace(boolean allowContextRead, Supplier<CharSequence> textBeforeCursor) {
+            if (!allowContextRead) {
+                pendingBackspaceSync = false;
+                return setAfterDigit(false);
+            }
+            pendingBackspaceSync = true;
+            CharSequence before = textBeforeCursor == null ? null : textBeforeCursor.get();
+            return setAfterDigit(hasDigitBeforeLastGrapheme(before));
+        }
+
+        boolean onOwnSelectionUpdate(boolean allowContextRead, Supplier<CharSequence> textBeforeCursor,
+                                     boolean hasPendingSelectionOps) {
+            if (!pendingBackspaceSync) {
+                return false;
+            }
+            if (!allowContextRead) {
+                pendingBackspaceSync = false;
+                return false;
+            }
+            pendingBackspaceSync = hasPendingSelectionOps;
+            CharSequence before = textBeforeCursor == null ? null : textBeforeCursor.get();
+            if (before == null) {
+                return false;
+            }
+            return setAfterDigit(endsWithDigit(before));
+        }
+
+        private boolean setAfterDigit(boolean value) {
+            if (afterDigit == value) return false;
+            afterDigit = value;
+            return true;
+        }
     }
 
     boolean onUpdateSelection(int oldStart, int oldEnd, int start, int end) {
