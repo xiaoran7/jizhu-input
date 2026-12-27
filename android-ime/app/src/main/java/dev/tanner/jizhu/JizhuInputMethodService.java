@@ -69,7 +69,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private Button numericEnterKey;
     private final SelectionTracker selection = new SelectionTracker();
     private boolean latin;
-    private boolean afterDigit;
+    private final SelectionTracker.DecimalPeriodState decimalPeriod = new SelectionTracker.DecimalPeriodState();
     private Rime.State state = Rime.IDLE;
     private String engineVersion;
     private boolean rimeBlocked;
@@ -198,7 +198,18 @@ public final class JizhuInputMethodService extends InputMethodService {
         super.onUpdateSelection(oldStart, oldEnd, start, end, candidatesStart, candidatesEnd);
         if (start == oldStart && end == oldEnd) return;
         boolean ownEdit = selection.onUpdateSelection(oldStart, oldEnd, start, end);
-        if (!policy.directOnly() && !ownEdit) cancelVoice();
+        if (!policy.directOnly() && !ownEdit) {
+            cancelVoice();
+        } else if (ownEdit && start == end) {
+            boolean allowRead = canReadIdleChineseContext();
+            var connection = allowRead ? getCurrentInputConnection() : null;
+            if (decimalPeriod.onOwnSelectionUpdate(
+                    allowRead,
+                    connection == null ? null : () -> connection.getTextBeforeCursor(1, 0),
+                    selection.hasPending())) {
+                updateControls();
+            }
+        }
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
@@ -240,7 +251,8 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void reset() {
         cancelKeyInteractions();
-        latin = afterDigit = false;
+        latin = false;
+        decimalPeriod.reset();
         dictation.clearError();
         hardwareKeys.resetQuotes();
         boolean wasBlocked = rimeBlocked;
@@ -320,7 +332,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 !pending.isEmpty(),
                 state.words().length,
                 chineseMarks(),
-                afterDigit,
+                decimalPeriod.isAfterDigit(),
                 recording != null,
                 transcript != null,
                 listening,
@@ -337,10 +349,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 || keyCode == KeyEvent.KEYCODE_ENTER
                 || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
                 || keyCode == KeyEvent.KEYCODE_DEL) {
-            if (afterDigit != digit) {
-                afterDigit = digit;
-                updateControls();
-            }
+            if (decimalPeriod.onPassthrough(digit)) updateControls();
         }
     }
 
@@ -534,6 +543,16 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private boolean chinese() { return fieldChinese && !policy.directOnly() && !rimeBlocked; }
+
+    private boolean canReadIdleChineseContext() {
+        return chinese()
+                && !policy.noLearning()
+                && !passwordField
+                && !state.active()
+                && pending.isEmpty()
+                && recording == null
+                && transcript == null;
+    }
 
     private void initKeys() {
         letterRows = ui.column();
@@ -1006,7 +1025,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         syncEnterKey(numericEnterKey, action);
         boolean fullWidth = chineseMarks();
         comma.setText(fullWidth ? "，" : ",");
-        boolean decimal = afterDigit && !state.active() && pending.isEmpty();
+        boolean decimal = decimalPeriod.isAfterDigit() && !state.active() && pending.isEmpty();
         period.setText(fullWidth && !decimal ? "。" : ".");
     }
 
@@ -1064,16 +1083,17 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private boolean commit(String text) {
+        boolean replacingSelection = false;
         if (transcript != null) {
             replaceDraft(text);
         } else {
             var connection = getCurrentInputConnection();
             if (connection == null || !connection.commitText(text, 1)) return false;
+            replacingSelection = selection.hasSelection();
             selection.onCommit(text.length());
         }
-        boolean digit = chinese() && !text.isEmpty() && Character.isDigit(text.charAt(text.length() - 1));
-        if (afterDigit != digit) {
-            afterDigit = digit;
+        if (decimalPeriod.onCommit(chinese(), text,
+                replacingSelection && text.isEmpty() && canReadIdleChineseContext())) {
             updateControls();
         }
         return true;
@@ -1101,6 +1121,12 @@ public final class JizhuInputMethodService extends InputMethodService {
             if (connection == null) return;
             if (selection.hasSelection()) commit("");
             else {
+                boolean allowRead = canReadIdleChineseContext();
+                if (decimalPeriod.onIdleBackspace(
+                        allowRead,
+                        () -> connection.getTextBeforeCursor(SelectionTracker.KEY_BACKSPACE_MAX, 0))) {
+                    updateControls();
+                }
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL);
                 selection.onKeyBackspace();
             }
@@ -1119,12 +1145,14 @@ public final class JizhuInputMethodService extends InputMethodService {
             case CONFIRM_VOICE -> confirmVoice();
             case NEWLINE_KEY -> sendEnterKey();
             case EDITOR_ACTION -> {
+                if (decimalPeriod.onEnter()) updateControls();
                 if (!sendDefaultEditorAction(true)) sendEnterKey();
             }
         }
     }
 
     private void sendEnterKey() {
+        if (decimalPeriod.onEnter()) updateControls();
         sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
         selection.onEnter();
     }
