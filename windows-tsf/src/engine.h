@@ -9,6 +9,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include "composer.h"
 #include "ledger_buffer.h"
 #include "popup_theme.h"
@@ -72,6 +73,11 @@ public:
     bool press(WPARAM key);
     void toggleLanguage();
     bool englishMode() const { return engine_->englishMode(); }
+    std::pair<bool, bool> quoteParity() const { return {double_quote_open_, single_quote_open_}; }
+    void setQuoteParity(bool double_open, bool single_open) {
+        double_quote_open_ = double_open;
+        single_quote_open_ = single_open;
+    }
     std::function<void(WPARAM)> click;
     std::function<bool()> focused;
     RECT caret{};
