@@ -416,8 +416,10 @@ private:
         change_context(context);
         if (!context) return S_OK;
         if (!shift) clear_shift_tap();
-        const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
-        const bool other_modifier = (GetKeyState(VK_MENU) | GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000;
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        const bool win = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
+        const bool other_modifier = alt || win;
         if (shift) {
             const bool composing = editor_->preediting();
             const bool mouse_button = (GetKeyState(VK_LBUTTON) | GetKeyState(VK_RBUTTON) |
@@ -479,8 +481,15 @@ private:
         }
         if (is_passthrough_key(key)) return S_OK;
         if (ctrl || other_modifier) {
-            const bool ctrl_key = key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL;
-            const bool keep_quotes = ctrl && !other_modifier && (ctrl_key || key == 'V');
+            static_assert(jizhu::isCtrlOrAltVirtualKey(VK_CONTROL) &&
+                          jizhu::isCtrlOrAltVirtualKey(VK_LCONTROL) &&
+                          jizhu::isCtrlOrAltVirtualKey(VK_RCONTROL) &&
+                          jizhu::isCtrlOrAltVirtualKey(VK_MENU) &&
+                          jizhu::isCtrlOrAltVirtualKey(VK_LMENU) &&
+                          jizhu::isCtrlOrAltVirtualKey(VK_RMENU) &&
+                          !jizhu::isCtrlOrAltVirtualKey(VK_LWIN) &&
+                          !jizhu::isCtrlOrAltVirtualKey(VK_RWIN));
+            const bool keep_quotes = jizhu::modifierKeydownPreservesQuotes(key, ctrl, alt, win);
             editor_->reset(0, keep_quotes);
             return S_OK;
         }

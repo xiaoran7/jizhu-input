@@ -108,6 +108,17 @@ constexpr QuoteParity applyQuoteParity(std::wstring_view text, QuoteParity parit
     return parity;
 }
 
+constexpr bool isCtrlOrAltVirtualKey(std::uint64_t key) noexcept {
+    return key == 0x11u || key == 0xA2u || key == 0xA3u ||  // VK_CONTROL, VK_LCONTROL, VK_RCONTROL
+           key == 0x12u || key == 0xA4u || key == 0xA5u;    // VK_MENU, VK_LMENU, VK_RMENU
+}
+
+constexpr bool modifierKeydownPreservesQuotes(std::uint64_t key, bool ctrl, bool alt, bool win) noexcept {
+    if (win) return false;
+    if (ctrl && !alt && key == static_cast<std::uint64_t>('V')) return true;
+    return (ctrl || alt) && isCtrlOrAltVirtualKey(key);
+}
+
 struct DictationDisplayView {
     bool visible = false;
     std::wstring status;
