@@ -17,6 +17,7 @@ async function createTestServer(token, summarize) {
   return {
     port: address.port,
     baseUrl: `http://127.0.0.1:${address.port}`,
+    database,
     close: () => new Promise((resolve) => server.close(() => {
       closeDatabase(database);
       resolve();
@@ -1164,4 +1165,106 @@ test('manage.css meets WCAG 2.2 SC 1.4.11 contrast for switches, token input, fo
   assert.equal(fcSwitch.get('border'), '1px solid ButtonText');
   assert.equal(fcThumb.get('background'), 'ButtonText');
   assert.equal(fcThumbChecked.get('background'), 'SelectedItem');
+});
+
+test('POST /v1/input/events commits input_events and habit_devices atomically, preserves idempotent contact, rolls back 409, and skips long device_id', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+  const { database } = server;
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+
+  // 1. Successful ingest commits both input_events (with rollup) and habit_devices together
+  const eventInput = {
+    event_id: 'tx-event-01',
+    event_type: 'candidate_accepted',
+    device_id: 'tx-dev-01',
+    occurred_at_ms: baseMs,
+    payload: { input: 'jizhu', candidate: '机杼', kind: 'completion' }
+  };
+  const created = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify(eventInput)
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.event_id, 'tx-event-01');
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM input_events WHERE event_id = ?').get('tx-event-01').count, 1);
+  const deviceAfterCreate = database.prepare('SELECT device_id, last_seen_ms, enabled FROM habit_devices WHERE device_id = ?').get('tx-dev-01');
+  assert.ok(deviceAfterCreate);
+  assert.equal(deviceAfterCreate.enabled, 1);
+  assert.equal(database.prepare('SELECT event_count FROM input_daily_rollups WHERE day_key = ?').get(Math.floor(baseMs / 86_400_000)).event_count, 1);
+
+  // 2. Idempotent duplicate returns 200 and still runs dream.contact to refresh last_seen_ms
+  database.prepare('UPDATE habit_devices SET last_seen_ms = 1 WHERE device_id = ?').run('tx-dev-01');
+  const retry = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify(eventInput)
+  });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.event_id, 'tx-event-01');
+  const deviceAfterRetry = database.prepare('SELECT last_seen_ms FROM habit_devices WHERE device_id = ?').get('tx-dev-01');
+  assert.ok(deviceAfterRetry.last_seen_ms > 1, 'expected idempotent retry to still call dream.contact');
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM input_events WHERE event_id = ?').get('tx-event-01').count, 1);
+
+  // 3. Conflicting event (409) rolls back cleanly without updating habit_devices or leaving an open transaction
+  database.prepare('UPDATE habit_devices SET last_seen_ms = 1 WHERE device_id = ?').run('tx-dev-01');
+  const conflictRes = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify({ ...eventInput, payload: { input: 'jizhu', candidate: '灵犀' } })
+  });
+  assert.equal(conflictRes.status, 409);
+  assert.equal(database.prepare('SELECT last_seen_ms FROM habit_devices WHERE device_id = ?').get('tx-dev-01').last_seen_ms, 1);
+
+  // 4. Atomicity: failure in habit_devices rolls back the input_events insert and daily rollup trigger
+  database.exec(`
+    CREATE TRIGGER fail_habit_devices_insert
+    BEFORE INSERT ON habit_devices
+    WHEN NEW.device_id = 'tx-dev-atomic-fail'
+    BEGIN
+      SELECT RAISE(ABORT, 'simulated habit_devices failure');
+    END;
+  `);
+  const failedAtomic = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'tx-event-atomic-fail',
+      event_type: 'candidate_accepted',
+      device_id: 'tx-dev-atomic-fail',
+      occurred_at_ms: baseMs + 1000,
+      payload: { input: 'jizhu', candidate: '机杼' }
+    })
+  });
+  assert.equal(failedAtomic.status, 500);
+  assert.equal(database.prepare('SELECT 1 FROM input_events WHERE event_id = ?').get('tx-event-atomic-fail'), undefined);
+  assert.equal(database.prepare('SELECT 1 FROM habit_devices WHERE device_id = ?').get('tx-dev-atomic-fail'), undefined);
+  assert.equal(database.prepare('SELECT event_count FROM input_daily_rollups WHERE day_key = ?').get(Math.floor(baseMs / 86_400_000)).event_count, 1);
+
+  // 5. device_id with length > 256 (or whitespace-only) persists input_events while skipping dream.contact
+  const longDeviceId = 'd'.repeat(257);
+  const longDeviceRes = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'tx-event-long-device',
+      event_type: 'candidate_accepted',
+      device_id: longDeviceId,
+      occurred_at_ms: baseMs + 2000,
+      payload: { input: 'jizhu', candidate: '机杼' }
+    })
+  });
+  assert.equal(longDeviceRes.status, 201);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM input_events WHERE event_id = ?').get('tx-event-long-device').count, 1);
+  assert.equal(database.prepare('SELECT 1 FROM habit_devices WHERE device_id = ?').get(longDeviceId), undefined);
+
+  const blankDeviceRes = await requestJson(server.baseUrl, '/v1/input/events', {
+    method: 'POST',
+    body: JSON.stringify({
+      event_id: 'tx-event-blank-device',
+      event_type: 'candidate_accepted',
+      device_id: '   ',
+      occurred_at_ms: baseMs + 3000,
+      payload: { input: 'jizhu', candidate: '机杼' }
+    })
+  });
+  assert.equal(blankDeviceRes.status, 201);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM input_events WHERE event_id = ?').get('tx-event-blank-device').count, 1);
+  assert.equal(database.prepare('SELECT 1 FROM habit_devices WHERE device_id = ?').get('   '), undefined);
 });
