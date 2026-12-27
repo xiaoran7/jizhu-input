@@ -346,6 +346,11 @@ private:
         // 1. Exact prefix matches from personal habits and priority completions.
         offerPriority(false);
         if (choices_.size() == pageSize) return;
+        // 1b. Missing-apostrophe contractions from personal habits and priority completions.
+        if (!hasApostrophe && lower.size() >= 3) {
+            offerPriority(true, true);
+            if (choices_.size() == pageSize) return;
+        }
         // 2. Exact prefix matches from the common-frequency tier of englishByFirst.
         if (!hasApostrophe) {
             scan(commonFirst, false, false);
@@ -353,12 +358,13 @@ private:
         }
         // 3. Single-edit typo corrections from personal habits and priority completions.
         if (!exactKnown && lower.size() >= 3) {
-            const bool knownTail = !hasApostrophe && inTailTop90(lower);
-            if (knownTail) exactKnown = true;
-            // Top-90% tailFirst words suppress arbitrary 1-edit typos (e.g. patch -> watch),
-            // but still allow missing-apostrophe contraction corrections (e.g. isnt -> isn't).
-            offerPriority(true, knownTail);
-            if (choices_.size() == pageSize) return;
+            // Top-90% tailFirst words suppress arbitrary 1-edit typos (e.g. patch -> watch);
+            // missing-apostrophe contractions were already offered in Step 1b.
+            if (!hasApostrophe && inTailTop90(lower)) exactKnown = true;
+            else {
+                offerPriority(true, false);
+                if (choices_.size() == pageSize) return;
+            }
         }
         if (hasApostrophe) return;
         // 4. Exact prefix matches from the remaining tail slice of englishByFirst.
@@ -430,15 +436,16 @@ private:
             return left + raw_.substr(start, length) + right;
         };
         constexpr auto capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        const auto start = raw_.find_first_of(capitals);
-        if (start != std::string::npos) {
-            auto end = std::min(raw_.find_first_not_of(capitals, start), raw_.size());
-            auto length = end - start;
+        for (size_t pos = raw_.find_first_of(capitals); pos != std::string::npos;
+             pos = raw_.find_first_of(capitals, pos)) {
+            const auto end = std::min(raw_.find_first_not_of(capitals, pos), raw_.size());
+            const auto length = end - pos;
             if (length >= 2 && length < raw_.size()) {
-                if (english(lower.substr(0, start)) || english(lower.substr(end))) return {};
-                auto result = join(start, length);
+                if (english(lower.substr(0, pos)) || english(lower.substr(end))) return {};
+                auto result = join(pos, length);
                 if (!result.empty()) return result;
             }
+            pos = end;
         }
         for (size_t n = lower.size() - 1; n >= 2; --n) {
             for (bool front : {true, false}) {

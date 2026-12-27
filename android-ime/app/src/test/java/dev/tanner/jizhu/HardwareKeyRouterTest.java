@@ -21,23 +21,43 @@ public class HardwareKeyRouterTest {
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
 
     private static Context chineseIdle() {
-        return new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, false, false, false);
+        return chineseIdle(false);
+    }
+
+    private static Context chineseIdle(boolean showingPanel) {
+        return new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, false, false, false, showingPanel);
     }
 
     private static Context chineseComposing(int candidateCount) {
-        return new Context(CHINESE_POLICY, true, false, true, false, candidateCount, true, false, false, false, false);
+        return chineseComposing(candidateCount, false);
+    }
+
+    private static Context chineseComposing(int candidateCount, boolean showingPanel) {
+        return new Context(CHINESE_POLICY, true, false, true, false, candidateCount, true, false, false, false, false, showingPanel);
     }
 
     private static Context englishIdle() {
-        return new Context(CHINESE_POLICY, false, false, false, false, 0, false, false, false, false, false);
+        return englishIdle(false);
+    }
+
+    private static Context englishIdle(boolean showingPanel) {
+        return new Context(CHINESE_POLICY, false, false, false, false, 0, false, false, false, false, false, showingPanel);
     }
 
     private static Context dictationDraft(boolean chinese) {
-        return new Context(CHINESE_POLICY, chinese, false, false, false, 0, chinese, false, false, true, false);
+        return dictationDraft(chinese, false);
+    }
+
+    private static Context dictationDraft(boolean chinese, boolean showingPanel) {
+        return new Context(CHINESE_POLICY, chinese, false, false, false, 0, chinese, false, false, true, false, showingPanel);
     }
 
     private static Context dictationRecording(boolean listening) {
-        return new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, true, false, listening);
+        return dictationRecording(listening, false);
+    }
+
+    private static Context dictationRecording(boolean listening, boolean showingPanel) {
+        return new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, true, false, listening, showingPanel);
     }
 
     @Test public void chineseCompositionRoutesLettersCandidatesPagingCaretAndCommits() {
@@ -137,7 +157,7 @@ public class HardwareKeyRouterTest {
 
         // Decimal point after digit passes through in idle Chinese mode.
         Context afterDigit = new Context(
-                CHINESE_POLICY, true, false, false, false, 0, true, true, false, false, false);
+                CHINESE_POLICY, true, false, false, false, 0, true, true, false, false, false, false);
         assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(afterDigit, KeyEvent.KEYCODE_PERIOD, '.', 0, 0).type());
 
         // Shift+1 during composition emits '！' instead of selecting candidate 1.
@@ -239,8 +259,8 @@ public class HardwareKeyRouterTest {
 
     @Test public void directOnlyAndRimeBlockedPassThroughAllKeys() {
         HardwareKeyRouter router = new HardwareKeyRouter();
-        Context direct = new Context(DIRECT_POLICY, false, false, false, false, 0, false, false, false, false, false);
-        Context blocked = new Context(CHINESE_POLICY, false, true, false, false, 0, false, false, false, false, false);
+        Context direct = new Context(DIRECT_POLICY, false, false, false, false, 0, false, false, false, false, false, false);
+        Context blocked = new Context(CHINESE_POLICY, false, true, false, false, 0, false, false, false, false, false, false);
 
         for (Context ctx : new Context[]{direct, blocked}) {
             assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(ctx, KeyEvent.KEYCODE_A, 'a', 0, 0).type());
@@ -295,7 +315,7 @@ public class HardwareKeyRouterTest {
 
     @Test public void pendingRetryAndResetClearTrackedKeyUpState() {
         HardwareKeyRouter router = new HardwareKeyRouter();
-        Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false);
+        Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, false);
 
         assertEquals(ActionType.FLUSH_RAW, router.onKeyDown(pending, KeyEvent.KEYCODE_ENTER, '\n', 0, 0).type());
         assertEquals(ActionType.PRESS_SPACE, router.onKeyDown(pending, KeyEvent.KEYCODE_SPACE, ' ', 0, 0).type());
@@ -433,10 +453,11 @@ public class HardwareKeyRouterTest {
         assertFalse(HardwareKeyRouter.shouldRequestShowWindow(
                 ActionType.SWITCH_LANGUAGE, false, true, false, false));
 
-        // PASS_THROUGH, CONSUME, RESET, dictation actions, and null never request show.
+        // PASS_THROUGH, CONSUME, DISMISS_PANEL, RESET, dictation actions, and null never request show.
         ActionType[] neverReopenActions = {
                 ActionType.PASS_THROUGH,
                 ActionType.CONSUME,
+                ActionType.DISMISS_PANEL,
                 ActionType.RESET,
                 ActionType.FINISH_RECORDING,
                 ActionType.CONFIRM_VOICE,
@@ -508,7 +529,7 @@ public class HardwareKeyRouterTest {
         assertFalse(router.isSoftKeyboardRequested());
 
         // 3. User types Pinyin ("n", then rapidly "i" before IPC callback arrives) on physical keyboard.
-        Context idleChinese = new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, false, false, false);
+        Context idleChinese = new Context(CHINESE_POLICY, true, false, false, false, 0, true, false, false, false, false, false);
         Action firstLetter = router.onKeyDown(idleChinese, KeyEvent.KEYCODE_N, 'n', 0, 0);
         assertEquals(ActionType.STEP, firstLetter.type());
         assertTrue(router.requestWindowReopenIfNeeded(
@@ -517,7 +538,7 @@ public class HardwareKeyRouterTest {
         assertTrue(router.isPendingHardwareWindowReopen());
 
         // Second rapid keystroke while reopen is in flight must not enqueue a duplicate requestShowSelf(0).
-        Context composingChinese = new Context(CHINESE_POLICY, true, false, true, false, 5, true, false, false, false, false);
+        Context composingChinese = new Context(CHINESE_POLICY, true, false, true, false, 5, true, false, false, false, false, false);
         Action secondLetter = router.onKeyDown(composingChinese, KeyEvent.KEYCODE_I, 'i', 0, 0);
         assertEquals(ActionType.STEP, secondLetter.type());
         assertFalse(router.requestWindowReopenIfNeeded(
@@ -584,6 +605,102 @@ public class HardwareKeyRouterTest {
         assertFalse(router.isPendingHardwareWindowReopen());
         assertTrue(router.isSoftKeyboardRequested());
         assertEquals(3, refreshCount.get());
+    }
+
+    @Test public void idleEscapeDismissesOpenPanelAcrossModesAndConsumesMatchingKeyUp() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context directPanel = new Context(
+                DIRECT_POLICY, false, false, false, false, 0, false, false, false, false, false, true);
+        Context blockedPanel = new Context(
+                CHINESE_POLICY, false, true, false, false, 0, false, false, false, false, false, true);
+
+        Context[] panelIdleContexts = {
+                chineseIdle(true),
+                englishIdle(true),
+                directPanel,
+                blockedPanel
+        };
+        for (Context ctx : panelIdleContexts) {
+            Action down = router.onKeyDown(ctx, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0);
+            assertEquals(ActionType.DISMISS_PANEL, down.type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(ctx, KeyEvent.KEYCODE_ESCAPE, 0).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(ctx, KeyEvent.KEYCODE_ESCAPE, 0).type());
+        }
+
+        // Idle Escape passes through when the panel is closed.
+        Context[] closedIdleContexts = {
+                chineseIdle(false),
+                englishIdle(false),
+                new Context(DIRECT_POLICY, false, false, false, false, 0, false, false, false, false, false, false),
+                new Context(CHINESE_POLICY, false, true, false, false, 0, false, false, false, false, false, false)
+        };
+        for (Context ctx : closedIdleContexts) {
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyDown(ctx, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(ctx, KeyEvent.KEYCODE_ESCAPE, 0).type());
+        }
+
+        // Shortcut modifiers ahead of Escape still pass through even while the panel is open.
+        Context openChinese = chineseIdle(true);
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(openChinese, KeyEvent.KEYCODE_ESCAPE, 0, KeyEvent.META_CTRL_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(openChinese, KeyEvent.KEYCODE_ESCAPE, 0, KeyEvent.META_ALT_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(openChinese, KeyEvent.KEYCODE_ESCAPE, 0, KeyEvent.META_META_ON, 0).type());
+
+        // Active recording, pending retry, composition, and transcript keep their own Escape actions.
+        Context pendingPanel = new Context(
+                CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, true);
+        assertEquals(ActionType.CANCEL_VOICE,
+                router.onKeyDown(dictationRecording(true, true), KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+        assertEquals(ActionType.RESET,
+                router.onKeyDown(pendingPanel, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+        assertEquals(ActionType.RESET,
+                router.onKeyDown(chineseComposing(4, true), KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+        assertEquals(ActionType.CANCEL_VOICE,
+                router.onKeyDown(dictationDraft(true, true), KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+
+        // Pressing Shift then Escape clears pending Shift tap so releasing Shift does not switch language.
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(openChinese, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.DISMISS_PANEL,
+                router.onKeyDown(openChinese, KeyEvent.KEYCODE_ESCAPE, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyUp(openChinese, KeyEvent.KEYCODE_ESCAPE, KeyEvent.META_SHIFT_ON).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(openChinese, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+    }
+
+    @Test public void shouldDismissPanelClassifiesAllActionTypes() {
+        assertFalse(HardwareKeyRouter.shouldDismissPanel(null));
+        assertFalse(HardwareKeyRouter.shouldDismissPanel(ActionType.PASS_THROUGH));
+        assertFalse(HardwareKeyRouter.shouldDismissPanel(ActionType.CONSUME));
+
+        ActionType[] dismissActions = {
+                ActionType.DISMISS_PANEL,
+                ActionType.STEP,
+                ActionType.PRESS_SPACE,
+                ActionType.PUNCTUATION,
+                ActionType.FLUSH_RAW,
+                ActionType.BACKSPACE,
+                ActionType.ENTER,
+                ActionType.RESET,
+                ActionType.SWITCH_LANGUAGE,
+                ActionType.FINISH_RECORDING,
+                ActionType.CONFIRM_VOICE,
+                ActionType.CANCEL_VOICE,
+                ActionType.REPLACE_DRAFT
+        };
+        for (ActionType type : dismissActions) {
+            assertTrue("Expected shouldDismissPanel to be true for " + type,
+                    HardwareKeyRouter.shouldDismissPanel(type));
+        }
+
+        // Verify DISMISS_PANEL never requests reopening a hidden window.
+        assertFalse(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.DISMISS_PANEL, false, false, false, false));
+        assertFalse(HardwareKeyRouter.shouldRequestShowWindow(
+                ActionType.DISMISS_PANEL, false, false, true, true));
     }
 
     /** Mirrors AOSP InputMethodService.onShowInputRequested when evaluating hard-keyboard implicit requests. */
