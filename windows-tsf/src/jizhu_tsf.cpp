@@ -484,7 +484,8 @@ private:
             editor_->reset(0, keep_quotes);
             return S_OK;
         }
-        if ((!editor_->englishMode() && (GetKeyState(VK_CAPITAL) & 1)) || !editor_->accepts(key)) {
+        const bool caps_passthrough = !editor_->englishMode() && (GetKeyState(VK_CAPITAL) & 1);
+        if ((caps_passthrough && !editor_->composing()) || !editor_->accepts(key)) {
             editor_->reset(key);
             return S_OK;
         }
@@ -496,7 +497,7 @@ private:
                 editor_->reset();
                 if (!moved) return S_FALSE;
                 selection_ = *moved;
-                if (!editor_->accepts(key)) return S_FALSE;
+                if (caps_passthrough || !editor_->accepts(key)) return S_FALSE;
             }
             if (test) return S_OK;
             // Retry the pending word before starting another composition in this field.
