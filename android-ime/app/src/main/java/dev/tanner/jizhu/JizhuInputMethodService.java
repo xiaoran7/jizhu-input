@@ -1312,12 +1312,14 @@ public final class JizhuInputMethodService extends InputMethodService {
         } else if (state.active()) {
             String hint = engineVersion != null ? state.hint() : loading ? "加载中，空格直输" : "词库加载失败，原文直输";
             candidateStrip.setPreeditText(state.preedit(), hint);
+            boolean hardwareKeyboard = isHardwareKeyboardActive();
             for (int i = 0; i < state.words().length; ++i) {
                 final int index = i;
-                candidateStrip.choice(state.words()[i], i == 0 ? ui.palette.gold : 0, v -> step(0, index));
+                candidateStrip.candidate(
+                        state.words()[i], i, i == 0 ? ui.palette.gold : 0, hardwareKeyboard, v -> step(0, index));
             }
             if (!Arrays.asList(state.words()).contains(state.input())) {
-                candidateStrip.choice(state.input(), ui.palette.rose, v -> flushRaw());
+                candidateStrip.rawInput(state.input(), ui.palette.rose, hardwareKeyboard, v -> flushRaw());
             }
         } else if (transcript != null) {
             candidateStrip.setPreeditText("点文字可修改", "");
