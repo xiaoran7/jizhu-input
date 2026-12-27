@@ -244,4 +244,11 @@ record InputPolicy(Mode mode, boolean noLearning) {
         String base = chinese ? "简体拼音" : "英文";
         return noLearning ? base + " · 无痕" : base;
     }
+
+    String toolbarModeLabel(boolean chinese, boolean engineReady, boolean loading, boolean engineBlocked) {
+        if (directOnly()) return "直";
+        if (!engineReady || engineBlocked) return loading ? "…" : "!";
+        String base = chinese ? "中" : "英";
+        return noLearning ? base + "·无痕" : base;
+    }
 }
