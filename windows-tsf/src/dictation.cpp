@@ -369,20 +369,31 @@ void Dictation::press(WPARAM key) {
         display();
         return;
     }
+    static_assert(dictation_vk::kSpace == VK_SPACE);
+    static_assert(dictation_vk::kNumpad0 == VK_NUMPAD0 && dictation_vk::kNumpad9 == VK_NUMPAD9);
+    static_assert(dictation_vk::kMultiply == VK_MULTIPLY && dictation_vk::kAdd == VK_ADD);
+    static_assert(dictation_vk::kSubtract == VK_SUBTRACT && dictation_vk::kDecimal == VK_DECIMAL);
+    static_assert(dictation_vk::kDivide == VK_DIVIDE);
+    static_assert(dictation_vk::kOem1 == VK_OEM_1 && dictation_vk::kOemPlus == VK_OEM_PLUS);
+    static_assert(dictation_vk::kOemComma == VK_OEM_COMMA && dictation_vk::kOemMinus == VK_OEM_MINUS);
+    static_assert(dictation_vk::kOemPeriod == VK_OEM_PERIOD && dictation_vk::kOem2 == VK_OEM_2);
+    static_assert(dictation_vk::kOem3 == VK_OEM_3 && dictation_vk::kOem4 == VK_OEM_4);
+    static_assert(dictation_vk::kOem5 == VK_OEM_5 && dictation_vk::kOem6 == VK_OEM_6);
+    static_assert(dictation_vk::kOem7 == VK_OEM_7);
+
     std::wstring insert;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
-    const bool ascii_letter = caps && !editor_.englishMode() && !editor_.composing() && key >= 'A' && key <= 'Z';
-    const bool period = key == VK_OEM_PERIOD && !shift && !editor_.composing() && !editor_.englishMode();
-    if (!period && !ascii_letter && editor_.accepts(key)) {
+    const bool caps_passthrough = caps && !editor_.englishMode() && !editor_.composing();
+    const bool period =
+        !caps_passthrough && key == VK_OEM_PERIOD && !shift && !editor_.composing() && !editor_.englishMode();
+    if (!period && !caps_passthrough && editor_.accepts(key)) {
         const QuoteParity prefixQuotes =
             applyQuoteParity(std::wstring_view(draft_).substr(0, std::min(cursor_, draft_.size())), hostQuotes_);
         editor_.setQuoteParity(prefixQuotes.double_open, prefixQuotes.single_open);
         editor_.press(key);
         insert = wide(editor_.commit());
     } else if (!editor_.composing()) {
-        const bool numpad = key >= VK_NUMPAD0 && key <= VK_NUMPAD9;
-        if (numpad) key = '0' + key - VK_NUMPAD0;
         switch (key) {
             case VK_LEFT: cursor_ = previous(draft_, cursor_); break;
             case VK_RIGHT: cursor_ = next(draft_, cursor_); break;
@@ -400,29 +411,13 @@ void Dictation::press(WPARAM key) {
                 break;
             }
             case VK_DELETE: draft_.erase(cursor_, next(draft_, cursor_) - cursor_); break;
-            case VK_SPACE: insert = L" "; break;
-            case VK_OEM_COMMA: insert = L"，"; break;
-            case VK_OEM_PERIOD: {
+            default: {
+                const bool numpad = key >= VK_NUMPAD0 && key <= VK_NUMPAD9;
                 const bool afterDigit = cursor_ > 0 && draft_[cursor_ - 1] >= L'0' && draft_[cursor_ - 1] <= L'9';
-                insert = afterDigit ? L"." : L"。";
+                insert = mapDictationEditKey(static_cast<std::uint32_t>(key), shift, caps_passthrough, numpad,
+                                             afterDigit);
                 break;
             }
-            case VK_OEM_MINUS:
-            case VK_SUBTRACT: insert = L"-"; break;
-            case VK_OEM_2:
-            case VK_DIVIDE: insert = L"/"; break;
-            case VK_OEM_PLUS: insert = shift ? L"+" : L"="; break;
-            case VK_OEM_3: insert = shift ? L"~" : L"`"; break;
-            case VK_OEM_4: insert = shift ? L"{" : L"["; break;
-            case VK_OEM_5: insert = shift ? L"|" : L"\\"; break;
-            case VK_OEM_6: insert = shift ? L"}" : L"]"; break;
-            case VK_ADD: insert = L"+"; break;
-            case VK_MULTIPLY: insert = L"*"; break;
-            case VK_DECIMAL: insert = L"."; break;
-            default:
-                if (key >= 'A' && key <= 'Z') insert = static_cast<wchar_t>(shift ? key + ('a' - 'A') : key);
-                else if (shift && !numpad && key >= '2' && key <= '8') insert = std::wstring(1, L"@#$%^&*"[key - '2']);
-                else insert = static_cast<wchar_t>(key);
         }
     }
     if (draft_.size() + insert.size() <= kMaxDraft) {

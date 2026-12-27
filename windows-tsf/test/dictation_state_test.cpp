@@ -1,10 +1,12 @@
 #include "dictation_state.h"
 
 #include <cassert>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -321,6 +323,86 @@ void testApplyQuoteParityTracksDraftPrefixAndHostParity() {
     assert((applyQuoteParity(L"\"hello\" 'world'", QuoteParity{true, true}) == QuoteParity{true, true}));
 }
 
+void testMapDictationEditKeyCapsLockAndFallback() {
+    using namespace jizhu::dictation_vk;
+    using jizhu::mapDictationEditKey;
+
+    auto seqCaps = [](std::initializer_list<std::pair<std::uint32_t, bool>> keys) {
+        std::wstring out;
+        for (auto [vk, shift] : keys) {
+            const bool afterDigit = !out.empty() && out.back() >= L'0' && out.back() <= L'9';
+            out += mapDictationEditKey(vk, shift, /*capsPassthrough=*/true, /*numpad=*/false, afterDigit);
+        }
+        return out;
+    };
+
+    // Caps Lock ASCII punctuation sequences in Chinese dictation editing.
+    assert(seqCaps({{'A', false}, {'P', false}, {'I', false}, {kOemMinus, true}, {'K', false}, {'E', false}, {'Y', false}}) ==
+           L"API_KEY");
+    assert(seqCaps({{'H', false}, {'T', false}, {'T', false}, {'P', false}, {kOem1, true}, {kOem2, false}, {kOem2, false}}) ==
+           L"HTTP://");
+    assert(seqCaps({{'F', false}, {'O', false}, {'O', false}, {'9', true}, {'B', false}, {'A', false}, {'R', false}, {'0', true}}) ==
+           L"FOO(BAR)");
+    assert(seqCaps({{'F', false}, {'O', false}, {'O', false}, {kOemPeriod, false}, {'B', false}, {'A', false}, {'R', false}}) ==
+           L"FOO.BAR");
+
+    // Full ASCII OEM punctuation matrix under Caps Lock.
+    assert(mapDictationEditKey(kOemComma, false, true, false, false) == L",");
+    assert(mapDictationEditKey(kOemComma, true, true, false, false) == L"<");
+    assert(mapDictationEditKey(kOemPeriod, false, true, false, false) == L".");
+    assert(mapDictationEditKey(kOemPeriod, true, true, false, false) == L">");
+    assert(mapDictationEditKey(kOem1, false, true, false, false) == L";");
+    assert(mapDictationEditKey(kOem1, true, true, false, false) == L":");
+    assert(mapDictationEditKey(kOem7, false, true, false, false) == L"'");
+    assert(mapDictationEditKey(kOem7, true, true, false, false) == L"\"");
+    assert(mapDictationEditKey(kOemMinus, false, true, false, false) == L"-");
+    assert(mapDictationEditKey(kOemMinus, true, true, false, false) == L"_");
+    assert(mapDictationEditKey(kOem2, false, true, false, false) == L"/");
+    assert(mapDictationEditKey(kOem2, true, true, false, false) == L"?");
+    assert(mapDictationEditKey(kOemPlus, false, true, false, false) == L"=");
+    assert(mapDictationEditKey(kOemPlus, true, true, false, false) == L"+");
+    assert(mapDictationEditKey(kOem3, false, true, false, false) == L"`");
+    assert(mapDictationEditKey(kOem3, true, true, false, false) == L"~");
+    assert(mapDictationEditKey(kOem4, false, true, false, false) == L"[");
+    assert(mapDictationEditKey(kOem4, true, true, false, false) == L"{");
+    assert(mapDictationEditKey(kOem5, false, true, false, false) == L"\\");
+    assert(mapDictationEditKey(kOem5, true, true, false, false) == L"|");
+    assert(mapDictationEditKey(kOem6, false, true, false, false) == L"]");
+    assert(mapDictationEditKey(kOem6, true, true, false, false) == L"}");
+    assert(mapDictationEditKey(kSpace, false, true, false, false) == L" ");
+
+    // Shifted digits '0'-'9' map to ASCII symbols; unshifted stay digits.
+    const std::wstring_view shiftedDigits = L")!@#$%^&*(";
+    for (std::uint32_t d = 0; d < 10; ++d) {
+        assert(mapDictationEditKey('0' + d, true, true, false, false) == std::wstring(1, shiftedDigits[d]));
+        assert(mapDictationEditKey('0' + d, false, true, false, false) == std::wstring(1, static_cast<wchar_t>(L'0' + d)));
+    }
+
+    // Numpad keys always ignore Shift (both via VK_NUMPAD* and pre-normalized numpad=true).
+    for (std::uint32_t d = 0; d < 10; ++d) {
+        const std::wstring expected(1, static_cast<wchar_t>(L'0' + d));
+        assert(mapDictationEditKey(kNumpad0 + d, true, true, false, false) == expected);
+        assert(mapDictationEditKey(kNumpad0 + d, true, false, false, false) == expected);
+        assert(mapDictationEditKey('0' + d, true, true, true, false) == expected);
+    }
+    assert(mapDictationEditKey(kAdd, true, true, false, false) == L"+");
+    assert(mapDictationEditKey(kSubtract, true, true, false, false) == L"-");
+    assert(mapDictationEditKey(kMultiply, true, true, false, false) == L"*");
+    assert(mapDictationEditKey(kDivide, true, true, false, false) == L"/");
+    assert(mapDictationEditKey(kDecimal, true, true, false, false) == L".");
+
+    // Caps Lock off preserves Chinese comma, Chinese period, and decimal period after digits.
+    assert(mapDictationEditKey(kOemComma, false, false, false, false) == L"，");
+    assert(mapDictationEditKey(kOemPeriod, false, false, false, false) == L"。");
+    assert(mapDictationEditKey(kOemPeriod, false, false, false, true) == L".");
+
+    // VK_OEM_1 and VK_OEM_7 never fall through to raw wchar_t(key) even when Caps Lock is off.
+    assert(mapDictationEditKey(kOem1, false, false, false, false) == L"；");
+    assert(mapDictationEditKey(kOem1, true, false, false, false) == L"：");
+    assert(mapDictationEditKey(kOem7, false, false, false, false).empty());
+    assert(mapDictationEditKey(kOem7, true, false, false, false).empty());
+}
+
 }  // namespace
 
 int main() {
@@ -331,6 +413,7 @@ int main() {
     testErrorRepliesAndDraftCap();
     testPermissionDeniedSelectsPrivacySettingsAction();
     testApplyQuoteParityTracksDraftPrefixAndHostParity();
+    testMapDictationEditKeyCapsLockAndFallback();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }

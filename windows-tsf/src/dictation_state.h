@@ -105,7 +105,74 @@ constexpr QuoteParity applyQuoteParity(std::wstring_view text, QuoteParity parit
         else if (ch == L'\u2018') parity.single_open = true;
         else if (ch == L'\u2019') parity.single_open = false;
     }
+    // ASCII quotes do not alter Chinese smart-quote parity.
     return parity;
+}
+
+namespace dictation_vk {
+inline constexpr std::uint32_t kSpace = 0x20;
+inline constexpr std::uint32_t kNumpad0 = 0x60;
+inline constexpr std::uint32_t kNumpad9 = 0x69;
+inline constexpr std::uint32_t kMultiply = 0x6A;
+inline constexpr std::uint32_t kAdd = 0x6B;
+inline constexpr std::uint32_t kSubtract = 0x6D;
+inline constexpr std::uint32_t kDecimal = 0x6E;
+inline constexpr std::uint32_t kDivide = 0x6F;
+inline constexpr std::uint32_t kOem1 = 0xBA;
+inline constexpr std::uint32_t kOemPlus = 0xBB;
+inline constexpr std::uint32_t kOemComma = 0xBC;
+inline constexpr std::uint32_t kOemMinus = 0xBD;
+inline constexpr std::uint32_t kOemPeriod = 0xBE;
+inline constexpr std::uint32_t kOem2 = 0xBF;
+inline constexpr std::uint32_t kOem3 = 0xC0;
+inline constexpr std::uint32_t kOem4 = 0xDB;
+inline constexpr std::uint32_t kOem5 = 0xDC;
+inline constexpr std::uint32_t kOem6 = 0xDD;
+inline constexpr std::uint32_t kOem7 = 0xDE;
+}  // namespace dictation_vk
+
+inline std::wstring mapDictationEditKey(std::uint32_t key, bool shift, bool capsPassthrough,
+                                        bool numpad, bool afterDigit) {
+    if (key >= dictation_vk::kNumpad0 && key <= dictation_vk::kNumpad9) {
+        numpad = true;
+        key = '0' + (key - dictation_vk::kNumpad0);
+    }
+    switch (key) {
+        case dictation_vk::kSpace: return L" ";
+        case dictation_vk::kOemComma:
+            if (capsPassthrough) return shift ? L"<" : L",";
+            return shift ? L"《" : L"，";
+        case dictation_vk::kOemPeriod:
+            if (capsPassthrough) return shift ? L">" : L".";
+            if (shift) return L"》";
+            return afterDigit ? L"." : L"。";
+        case dictation_vk::kOem1:
+            if (capsPassthrough) return shift ? L":" : L";";
+            return shift ? L"：" : L"；";
+        case dictation_vk::kOem7:
+            return capsPassthrough ? (shift ? L"\"" : L"'") : L"";
+        case dictation_vk::kOemMinus: return shift ? L"_" : L"-";
+        case dictation_vk::kOem2: return shift ? L"?" : L"/";
+        case dictation_vk::kOemPlus: return shift ? L"+" : L"=";
+        case dictation_vk::kOem3: return shift ? L"~" : L"`";
+        case dictation_vk::kOem4: return shift ? L"{" : L"[";
+        case dictation_vk::kOem5: return shift ? L"|" : L"\\";
+        case dictation_vk::kOem6: return shift ? L"}" : L"]";
+        case dictation_vk::kAdd: return L"+";
+        case dictation_vk::kSubtract: return L"-";
+        case dictation_vk::kMultiply: return L"*";
+        case dictation_vk::kDivide: return L"/";
+        case dictation_vk::kDecimal: return L".";
+        default:
+            if (key >= 'A' && key <= 'Z') {
+                return std::wstring(1, static_cast<wchar_t>(shift ? key + ('a' - 'A') : key));
+            }
+            if (key >= '0' && key <= '9') {
+                if (shift && !numpad) return std::wstring(1, L")!@#$%^&*("[key - '0']);
+                return std::wstring(1, static_cast<wchar_t>(key));
+            }
+            return {};
+    }
 }
 
 struct DictationDisplayView {
