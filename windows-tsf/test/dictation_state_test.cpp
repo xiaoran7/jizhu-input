@@ -321,6 +321,166 @@ void testApplyQuoteParityTracksDraftPrefixAndHostParity() {
     assert((applyQuoteParity(L"\"hello\" 'world'", QuoteParity{true, true}) == QuoteParity{true, true}));
 }
 
+void testSynchronousLockToleranceInDictationHandlers() {
+    using jizhu::EditSessionStatus;
+    using jizhu::PreservedKeyAction;
+    using jizhu::VoiceKeyAction;
+    using jizhu::resolvePreservedKeyAction;
+    using jizhu::resolveVoiceKeyAction;
+
+    // 1. Direct decision-table verification for resolveVoiceKeyAction.
+    // OnTestKeyDown (test == true) with TF_E_SYNCHRONOUS never cancels or flags commit failure.
+    assert(resolveVoiceKeyAction(EditSessionStatus::synchronous_lock, true, true) == VoiceKeyAction::none);
+    assert(resolveVoiceKeyAction(EditSessionStatus::synchronous_lock, false, true) == VoiceKeyAction::none);
+
+    // OnKeyDown (test == false) with TF_E_SYNCHRONOUS keeps non-commit keys open and flags retry on commit.
+    assert(resolveVoiceKeyAction(EditSessionStatus::synchronous_lock, false, false) == VoiceKeyAction::none);
+    assert(resolveVoiceKeyAction(EditSessionStatus::synchronous_lock, true, false) == VoiceKeyAction::failed);
+
+    // Non-transient failure (e.g. S_FALSE or E_FAIL) cancels non-commit keys and triggers commit retry on OnKeyDown.
+    assert(resolveVoiceKeyAction(EditSessionStatus::failed, false, true) == VoiceKeyAction::cancel);
+    assert(resolveVoiceKeyAction(EditSessionStatus::failed, false, false) == VoiceKeyAction::cancel);
+    assert(resolveVoiceKeyAction(EditSessionStatus::failed, true, true) == VoiceKeyAction::none);
+    assert(resolveVoiceKeyAction(EditSessionStatus::failed, true, false) == VoiceKeyAction::failed);
+
+    // Normal S_OK behavior remains unchanged.
+    assert(resolveVoiceKeyAction(EditSessionStatus::ok, true, true) == VoiceKeyAction::none);
+    assert(resolveVoiceKeyAction(EditSessionStatus::ok, false, true) == VoiceKeyAction::none);
+    assert(resolveVoiceKeyAction(EditSessionStatus::ok, true, false) == VoiceKeyAction::inserted);
+    assert(resolveVoiceKeyAction(EditSessionStatus::ok, false, false) == VoiceKeyAction::press);
+
+    // 2. Direct decision-table verification for resolvePreservedKeyAction.
+    assert(resolvePreservedKeyAction(EditSessionStatus::synchronous_lock) == PreservedKeyAction::keep);
+    assert(resolvePreservedKeyAction(EditSessionStatus::failed) == PreservedKeyAction::cancel);
+    assert(resolvePreservedKeyAction(EditSessionStatus::ok) == PreservedKeyAction::start);
+
+    // 3. Simulated processor/dictation state harness matching JizhuInputProcessor::voice_key and OnPreservedKey.
+    struct HandlerHarness {
+        bool active = true;
+        bool composing = false;
+        std::wstring draft = L"机杼听写";
+        std::size_t cursor = 4;
+        bool retry = false;
+        int cancelCalls = 0;
+        int failedCalls = 0;
+        int insertedCalls = 0;
+        int pressCalls = 0;
+        int editorResetCalls = 0;
+        int startCalls = 0;
+
+        bool voiceKey(EditSessionStatus status, bool scopeAllowed, bool commit, bool test) {
+            bool eaten = true;
+            if (status == EditSessionStatus::ok && !scopeAllowed) {
+                active = false;
+                draft.clear();
+                cursor = 0;
+                retry = false;
+                ++cancelCalls;
+                eaten = false;
+                return eaten;
+            }
+            if (!active) return eaten;
+            switch (resolveVoiceKeyAction(status, commit, test)) {
+                case VoiceKeyAction::none:
+                    break;
+                case VoiceKeyAction::press:
+                    ++pressCalls;
+                    break;
+                case VoiceKeyAction::inserted:
+                    ++insertedCalls;
+                    break;
+                case VoiceKeyAction::failed:
+                    retry = true;
+                    ++failedCalls;
+                    break;
+                case VoiceKeyAction::cancel:
+                    active = false;
+                    draft.clear();
+                    cursor = 0;
+                    retry = false;
+                    ++cancelCalls;
+                    break;
+            }
+            return eaten;
+        }
+
+        bool preservedKey(EditSessionStatus status) {
+            bool eaten = false;
+            switch (resolvePreservedKeyAction(status)) {
+                case PreservedKeyAction::keep:
+                    break;
+                case PreservedKeyAction::cancel:
+                    active = false;
+                    draft.clear();
+                    cursor = 0;
+                    retry = false;
+                    composing = false;
+                    ++cancelCalls;
+                    ++editorResetCalls;
+                    break;
+                case PreservedKeyAction::start:
+                    if (!composing) {
+                        ++startCalls;
+                        eaten = true;
+                    }
+                    break;
+            }
+            return eaten;
+        }
+    };
+
+    // Acceptance criterion 1: TF_E_SYNCHRONOUS during OnTestKeyDown for commit key keeps eaten == true and skips failed().
+    {
+        HandlerHarness h;
+        assert(h.voiceKey(EditSessionStatus::synchronous_lock, true, true, true));
+        assert(h.active && h.draft == L"机杼听写" && !h.retry);
+        assert(h.failedCalls == 0 && h.cancelCalls == 0 && h.insertedCalls == 0 && h.pressCalls == 0);
+        const auto view = jizhu::buildDictationDisplay(jizhu::DictationPhase::editing, h.draft, h.cursor, h.retry);
+        assert(view.visible && view.hint == L"← → 改稿    Enter 上屏    Esc 取消");
+    }
+
+    // Acceptance criterion 2: TF_E_SYNCHRONOUS during OnTestKeyDown or OnKeyDown for non-commit keys keeps active & draft.
+    {
+        HandlerHarness h;
+        assert(h.voiceKey(EditSessionStatus::synchronous_lock, true, false, true));
+        assert(h.voiceKey(EditSessionStatus::synchronous_lock, true, false, false));
+        assert(h.active && h.draft == L"机杼听写" && !h.retry);
+        assert(h.cancelCalls == 0 && h.failedCalls == 0 && h.pressCalls == 0);
+    }
+
+    // Acceptance criterion 3: TF_E_SYNCHRONOUS during OnKeyDown for commit key preserves draft and shows retry hint.
+    {
+        HandlerHarness h;
+        assert(h.voiceKey(EditSessionStatus::synchronous_lock, true, true, false));
+        assert(h.active && h.draft == L"机杼听写" && h.retry);
+        assert(h.failedCalls == 1 && h.cancelCalls == 0 && h.insertedCalls == 0);
+        const auto view = jizhu::buildDictationDisplay(jizhu::DictationPhase::editing, h.draft, h.cursor, h.retry);
+        assert(view.visible && view.hint == L"上屏失败    Enter 重试    Esc 取消");
+    }
+
+    // Acceptance criterion 4: TF_E_SYNCHRONOUS in OnPreservedKey leaves dictation and editor untouched.
+    {
+        HandlerHarness h;
+        h.composing = true;
+        assert(!h.preservedKey(EditSessionStatus::synchronous_lock));
+        assert(h.active && h.composing && h.draft == L"机杼听写");
+        assert(h.cancelCalls == 0 && h.editorResetCalls == 0 && h.startCalls == 0);
+    }
+
+    // Acceptance criterion 5: Disallowed input scope (S_FALSE) in voice_key or OnPreservedKey cancels dictation and clears editor.
+    {
+        HandlerHarness h;
+        assert(!h.voiceKey(EditSessionStatus::ok, false, true, false));
+        assert(!h.active && h.draft.empty() && h.cancelCalls == 1);
+
+        HandlerHarness h2;
+        h2.composing = true;
+        assert(!h2.preservedKey(EditSessionStatus::failed));
+        assert(!h2.active && !h2.composing && h2.draft.empty());
+        assert(h2.cancelCalls == 1 && h2.editorResetCalls == 1 && h2.startCalls == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -331,6 +491,7 @@ int main() {
     testErrorRepliesAndDraftCap();
     testPermissionDeniedSelectsPrivacySettingsAction();
     testApplyQuoteParityTracksDraftPrefixAndHostParity();
+    testSynchronousLockToleranceInDictationHandlers();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }

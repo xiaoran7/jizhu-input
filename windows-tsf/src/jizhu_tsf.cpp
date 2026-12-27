@@ -151,6 +151,12 @@ private:
     std::function<HRESULT(TfEditCookie)> work_;
 };
 
+jizhu::EditSessionStatus edit_session_status(HRESULT result) noexcept {
+    if (result == S_OK) return jizhu::EditSessionStatus::ok;
+    if (result == TF_E_SYNCHRONOUS) return jizhu::EditSessionStatus::synchronous_lock;
+    return jizhu::EditSessionStatus::failed;
+}
+
 HRESULT insert_text(ITfContext* context, TfEditCookie cookie, const std::wstring& value) {
     ITfInsertAtSelection* insert = nullptr;
     if (value.empty()) return E_FAIL;
@@ -275,11 +281,16 @@ public:
         const HRESULT allowed = edit(context, TF_ES_READ, [this, context](TfEditCookie cookie) {
             return input_allowed(context, cookie, &editor_->caret, nullptr, &editor_->screen, &editor_->caret_clipped) ? S_OK : S_FALSE;
         });
-        if (allowed != S_OK) {
-            dictation_->cancel();
-            editor_->reset();
-        } else if (!editor_->composing()) {
-            *eaten = dictation_->start(context);
+        switch (jizhu::resolvePreservedKeyAction(edit_session_status(allowed))) {
+            case jizhu::PreservedKeyAction::keep:
+                break;
+            case jizhu::PreservedKeyAction::cancel:
+                dictation_->cancel();
+                editor_->reset();
+                break;
+            case jizhu::PreservedKeyAction::start:
+                if (!editor_->composing()) *eaten = dictation_->start(context);
+                break;
         }
         return S_OK;
     }
@@ -366,12 +377,21 @@ private:
             return commit && !test ? insert_text(context, cookie, dictation_->draft()) : S_OK;
         });
         if (!dictation_ || !dictation_->active()) return;
-        if (result != S_OK) {
-            if (commit) dictation_->failed();
-            else dictation_->cancel();
-        } else if (!test) {
-            if (commit) dictation_->inserted();
-            else dictation_->press(key);
+        switch (jizhu::resolveVoiceKeyAction(edit_session_status(result), commit, test)) {
+            case jizhu::VoiceKeyAction::none:
+                break;
+            case jizhu::VoiceKeyAction::press:
+                dictation_->press(key);
+                break;
+            case jizhu::VoiceKeyAction::inserted:
+                dictation_->inserted();
+                break;
+            case jizhu::VoiceKeyAction::failed:
+                dictation_->failed();
+                break;
+            case jizhu::VoiceKeyAction::cancel:
+                dictation_->cancel();
+                break;
         }
     }
 

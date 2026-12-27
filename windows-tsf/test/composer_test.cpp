@@ -309,6 +309,10 @@ int wmain(int argc, wchar_t** argv) {
     first.scopeResult = ScopeResult::normal;
     first.scope = IS_TEXT;
     type("JI");
+    first.deny_lock = true;
+    shortcut(false);
+    first.deny_lock = false;
+    assert(!popup().empty());
     shortcut(false);
     assert(!popup().empty());
     first.scopeResult = ScopeResult::missing;
@@ -337,6 +341,11 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_RETURN);
     assert(popup().find(L"正在加载语音模型") != std::wstring::npos);
     waitFor([] { return popup().find(L"说完了") != std::wstring::npos; });
+    first.deny_lock = true;
+    assert(keys->OnTestKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && eaten);
+    assert(keys->OnKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && eaten);
+    assert(popup().find(L"说完了") != std::wstring::npos);
+    first.deny_lock = false;
     press(VK_ESCAPE);
     assert(popup().empty());
     shortcut();
@@ -486,8 +495,22 @@ int wmain(int argc, wchar_t** argv) {
     const auto edited = L"机杼，" + original;
     assert(popup().find(edited) != std::wstring::npos && first.contents() == baseline);
     first.deny_lock = true;
-    press(VK_RETURN);
-    assert(first.contents() == baseline && !fs::exists(ledger) && popup().find(L"重试") != std::wstring::npos);
+    // Transient TF_E_SYNCHRONOUS during OnPreservedKey or non-commit editing keys keeps active dictation and draft intact.
+    shortcut(false);
+    assert(popup().find(edited) != std::wstring::npos && popup().find(L"改稿") != std::wstring::npos);
+    for (WPARAM key : {WPARAM{VK_BACK}, WPARAM{VK_LEFT}, WPARAM{'A'}}) {
+        assert(keys->OnTestKeyDown(first.context, key, 0, &eaten) == S_OK && eaten);
+        assert(keys->OnKeyDown(first.context, key, 0, &eaten) == S_OK && eaten);
+        assert(popup().find(edited) != std::wstring::npos && popup().find(L"改稿") != std::wstring::npos &&
+               popup().find(L"重试") == std::wstring::npos);
+    }
+    // Transient TF_E_SYNCHRONOUS during OnTestKeyDown for commit Enter keeps eaten == TRUE without premature retry hint.
+    assert(keys->OnTestKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && eaten);
+    assert(popup().find(edited) != std::wstring::npos && popup().find(L"重试") == std::wstring::npos);
+    // Transient TF_E_SYNCHRONOUS during OnKeyDown for commit Enter preserves draft and shows retry hint.
+    assert(keys->OnKeyDown(first.context, VK_RETURN, 0, &eaten) == S_OK && eaten);
+    assert(first.contents() == baseline && !fs::exists(ledger) &&
+           popup().find(edited) != std::wstring::npos && popup().find(L"重试") != std::wstring::npos);
     first.deny_lock = false;
     first.reject = true;
     press(VK_RETURN);

@@ -149,4 +149,42 @@ inline DictationDisplayView buildDictationDisplay(DictationPhase phase, const st
             std::wstring::npos};
 }
 
+enum class EditSessionStatus {
+    ok,
+    synchronous_lock,
+    failed,
+};
+
+enum class VoiceKeyAction {
+    none,
+    press,
+    inserted,
+    failed,
+    cancel,
+};
+
+constexpr VoiceKeyAction resolveVoiceKeyAction(EditSessionStatus status, bool commit, bool test) noexcept {
+    if (status == EditSessionStatus::synchronous_lock) {
+        return (commit && !test) ? VoiceKeyAction::failed : VoiceKeyAction::none;
+    }
+    if (status != EditSessionStatus::ok) {
+        if (commit) return test ? VoiceKeyAction::none : VoiceKeyAction::failed;
+        return VoiceKeyAction::cancel;
+    }
+    if (test) return VoiceKeyAction::none;
+    return commit ? VoiceKeyAction::inserted : VoiceKeyAction::press;
+}
+
+enum class PreservedKeyAction {
+    start,
+    keep,
+    cancel,
+};
+
+constexpr PreservedKeyAction resolvePreservedKeyAction(EditSessionStatus status) noexcept {
+    if (status == EditSessionStatus::ok) return PreservedKeyAction::start;
+    if (status == EditSessionStatus::synchronous_lock) return PreservedKeyAction::keep;
+    return PreservedKeyAction::cancel;
+}
+
 }  // namespace jizhu
