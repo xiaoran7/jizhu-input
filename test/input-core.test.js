@@ -10,7 +10,7 @@ function parseArray(header, name) {
   return JSON.parse(`[${match[1].replaceAll('"\n"', '')}]`);
 }
 
-test('renderEnglishHeader sorts lookup tables and preserves embeddedEnglishWords order', () => {
+test('renderEnglishHeader sorts lookup tables and sorts embeddedEnglishWords by descending length', () => {
   const header = renderEnglishHeader(english);
   const lexSort = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -19,10 +19,30 @@ test('renderEnglishHeader sorts lookup tables and preserves embeddedEnglishWords
     assert.deepEqual(emitted, [...english[name]].sort(lexSort), `${name} should be lexicographically sorted`);
   }
 
+  const expectedEmbedded = english.englishWords
+    .filter(word => word.length >= 4)
+    .sort((a, b) => b.length - a.length);
+  const emittedEmbedded = parseArray(header, 'embeddedEnglishWords');
   assert.deepEqual(
-    parseArray(header, 'embeddedEnglishWords'),
-    english.englishWords.filter(word => word.length >= 4),
-    'embeddedEnglishWords should keep length >= 4 words in original english.json order'
+    emittedEmbedded,
+    expectedEmbedded,
+    'embeddedEnglishWords should sort length >= 4 words by descending length while preserving english.json order for ties'
+  );
+  for (const [longer, shorter] of [
+    ['openai', 'open'],
+    ['chatgpt', 'chat'],
+    ['javascript', 'java'],
+    ['testing', 'test'],
+    ['coding', 'code'],
+  ]) {
+    assert.ok(
+      emittedEmbedded.indexOf(longer) < emittedEmbedded.indexOf(shorter),
+      `${longer} should precede ${shorter} in embeddedEnglishWords`
+    );
+  }
+  assert.ok(
+    emittedEmbedded.indexOf('hello') < emittedEmbedded.indexOf('world'),
+    'equal-length words should preserve english.json order'
   );
 
   assert.deepEqual(parseArray(header, 'englishPatterns'), english.englishPatterns);

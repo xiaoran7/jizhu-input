@@ -155,6 +155,7 @@ export function renderEnglishHeader(data = english) {
   }
   const embedded = data.englishWords
     .filter(word => word.length >= 4)
+    .sort((a, b) => b.length - a.length)
     .map(word => JSON.stringify(word))
     .join(', ');
   lines.push('inline constexpr std::string_view embeddedEnglishWords[] = {' + embedded + '};');
