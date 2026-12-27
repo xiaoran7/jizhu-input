@@ -323,7 +323,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 afterDigit,
                 recording != null,
                 transcript != null,
-                listening);
+                listening,
+                showingPanel);
     }
 
     private void updateAfterDigitOnPassthrough(int keyCode, int unicodeChar, int metaState) {
@@ -343,23 +344,40 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
     }
 
+    private void dismissPanel() {
+        if (!showingPanel) return;
+        showingPanel = false;
+        refresh();
+    }
+
     private void dispatchHardwareAction(HardwareKeyRouter.Action action) {
-        switch (action.type()) {
-            case PASS_THROUGH, CONSUME -> {}
-            case STEP -> step(action.key(), action.index());
-            case PRESS_SPACE -> pressSpace();
-            case PUNCTUATION -> punctuation(action.text());
-            case FLUSH_RAW -> flushRaw();
-            case BACKSPACE -> backspace();
-            case ENTER -> enter();
-            case RESET -> reset();
-            case SWITCH_LANGUAGE -> switchLanguage();
-            case FINISH_RECORDING -> {
-                if (recording != null && listening) recording.finish();
+        if (action.type() == HardwareKeyRouter.ActionType.DISMISS_PANEL) {
+            dismissPanel();
+        } else {
+            boolean panelDismissed = showingPanel && HardwareKeyRouter.shouldDismissPanel(action.type());
+            if (panelDismissed) {
+                showingPanel = false;
             }
-            case CONFIRM_VOICE -> confirmVoice();
-            case CANCEL_VOICE -> cancelVoice();
-            case REPLACE_DRAFT -> replaceDraft(action.text());
+            switch (action.type()) {
+                case PASS_THROUGH, CONSUME, DISMISS_PANEL -> {}
+                case STEP -> step(action.key(), action.index());
+                case PRESS_SPACE -> pressSpace();
+                case PUNCTUATION -> punctuation(action.text());
+                case FLUSH_RAW -> flushRaw();
+                case BACKSPACE -> backspace();
+                case ENTER -> enter();
+                case RESET -> reset();
+                case SWITCH_LANGUAGE -> switchLanguage();
+                case FINISH_RECORDING -> {
+                    if (recording != null && listening) recording.finish();
+                }
+                case CONFIRM_VOICE -> confirmVoice();
+                case CANCEL_VOICE -> cancelVoice();
+                case REPLACE_DRAFT -> replaceDraft(action.text());
+            }
+            if (panelDismissed && panel != null && panel.root.getVisibility() == View.VISIBLE) {
+                refresh();
+            }
         }
         hardwareKeys.requestWindowReopenIfNeeded(
                 action.type(),
@@ -480,10 +498,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         keyPreview = new KeyPreviewPopup(ui, keys, keyHeightDp, () -> passwordField);
         initKeys();
         int panelHeightDp = toolbarHeightDp + 4 * (keyHeightDp + 6);
-        panel = new Symbols(ui, panelHeightDp, this::punctuation, () -> {
-            showingPanel = false;
-            refresh();
-        });
+        panel = new Symbols(ui, panelHeightDp, this::punctuation, this::dismissPanel);
         int height = ui.dp(toolbarHeightDp) + 4 * (ui.dp(keyHeightDp) + 2 * ui.dp(3));
         root.addView(panel.root, -1, height);
         updateKeyboard();
@@ -1297,12 +1312,14 @@ public final class JizhuInputMethodService extends InputMethodService {
         } else if (state.active()) {
             String hint = engineVersion != null ? state.hint() : loading ? "加载中，空格直输" : "词库加载失败，原文直输";
             candidateStrip.setPreeditText(state.preedit(), hint);
+            boolean hardwareKeyboard = isHardwareKeyboardActive();
             for (int i = 0; i < state.words().length; ++i) {
                 final int index = i;
-                candidateStrip.choice(state.words()[i], i == 0 ? ui.palette.gold : 0, v -> step(0, index));
+                candidateStrip.candidate(
+                        state.words()[i], i, i == 0 ? ui.palette.gold : 0, hardwareKeyboard, v -> step(0, index));
             }
             if (!Arrays.asList(state.words()).contains(state.input())) {
-                candidateStrip.choice(state.input(), ui.palette.rose, v -> flushRaw());
+                candidateStrip.rawInput(state.input(), ui.palette.rose, hardwareKeyboard, v -> flushRaw());
             }
         } else if (transcript != null) {
             candidateStrip.setPreeditText("点文字可修改", "");

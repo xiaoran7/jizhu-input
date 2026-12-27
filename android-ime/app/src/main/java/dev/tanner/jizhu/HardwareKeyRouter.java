@@ -17,6 +17,7 @@ final class HardwareKeyRouter {
     enum ActionType {
         PASS_THROUGH,
         CONSUME,
+        DISMISS_PANEL,
         STEP,
         PRESS_SPACE,
         PUNCTUATION,
@@ -34,6 +35,7 @@ final class HardwareKeyRouter {
     record Action(ActionType type, int key, int index, String text) {
         static Action passThrough() { return new Action(ActionType.PASS_THROUGH, 0, -1, ""); }
         static Action consume() { return new Action(ActionType.CONSUME, 0, -1, ""); }
+        static Action dismissPanel() { return new Action(ActionType.DISMISS_PANEL, 0, -1, ""); }
         static Action step(int key, int index) { return new Action(ActionType.STEP, key, index, ""); }
         static Action pressSpace() { return new Action(ActionType.PRESS_SPACE, 0, -1, ""); }
         static Action punctuation(String text) { return new Action(ActionType.PUNCTUATION, 0, -1, text); }
@@ -59,7 +61,8 @@ final class HardwareKeyRouter {
             boolean afterDigit,
             boolean hasRecording,
             boolean hasTranscript,
-            boolean listening
+            boolean listening,
+            boolean showingPanel
     ) {
         boolean directOnly() {
             return policy != null && policy.directOnly();
@@ -173,7 +176,17 @@ final class HardwareKeyRouter {
         return switch (actionType) {
             case SWITCH_LANGUAGE -> true;
             case STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER -> composing || hasPending;
-            case PASS_THROUGH, CONSUME, RESET, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT -> false;
+            case PASS_THROUGH, CONSUME, DISMISS_PANEL, RESET, FINISH_RECORDING, CONFIRM_VOICE,
+                    CANCEL_VOICE, REPLACE_DRAFT -> false;
+        };
+    }
+
+    static boolean shouldDismissPanel(ActionType actionType) {
+        if (actionType == null) return false;
+        return switch (actionType) {
+            case PASS_THROUGH, CONSUME -> false;
+            case DISMISS_PANEL, STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER, RESET,
+                    SWITCH_LANGUAGE, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT -> true;
         };
     }
 
@@ -205,6 +218,14 @@ final class HardwareKeyRouter {
         pendingShiftKeyCode = 0;
         if (isNonShiftModifierKey(keyCode)) {
             return Action.passThrough();
+        }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE
+                && ctx.showingPanel()
+                && !ctx.hasRecording()
+                && !ctx.hasPending()
+                && !ctx.composing()
+                && !ctx.hasTranscript()) {
+            return intercept(keyCode, Action.dismissPanel());
         }
         if (ctx.directOnly() || ctx.rimeBlocked()) {
             return Action.passThrough();

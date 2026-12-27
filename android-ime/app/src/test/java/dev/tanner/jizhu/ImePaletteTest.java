@@ -52,6 +52,14 @@ public class ImePaletteTest {
         assertEquals(ImePalette.LIGHT.ink, ImePalette.LIGHT.textColorFor(ImePalette.LIGHT.paper));
         assertEquals(ImePalette.LIGHT.ink, ImePalette.LIGHT.textColorFor(0));
 
+        assertEquals(ImePalette.LIGHT.onInk, ImePalette.LIGHT.secondaryTextColorFor(ImePalette.LIGHT.ink));
+        assertEquals(ImePalette.LIGHT.onShiftActive, ImePalette.LIGHT.secondaryTextColorFor(ImePalette.LIGHT.shiftActive));
+        assertEquals(ImePalette.LIGHT.keyHint, ImePalette.LIGHT.secondaryTextColorFor(ImePalette.LIGHT.key));
+        assertEquals(ImePalette.LIGHT.langInactive, ImePalette.LIGHT.secondaryTextColorFor(ImePalette.LIGHT.action));
+        assertEquals(ImePalette.LIGHT.muted, ImePalette.LIGHT.secondaryTextColorFor(ImePalette.LIGHT.gold));
+        assertEquals(ImePalette.LIGHT.muted, ImePalette.LIGHT.secondaryTextColorFor(ImePalette.LIGHT.rose));
+        assertEquals(ImePalette.LIGHT.muted, ImePalette.LIGHT.secondaryTextColorFor(0));
+
         assertEquals(ImePalette.LIGHT.rippleLight, ImePalette.LIGHT.rippleColorFor(ImePalette.LIGHT.ink));
         assertEquals(ImePalette.LIGHT.rippleLight, ImePalette.LIGHT.rippleColorFor(ImePalette.LIGHT.shiftActive));
         assertEquals(ImePalette.LIGHT.rippleDark, ImePalette.LIGHT.rippleColorFor(ImePalette.LIGHT.key));
@@ -65,6 +73,14 @@ public class ImePaletteTest {
         assertEquals(ImePalette.DARK.text, ImePalette.DARK.textColorFor(ImePalette.DARK.action));
         assertEquals(ImePalette.DARK.ink, ImePalette.DARK.textColorFor(ImePalette.DARK.paper));
         assertEquals(ImePalette.DARK.ink, ImePalette.DARK.textColorFor(0));
+
+        assertEquals(ImePalette.DARK.onInk, ImePalette.DARK.secondaryTextColorFor(ImePalette.DARK.ink));
+        assertEquals(ImePalette.DARK.onShiftActive, ImePalette.DARK.secondaryTextColorFor(ImePalette.DARK.shiftActive));
+        assertEquals(ImePalette.DARK.keyHint, ImePalette.DARK.secondaryTextColorFor(ImePalette.DARK.key));
+        assertEquals(ImePalette.DARK.langInactive, ImePalette.DARK.secondaryTextColorFor(ImePalette.DARK.action));
+        assertEquals(ImePalette.DARK.muted, ImePalette.DARK.secondaryTextColorFor(ImePalette.DARK.gold));
+        assertEquals(ImePalette.DARK.muted, ImePalette.DARK.secondaryTextColorFor(ImePalette.DARK.rose));
+        assertEquals(ImePalette.DARK.muted, ImePalette.DARK.secondaryTextColorFor(0));
 
         assertEquals(ImePalette.DARK.rippleDark, ImePalette.DARK.rippleColorFor(ImePalette.DARK.ink));
         assertEquals(ImePalette.DARK.rippleLight, ImePalette.DARK.rippleColorFor(ImePalette.DARK.key));
@@ -191,13 +207,16 @@ public class ImePaletteTest {
             assertContrast(name + " text on action[" + i + "]", palette.text, actionSurface);
             assertContrast(name + " langInactive on action[" + i + "]", palette.langInactive, actionSurface);
             assertContrast(name + " muted on root[" + i + "]", palette.muted, rootBg);
+            assertContrast(name + " secondary(0) on root[" + i + "]", palette.secondaryTextColorFor(0), rootBg);
             assertContrast(name + " ink on root[" + i + "]", palette.ink, rootBg);
             assertContrast(name + " ink on toolbarButton[" + i + "]", palette.ink, toolbarSurface);
             assertContrast(name + " ink on symbolTabActive[" + i + "]", palette.ink, tabActiveSurface);
         }
 
         assertContrast(name + " onGold on gold", palette.onGold, palette.gold);
+        assertContrast(name + " secondary(gold) on gold", palette.secondaryTextColorFor(palette.gold), palette.gold);
         assertContrast(name + " onRose on rose", palette.onRose, palette.rose);
+        assertContrast(name + " secondary(rose) on rose", palette.secondaryTextColorFor(palette.rose), palette.rose);
         assertContrast(name + " onShiftActive on shiftActive", palette.onShiftActive, palette.shiftActive);
         assertContrast(name + " previewText on previewSurface", palette.previewText, palette.previewSurface);
         assertContrast(name + " onInk on ink", palette.onInk, palette.ink);
