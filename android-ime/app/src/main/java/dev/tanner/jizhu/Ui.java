@@ -202,7 +202,7 @@ final class Ui {
         return button;
     }
 
-    private void configureButtonBase(Button button, String title, int color, View.OnClickListener action) {
+    private void configureButtonBase(Button button, CharSequence title, int color, View.OnClickListener action) {
         button.setAllCaps(false);
         button.setStateListAnimator(null);
         button.setText(title);
@@ -224,7 +224,7 @@ final class Ui {
         button.setTextSize(size);
     }
 
-    private void configureImeButton(Button button, String title, int color, int nominalSp,
+    private void configureImeButton(Button button, CharSequence title, int color, int nominalSp,
                                     int containerHeightDp, boolean autoSize, View.OnClickListener action) {
         configureButtonBase(button, title, color, action);
         if (autoSize) {
@@ -241,7 +241,7 @@ final class Ui {
         return button;
     }
 
-    Button imeButton(String title, int color, int nominalSp, int containerHeightDp, View.OnClickListener action) {
+    Button imeButton(CharSequence title, int color, int nominalSp, int containerHeightDp, View.OnClickListener action) {
         Button button = new Button(context);
         configureImeButton(button, title, color, nominalSp, containerHeightDp, false, action);
         return button;
