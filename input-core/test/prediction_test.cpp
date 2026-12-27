@@ -789,7 +789,8 @@ void testComposerEnglishExactMatch() {
     }
 
     // Genuine typos and missing-apostrophe contractions (even when the apostrophe-less
-    // spelling appears in tailFirst top 90%) still produce priority typo corrections.
+    // spelling appears in englishCompletions, commonFirst, or tailFirst top 90%) still
+    // surface priority corrections while keeping the raw input in slot 1.
     for (const auto& [typo, expected, expectedHint] :
          std::initializer_list<std::tuple<const char*, const char*, const char*>>{
              {"helo", "hello", "2 纠错 hello"},
@@ -804,6 +805,20 @@ void testComposerEnglishExactMatch() {
              {"youre", "you're", "2 纠错 you're"},
              {"Isnt", "Isn't", "2 纠错 Isn't"},
              {"WOULDNT", "WOULDN'T", "2 纠错 WOULDN'T"},
+             {"dont", "don't", "2 纠错 don't"},
+             {"thats", "that's", "2 纠错 that's"},
+             {"lets", "let's", "2 纠错 let's"},
+             {"cant", "can't", "2 纠错 can't"},
+             {"ill", "i'll", "2 纠错 i'll"},
+             {"shell", "she'll", "2 纠错 she'll"},
+             {"shed", "she'd", "2 纠错 she'd"},
+             {"its", "it's", "2 纠错 it's"},
+             {"well", "we'll", "2 纠错 we'll"},
+             {"Dont", "Don't", "2 纠错 Don't"},
+             {"DONT", "DON'T", "2 纠错 DON'T"},
+             {"Cant", "Can't", "2 纠错 Can't"},
+             {"Thats", "That's", "2 纠错 That's"},
+             {"Lets", "Let's", "2 纠错 Let's"},
          }) {
         auto view = typeWord(typo);
         assert(view.candidates.size() >= 2);
@@ -812,9 +827,26 @@ void testComposerEnglishExactMatch() {
         assert(view.hint == expectedHint);
     }
 
+    // Valid words that also have Step 1 priority prefix completions keep raw input in slot 1,
+    // priority completions next, and still surface their missing-apostrophe contractions.
+    for (const auto& [word, prefixCompletion, contraction] :
+         std::initializer_list<std::tuple<const char*, const char*, const char*>>{
+             {"hell", "hello", "he'll"},
+             {"were", "weren't", "we're"},
+         }) {
+        auto view = typeWord(word);
+        assert(view.candidates.size() >= 3);
+        assert(view.candidates[0] == word);
+        assert(view.candidates[1] == prefixCompletion);
+        assert(view.candidates[2] == contraction);
+        assert(view.hint == std::string("2 补全 ") + prefixCompletion);
+    }
+
     // Personal habits: mixed-case exact match surfaces override and suppresses typo corrections,
-    // while non-dictionary habits suppress corrections only when noLearning is false.
-    composer.setHabits({{"iPhone", "english", "iphone"}, {"hellx", "english", "hellx"}});
+    // apostrophe habits surface on missing-apostrophe input, and all habits respect noLearning.
+    composer.setHabits({{"iPhone", "english", "iphone"},
+                        {"hellx", "english", "hellx"},
+                        {"O'Reilly", "english", "o'reilly"}});
     {
         auto view = typeWord("iphone");
         assert(view.candidates.size() >= 2);
@@ -827,6 +859,13 @@ void testComposerEnglishExactMatch() {
         assert(view.candidates.size() == 1);
         assert(view.candidates[0] == "hellx");
         assert(view.hint.empty());
+    }
+    {
+        auto view = typeWord("oreilly");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == "oreilly");
+        assert(view.candidates[1] == "O'Reilly");
+        assert(view.hint == "2 纠错 O'Reilly");
     }
 
     assert(composer.setNoLearning(true));
@@ -842,7 +881,13 @@ void testComposerEnglishExactMatch() {
         assert(view.candidates[1] == "hello");
         assert(view.hint == "2 纠错 hello");
     }
+    {
+        auto view = typeWord("oreilly");
+        assert(std::find(view.candidates.begin(), view.candidates.end(), "O'Reilly") ==
+               view.candidates.end());
+    }
     assert(composer.setNoLearning(false));
+    composer.setHabits({});
 }
 
 #ifdef _WIN32
