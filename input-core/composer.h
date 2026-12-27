@@ -436,15 +436,16 @@ private:
             return left + raw_.substr(start, length) + right;
         };
         constexpr auto capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        const auto start = raw_.find_first_of(capitals);
-        if (start != std::string::npos) {
-            auto end = std::min(raw_.find_first_not_of(capitals, start), raw_.size());
-            auto length = end - start;
+        for (size_t pos = raw_.find_first_of(capitals); pos != std::string::npos;
+             pos = raw_.find_first_of(capitals, pos)) {
+            const auto end = std::min(raw_.find_first_not_of(capitals, pos), raw_.size());
+            const auto length = end - pos;
             if (length >= 2 && length < raw_.size()) {
-                if (english(lower.substr(0, start)) || english(lower.substr(end))) return {};
-                auto result = join(start, length);
+                if (english(lower.substr(0, pos)) || english(lower.substr(end))) return {};
+                auto result = join(pos, length);
                 if (!result.empty()) return result;
             }
+            pos = end;
         }
         for (size_t n = lower.size() - 1; n >= 2; --n) {
             for (bool front : {true, false}) {

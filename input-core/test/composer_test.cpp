@@ -5,9 +5,15 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
+
+struct ProbeTranslation {
+    std::string preedit;
+    std::string text;
+};
 
 struct FakeRimeState {
     RimeSessionId mainSession = 1;
@@ -26,6 +32,9 @@ struct FakeRimeState {
     std::vector<int> iteratorStarts;
     size_t iteratorSteps = 0;
     std::vector<size_t> selectedNativeIndices;
+    std::string probeInput;
+    std::unordered_map<std::string, ProbeTranslation> probeTranslations;
+    RimeCandidate probeCandidate{};
 
     void resetComposition() {
         input.clear();
@@ -61,9 +70,9 @@ Bool fakeGetCurrentSchema(RimeSessionId, char* schemaId, size_t bufferSize) {
     return True;
 }
 
-Bool fakeSelectSchema(RimeSessionId, const char* schemaId) {
+Bool fakeSelectSchema(RimeSessionId session, const char* schemaId) {
     if (!g_state || !schemaId) return False;
-    g_state->schema = schemaId;
+    if (session == g_state->mainSession) g_state->schema = schemaId;
     return True;
 }
 
@@ -161,10 +170,36 @@ void fakeCandidateListEnd(RimeCandidateListIterator* it) {
     it->ptr = nullptr;
 }
 
-Bool fakeSetInput(RimeSessionId, const char*) { return False; }
+Bool fakeSetInput(RimeSessionId session, const char* input) {
+    if (!g_state || !input || session == g_state->mainSession) return False;
+    g_state->probeInput = input;
+    return True;
+}
 
-Bool fakeGetContext(RimeSessionId, RimeContext* ctx) {
+Bool fakeGetContext(RimeSessionId session, RimeContext* ctx) {
     if (!g_state || !ctx) return False;
+    if (session != g_state->mainSession) {
+        ctx->composition.sel_start = 0;
+        ctx->composition.cursor_pos = 0;
+        ctx->composition.length = 0;
+        ctx->composition.preedit = nullptr;
+        ctx->menu.num_candidates = 0;
+        ctx->menu.candidates = nullptr;
+        ctx->commit_text_preview = nullptr;
+        auto it = g_state->probeTranslations.find(g_state->probeInput);
+        if (it != g_state->probeTranslations.end()) {
+            auto& entry = it->second;
+            ctx->composition.cursor_pos = static_cast<int>(entry.preedit.size());
+            ctx->composition.length = static_cast<int>(entry.preedit.size());
+            ctx->composition.preedit = entry.preedit.data();
+            g_state->probeCandidate = {};
+            g_state->probeCandidate.text = entry.text.data();
+            ctx->menu.num_candidates = 1;
+            ctx->menu.candidates = &g_state->probeCandidate;
+            ctx->commit_text_preview = entry.text.data();
+        }
+        return True;
+    }
     ctx->composition.sel_start = static_cast<int>(g_state->selStart);
     ctx->composition.cursor_pos = static_cast<int>(g_state->preedit.size());
     ctx->composition.length = static_cast<int>(g_state->preedit.size());
@@ -607,6 +642,93 @@ void testNoLearningSkipsPersonalAndHabitPromotions() {
     assert((state.selectedNativeIndices == std::vector<size_t>{0}));
 }
 
+void testMixedCapitalizedPinyinAcronyms() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"wode", {"wo de", "我的"}},
+        {"wo", {"wo", "我"}},
+        {"jiekou", {"jie kou", "接口"}},
+        {"nihao", {"ni hao", "你好"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    struct Case {
+        const char* input;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"WodePDF", "我的PDF"},
+        {"WodeAI", "我的AI"},
+        {"WoIOS", "我IOS"},
+        {"WodeAPIjiekou", "我的API接口"},
+        {"NiHaoSDK", "你好SDK"},
+    };
+
+    for (const auto& tc : cases) {
+        composer.clear();
+        typeString(composer, tc.input);
+        auto view = composer.view();
+        assert(view.preedit == tc.input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == tc.expected);
+        assert(view.candidates[1] == tc.input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == tc.expected);
+        assert(composer.selection().kind == "mixed");
+    }
+}
+
+void testMixedUppercaseControlsRemainLiteral() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"to", {"to", "妥"}},
+        {"open", {"o pen", "偶喷"}},
+        {"http", {"h t t p", "假"}},
+        {"test", {"te si", "特"}},
+        {"wode", {"wo de", "我的"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // TitleCase English words, English CamelCase controls, all-uppercase acronyms,
+    // and unknown TitleCase words without a multi-letter uppercase run stay literal.
+    const char* controls[] = {
+        "Apple",
+        "Opened",
+        "ToPDF",
+        "OpenAI",
+        "HttpURL",
+        "PDFTest",
+        "PDF",
+        "Tanner",
+    };
+
+    for (const char* input : controls) {
+        composer.clear();
+        typeString(composer, input);
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+}
+
 void testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect() {
     struct Case {
         std::string lower;
@@ -692,6 +814,8 @@ int main() {
     testOutOfVocabularyAndBoundedLookupFallback();
     testNonNativePromotionKindsSkipNativeLookup();
     testNoLearningSkipsPersonalAndHabitPromotions();
+    testMixedCapitalizedPinyinAcronyms();
+    testMixedUppercaseControlsRemainLiteral();
     testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
