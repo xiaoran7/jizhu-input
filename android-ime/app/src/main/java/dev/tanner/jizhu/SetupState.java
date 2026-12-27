@@ -32,9 +32,132 @@ final class SetupState {
         }
     }
 
+    static final class BackGuard {
+        enum Action { NONE, REGISTER, UNREGISTER }
+        enum BackHandling { EXIT, PROMPT_DIRTY }
+
+        private boolean registered;
+        private boolean destroyed;
+
+        Action onDirtyChanged(boolean dirty) {
+            if (destroyed) return Action.NONE;
+            if (dirty && !registered) {
+                registered = true;
+                return Action.REGISTER;
+            }
+            if (!dirty && registered) {
+                registered = false;
+                return Action.UNREGISTER;
+            }
+            return Action.NONE;
+        }
+
+        Action onDestroy() {
+            destroyed = true;
+            if (registered) {
+                registered = false;
+                return Action.UNREGISTER;
+            }
+            return Action.NONE;
+        }
+
+        boolean isRegistered() {
+            return registered;
+        }
+
+        static BackHandling onBackRequested(boolean dirty) {
+            return dirty ? BackHandling.PROMPT_DIRTY : BackHandling.EXIT;
+        }
+    }
+
+    static final class SaveVerification {
+        enum FeedbackTone { NONE, MUTED, SUCCESS, WARN, ERROR }
+
+        private int generation;
+        private boolean verifying;
+        private String feedbackText = "";
+        private FeedbackTone feedbackTone = FeedbackTone.NONE;
+
+        int begin() {
+            verifying = true;
+            feedbackText = "已保存，正在验证服务连接与令牌…";
+            feedbackTone = FeedbackTone.MUTED;
+            return ++generation;
+        }
+
+        void showSavedDisabled() {
+            generation++;
+            verifying = false;
+            feedbackText = "已保存（同步已关闭）";
+            feedbackTone = FeedbackTone.MUTED;
+        }
+
+        void cancel() {
+            generation++;
+            verifying = false;
+            feedbackText = "";
+            feedbackTone = FeedbackTone.NONE;
+        }
+
+        boolean finish(int completedGeneration, JizhuEventReporter.VerificationResult result) {
+            if (completedGeneration != generation) return false;
+            verifying = false;
+            if (result == null) {
+                feedbackText = "";
+                feedbackTone = FeedbackTone.NONE;
+                return true;
+            }
+            switch (result.state()) {
+                case VERIFIED -> {
+                    feedbackText = "已保存，连接与令牌验证通过";
+                    feedbackTone = FeedbackTone.SUCCESS;
+                }
+                case AUTH_ERROR -> {
+                    feedbackText = "已保存，但认证失败（HTTP " + result.httpCode() + "），请检查访问令牌";
+                    feedbackTone = FeedbackTone.ERROR;
+                }
+                case REQUEST_ERROR -> {
+                    feedbackText = result.httpCode() == 200
+                            ? "已保存，但该地址返回的不是机杼服务响应（HTTP 200），请检查服务地址"
+                            : "已保存，但服务返回异常（HTTP " + result.httpCode() + "），请检查服务地址";
+                    feedbackTone = FeedbackTone.ERROR;
+                }
+                case UNREACHABLE -> {
+                    feedbackText = result.httpCode() > 0
+                            ? "已离线保存，服务端暂时不可用（HTTP " + result.httpCode() + "），稍后将自动重试"
+                            : "已离线保存，暂时无法连接服务，恢复网络后将自动重试";
+                    feedbackTone = FeedbackTone.WARN;
+                }
+            }
+            return true;
+        }
+
+        boolean isVerifying() {
+            return verifying;
+        }
+
+        String saveButtonLabel() {
+            return verifying ? "正在验证…" : "保存设置";
+        }
+
+        boolean hasFeedback() {
+            return !feedbackText.isEmpty() && feedbackTone != FeedbackTone.NONE;
+        }
+
+        String feedbackText() {
+            return feedbackText;
+        }
+
+        FeedbackTone feedbackTone() {
+            return feedbackTone;
+        }
+    }
+
     static final class SyncForm {
         private JizhuEventReporter.Settings saved;
         private boolean tokenPreloaded;
+        private boolean tokenClearedNotice;
+        private boolean tokenVisible;
 
         SyncForm(JizhuEventReporter.Settings saved) {
             onSaved(saved);
@@ -43,14 +166,48 @@ final class SetupState {
         void onSaved(JizhuEventReporter.Settings updated) {
             this.saved = updated;
             this.tokenPreloaded = !updated.token().isEmpty();
+            this.tokenClearedNotice = false;
+            this.tokenVisible = false;
         }
 
         boolean isTokenPreloaded() {
             return tokenPreloaded;
         }
 
+        boolean isTokenClearedNoticeVisible() {
+            return tokenClearedNotice;
+        }
+
+        boolean isTokenVisible() {
+            return tokenVisible;
+        }
+
+        boolean toggleTokenVisibility() {
+            tokenVisible = !tokenVisible;
+            return tokenVisible;
+        }
+
+        boolean setTokenVisible(boolean visible) {
+            boolean changed = tokenVisible != visible;
+            tokenVisible = visible;
+            return changed;
+        }
+
+        boolean resetTokenVisibility() {
+            return setTokenVisible(false);
+        }
+
+        String tokenVisibilityButtonLabel() {
+            return tokenVisible ? "隐藏" : "显示";
+        }
+
+        String tokenVisibilityContentDescription() {
+            return tokenVisible ? "隐藏访问令牌" : "显示访问令牌";
+        }
+
         void onTokenUserEdited() {
             tokenPreloaded = false;
+            tokenClearedNotice = false;
         }
 
         boolean shouldClearTokenOnAddressChange(String newAddress) {
@@ -61,6 +218,7 @@ final class SetupState {
             if (currentOrigin == null) return false;
             if (!currentOrigin.equals(savedOrigin)) {
                 tokenPreloaded = false;
+                tokenClearedNotice = true;
                 return true;
             }
             return false;

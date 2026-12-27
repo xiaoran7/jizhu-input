@@ -83,4 +83,21 @@ public class UploadRetryTest {
         for (int status : new int[]{200, 201, 301, 400, 401, 403, 404, 409, 422})
             assertFalse(UploadRetry.transientStatus(status));
     }
+
+    @Test public void reconfigureInvokesOnSettledCallbackAfterDrainSettles() {
+        int[] settled = {0};
+        results.addAll(List.of(SENT, IDLE, RETRY, STOP));
+
+        uploads.reconfigure(() -> settled[0]++);
+        assertEquals(1, settled[0]);
+        assertEquals(2, results.size());
+
+        uploads.reconfigure(() -> settled[0]++);
+        assertEquals(2, settled[0]);
+        assertEquals(1, results.size());
+
+        uploads.reconfigure(() -> settled[0]++);
+        assertEquals(3, settled[0]);
+        assertTrue(results.isEmpty());
+    }
 }

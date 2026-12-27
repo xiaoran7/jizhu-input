@@ -175,6 +175,10 @@ final class DreamHabits {
             lastFailure = null;
         }
 
+        boolean isFetching() {
+            return fetching;
+        }
+
         boolean isPaused() {
             return paused;
         }

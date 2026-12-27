@@ -62,16 +62,21 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     record SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope,
-                      SyncStatus uploadDetail, SyncStatus dreamDetail) {
+                      SyncStatus uploadDetail, SyncStatus dreamDetail, boolean manualRetrying) {
         enum State { DISABLED, IDLE, RETRYING, PAUSED_AUTH, PAUSED_ERROR }
         enum Scope { NONE, UPLOAD, DREAM, BOTH }
 
         SyncStatus(State state, int httpCode, String reason, int pendingCount) {
-            this(state, httpCode, reason, pendingCount, Scope.NONE, null, null);
+            this(state, httpCode, reason, pendingCount, Scope.NONE, null, null, false);
         }
 
         SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope) {
-            this(state, httpCode, reason, pendingCount, scope, null, null);
+            this(state, httpCode, reason, pendingCount, scope, null, null, false);
+        }
+
+        SyncStatus(State state, int httpCode, String reason, int pendingCount, Scope scope,
+                   SyncStatus uploadDetail, SyncStatus dreamDetail) {
+            this(state, httpCode, reason, pendingCount, scope, uploadDetail, dreamDetail, false);
         }
     }
 
@@ -207,7 +212,51 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
+    static final class ManualRetryTracker {
+        private int generation;
+        private boolean uploadPending;
+        private boolean dreamPending;
+
+        synchronized int begin(boolean waitUpload, boolean waitDream) {
+            generation++;
+            uploadPending = waitUpload;
+            dreamPending = waitDream;
+            return generation;
+        }
+
+        synchronized boolean isActive() {
+            return uploadPending || dreamPending;
+        }
+
+        synchronized boolean onUploadSettled(int completedGeneration) {
+            if (completedGeneration != generation || !uploadPending) return false;
+            uploadPending = false;
+            return true;
+        }
+
+        synchronized boolean onDreamSettled(int completedGeneration) {
+            if (completedGeneration != generation || !dreamPending) return false;
+            dreamPending = false;
+            return true;
+        }
+
+        synchronized boolean onDreamSettled() {
+            if (!dreamPending) return false;
+            dreamPending = false;
+            return true;
+        }
+
+        synchronized boolean cancel() {
+            boolean wasActive = isActive();
+            generation++;
+            uploadPending = false;
+            dreamPending = false;
+            return wasActive;
+        }
+    }
+
     private final PendingCounter pendingCounter = new PendingCounter();
+    private final ManualRetryTracker manualRetry = new ManualRetryTracker();
     private final Object syncStatusLock = new Object();
     private volatile Settings settings;
     private SyncStatus uploadSyncStatus;
@@ -320,12 +369,13 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
         SyncStatus combined;
         synchronized (syncStatusLock) {
+            manualRetry.cancel();
             if (!updated.uploadsEnabled()) {
                 uploadSyncStatus = new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0, SyncStatus.Scope.NONE);
             }
             dreamSyncStatus = new SyncStatus(updated.dream() ? SyncStatus.State.IDLE : SyncStatus.State.DISABLED,
                     0, "", 0, SyncStatus.Scope.NONE);
-            combined = combineSyncStatus(updated, uploadSyncStatus, dreamSyncStatus);
+            combined = combineSyncStatus(updated, uploadSyncStatus, dreamSyncStatus, false);
             syncStatus = combined;
         }
         notifySyncStatus(combined);
@@ -355,17 +405,18 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         SyncStatus combined;
         synchronized (syncStatusLock) {
             uploadSyncStatus = next;
-            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus);
+            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus, manualRetry.isActive());
             syncStatus = combined;
         }
         notifySyncStatus(combined);
     }
 
-    private void updateDreamStatus(SyncStatus next) {
+    private void updateDreamStatusAndSettle(SyncStatus next) {
         SyncStatus combined;
         synchronized (syncStatusLock) {
             dreamSyncStatus = next;
-            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus);
+            manualRetry.onDreamSettled();
+            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus, manualRetry.isActive());
             syncStatus = combined;
         }
         notifySyncStatus(combined);
@@ -412,6 +463,10 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     static SyncStatus combineSyncStatus(Settings current, SyncStatus upload, SyncStatus dream) {
+        return combineSyncStatus(current, upload, dream, false);
+    }
+
+    static SyncStatus combineSyncStatus(Settings current, SyncStatus upload, SyncStatus dream, boolean manualRetrying) {
         if (current == null || (!current.uploadsEnabled() && !current.dream())) {
             return new SyncStatus(SyncStatus.State.DISABLED, 0, "", 0, SyncStatus.Scope.NONE);
         }
@@ -426,15 +481,15 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         int pending = Math.max(0, effectiveUpload.pendingCount());
         if (uploadSeverity == 0 && dreamSeverity == 0) {
             return new SyncStatus(SyncStatus.State.IDLE, 0, "", pending,
-                    pending > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE);
+                    pending > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE, null, null, manualRetrying);
         }
         if (uploadSeverity > 0 && dreamSeverity == 0) {
             return new SyncStatus(effectiveUpload.state(), effectiveUpload.httpCode(), effectiveUpload.reason(),
-                    pending, SyncStatus.Scope.UPLOAD);
+                    pending, SyncStatus.Scope.UPLOAD, null, null, manualRetrying);
         }
         if (uploadSeverity == 0) {
             return new SyncStatus(effectiveDream.state(), effectiveDream.httpCode(), effectiveDream.reason(),
-                    pending, SyncStatus.Scope.DREAM);
+                    pending, SyncStatus.Scope.DREAM, null, null, manualRetrying);
         }
         SyncStatus uploadSnapshot = new SyncStatus(effectiveUpload.state(), effectiveUpload.httpCode(),
                 effectiveUpload.reason(), pending, SyncStatus.Scope.UPLOAD);
@@ -446,7 +501,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
                 ? dreamSnapshot
                 : (uploadSnapshot.httpCode() > 0 ? uploadSnapshot : dreamSnapshot);
         return new SyncStatus(primary.state(), primary.httpCode(), primary.reason(), pending,
-                SyncStatus.Scope.BOTH, uploadSnapshot, dreamSnapshot);
+                SyncStatus.Scope.BOTH, uploadSnapshot, dreamSnapshot, manualRetrying);
     }
 
     private static String formatBranchBanner(SyncStatus status, boolean combined) {
@@ -507,6 +562,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
 
     static String retryButtonLabel(SyncStatus status) {
         if (status == null) return "立即重试";
+        if (status.manualRetrying()) return "正在重试…";
         if (status.state() == SyncStatus.State.RETRYING) return "立即重试";
         SyncStatus.Scope scope = status.scope() == null ? SyncStatus.Scope.NONE : status.scope();
         return switch (scope) {
@@ -591,20 +647,28 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
     }
 
     void refreshHabits() {
+        startHabitsRefresh();
+    }
+
+    private boolean startHabitsRefresh() {
         Settings current = settings;
         var request = habits;
-        if (!current.dream() || !request.start(SystemClock.elapsedRealtime())) return;
+        if (!current.dream()) return false;
+        if (!request.start(SystemClock.elapsedRealtime())) {
+            return request.isFetching();
+        }
         new Thread(() -> {
             var result = DreamHabits.fetchResult(current, deviceId);
             main.post(() -> finishHabits(request, result));
         }, "jizhu-habits").start();
+        return true;
     }
 
     private void finishHabits(DreamHabits.Refresh request, DreamHabits.FetchResult result) {
         if (request != habits) return;
         request.finishResult(SystemClock.elapsedRealtime(), result);
         if (result.ok()) {
-            updateDreamStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
+            updateDreamStatusAndSettle(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
             if (habitListener != null) habitListener.accept(result.habits());
         } else {
             if (result.httpCode() > 0) {
@@ -612,7 +676,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             } else {
                 Log.w("Jizhu", "Dream habits " + result.failure());
             }
-            updateDreamStatus(statusForDreamFailure(result));
+            updateDreamStatusAndSettle(statusForDreamFailure(result));
         }
     }
 
@@ -740,12 +804,47 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
 
     void retryNow() {
         Settings current = settings;
-        if (current.uploadsEnabled()) uploads.reconfigure();
-        if (current.dream()) {
-            habits.resetRetry();
-            updateDreamStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
-            refreshHabits();
+        boolean waitUpload = current.uploadsEnabled();
+        boolean waitDream = current.dream();
+        if (!waitUpload && !waitDream) return;
+        final int generation;
+        SyncStatus combined;
+        synchronized (syncStatusLock) {
+            if (manualRetry.isActive()) return;
+            generation = manualRetry.begin(waitUpload, waitDream);
+            combined = combineSyncStatus(current, uploadSyncStatus, dreamSyncStatus, true);
+            syncStatus = combined;
         }
+        notifySyncStatus(combined);
+        if (waitUpload) {
+            uploads.reconfigure(() -> onManualUploadSettled(generation));
+        }
+        if (waitDream) {
+            habits.resetRetry();
+            if (!startHabitsRefresh()) {
+                onManualDreamSettled(generation);
+            }
+        }
+    }
+
+    private void onManualUploadSettled(int generation) {
+        SyncStatus combined;
+        synchronized (syncStatusLock) {
+            if (!manualRetry.onUploadSettled(generation)) return;
+            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus, manualRetry.isActive());
+            syncStatus = combined;
+        }
+        notifySyncStatus(combined);
+    }
+
+    private void onManualDreamSettled(int generation) {
+        SyncStatus combined;
+        synchronized (syncStatusLock) {
+            if (!manualRetry.onDreamSettled(generation)) return;
+            combined = combineSyncStatus(settings, uploadSyncStatus, dreamSyncStatus, manualRetry.isActive());
+            syncStatus = combined;
+        }
+        notifySyncStatus(combined);
     }
 
     void refreshSyncStatus() {

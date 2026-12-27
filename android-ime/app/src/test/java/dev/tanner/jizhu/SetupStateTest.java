@@ -107,4 +107,165 @@ public class SetupStateTest {
         assertNull(SetupState.SyncForm.normalizedOrigin("ftp://example.com"));
         assertNull(SetupState.SyncForm.normalizedOrigin("not a uri ://"));
     }
+
+    @Test public void backGuardRegistersOnlyWhileDirtyUnregistersWhenCleanOrDestroyed() {
+        var guard = new SetupState.BackGuard();
+        assertFalse(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(false));
+        assertEquals(SetupState.BackGuard.BackHandling.EXIT, SetupState.BackGuard.onBackRequested(false));
+        assertEquals(SetupState.BackGuard.BackHandling.PROMPT_DIRTY, SetupState.BackGuard.onBackRequested(true));
+
+        assertEquals(SetupState.BackGuard.Action.REGISTER, guard.onDirtyChanged(true));
+        assertTrue(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(true));
+
+        assertEquals(SetupState.BackGuard.Action.UNREGISTER, guard.onDirtyChanged(false));
+        assertFalse(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(false));
+
+        assertEquals(SetupState.BackGuard.Action.REGISTER, guard.onDirtyChanged(true));
+        assertEquals(SetupState.BackGuard.Action.UNREGISTER, guard.onDestroy());
+        assertFalse(guard.isRegistered());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDestroy());
+        assertEquals(SetupState.BackGuard.Action.NONE, guard.onDirtyChanged(true));
+    }
+
+    @Test public void tokenClearedNoticeShowsOnOriginClearAndClearsOnUserEditOrSave() {
+        var saved = new JizhuEventReporter.Settings("https://sync.example.com/jizhu", "saved-secret",
+                true, false, false, false);
+        var form = new SetupState.SyncForm(saved);
+        assertFalse(form.isTokenClearedNoticeVisible());
+
+        // Same-origin or unparseable mid-edit address does not show notice.
+        assertFalse(form.shouldClearTokenOnAddressChange("https://sync.example.com/other"));
+        assertFalse(form.shouldClearTokenOnAddressChange("https://"));
+        assertFalse(form.isTokenClearedNoticeVisible());
+
+        // Origin change clears preloaded token and enables inline security notice.
+        assertTrue(form.shouldClearTokenOnAddressChange("https://other.example.com"));
+        assertTrue(form.isTokenClearedNoticeVisible());
+
+        // Further address edits keep notice visible until user edits token or saves.
+        assertFalse(form.shouldClearTokenOnAddressChange("https://third.example.com"));
+        assertTrue(form.isTokenClearedNoticeVisible());
+
+        // Typing a new token clears the notice.
+        form.onTokenUserEdited();
+        assertFalse(form.isTokenClearedNoticeVisible());
+
+        // Saving also clears the notice after an origin-triggered token clear.
+        form.onSaved(saved);
+        assertTrue(form.shouldClearTokenOnAddressChange("https://other.example.com:8443"));
+        assertTrue(form.isTokenClearedNoticeVisible());
+        form.onSaved(new JizhuEventReporter.Settings("https://other.example.com:8443", "new-secret",
+                true, false, false, false));
+        assertFalse(form.isTokenClearedNoticeVisible());
+    }
+
+    @Test public void tokenVisibilityTogglesUpdatesDescriptionsAndResetsOnPauseOrSave() {
+        var saved = new JizhuEventReporter.Settings("https://sync.example.com", "saved-secret",
+                true, false, false, false);
+        var form = new SetupState.SyncForm(saved);
+        assertFalse(form.isTokenVisible());
+        assertEquals("显示", form.tokenVisibilityButtonLabel());
+        assertEquals("显示访问令牌", form.tokenVisibilityContentDescription());
+
+        assertTrue(form.toggleTokenVisibility());
+        assertTrue(form.isTokenVisible());
+        assertEquals("隐藏", form.tokenVisibilityButtonLabel());
+        assertEquals("隐藏访问令牌", form.tokenVisibilityContentDescription());
+
+        assertTrue(form.resetTokenVisibility());
+        assertFalse(form.isTokenVisible());
+        assertEquals("显示", form.tokenVisibilityButtonLabel());
+        assertFalse(form.resetTokenVisibility());
+
+        assertTrue(form.toggleTokenVisibility());
+        form.onSaved(saved);
+        assertFalse(form.isTokenVisible());
+    }
+
+    @Test public void saveVerificationTracksGenerationsAndCancelsOnUserEdit() {
+        var verification = new SetupState.SaveVerification();
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
+
+        int gen1 = verification.begin();
+        assertTrue(verification.isVerifying());
+        assertEquals("正在验证…", verification.saveButtonLabel());
+        assertTrue(verification.hasFeedback());
+        assertEquals("已保存，正在验证服务连接与令牌…", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.MUTED, verification.feedbackTone());
+
+        // Stale or mismatched generation does not clear busy state or overwrite verifying feedback.
+        var authError = new JizhuEventReporter.VerificationResult(
+                JizhuEventReporter.VerificationResult.State.AUTH_ERROR, 401);
+        assertFalse(verification.finish(gen1 - 1, authError));
+        assertFalse(verification.finish(gen1 + 1, authError));
+        assertTrue(verification.isVerifying());
+        assertEquals("已保存，正在验证服务连接与令牌…", verification.feedbackText());
+
+        // Matching generation completes verification, re-enables save button, and displays verified feedback.
+        var verified = new JizhuEventReporter.VerificationResult(
+                JizhuEventReporter.VerificationResult.State.VERIFIED, 200);
+        assertTrue(verification.finish(gen1, verified));
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+        assertTrue(verification.hasFeedback());
+        assertEquals("已保存，连接与令牌验证通过", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.SUCCESS, verification.feedbackTone());
+
+        // User edit after a completed save clears old success feedback.
+        verification.cancel();
+        assertFalse(verification.isVerifying());
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
+
+        // Save -> edit while verifying -> late callback: button restores, verifying feedback clears,
+        // and late callback does not overwrite the cleared state.
+        int gen2 = verification.begin();
+        assertTrue(verification.isVerifying());
+        assertTrue(verification.hasFeedback());
+        verification.cancel();
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
+        assertFalse(verification.finish(gen2, verified));
+        assertFalse(verification.isVerifying());
+        assertEquals("保存设置", verification.saveButtonLabel());
+        assertFalse(verification.hasFeedback());
+        assertEquals("", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.NONE, verification.feedbackTone());
+
+        // Save -> edit -> save again -> stale gen2/gen3 callback cannot overwrite newer generation.
+        int gen3 = verification.begin();
+        verification.cancel();
+        int gen4 = verification.begin();
+        assertFalse(verification.finish(gen3, authError));
+        assertTrue(verification.isVerifying());
+        assertEquals("已保存，正在验证服务连接与令牌…", verification.feedbackText());
+        var unreachable = new JizhuEventReporter.VerificationResult(
+                JizhuEventReporter.VerificationResult.State.UNREACHABLE, 503);
+        assertTrue(verification.finish(gen4, unreachable));
+        assertFalse(verification.isVerifying());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.WARN, verification.feedbackTone());
+        assertTrue(verification.feedbackText().contains("503"));
+
+        // Saving with sync disabled invalidates prior generation, shows disabled feedback, and clears on edit.
+        int gen5 = verification.begin();
+        verification.showSavedDisabled();
+        assertFalse(verification.isVerifying());
+        assertEquals("已保存（同步已关闭）", verification.feedbackText());
+        assertEquals(SetupState.SaveVerification.FeedbackTone.MUTED, verification.feedbackTone());
+        assertFalse(verification.finish(gen5, verified));
+        assertEquals("已保存（同步已关闭）", verification.feedbackText());
+        verification.cancel();
+        assertFalse(verification.hasFeedback());
+    }
 }
