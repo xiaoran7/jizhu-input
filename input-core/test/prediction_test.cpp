@@ -720,6 +720,57 @@ void testComposerEnglishRanking() {
         assert(typo.hint == "2 纠错 don't");
     }
 
+    // Exact candidate list equivalence across common prefixes, tail prefixes, bottom-10% typos,
+    // changed-initial typos, apostrophe inputs, and inputs longer than englishMaxWordLength.
+    {
+        auto v = type("stat");
+        assert(v.candidates == (std::vector<std::string>{
+            "stat", "state", "states", "station", "statement", "status", "stated", "statistics", "stations"}));
+        assert(v.hint == "2 补全 state");
+    }
+    {
+        auto v = type("tehr");
+        assert(v.candidates == (std::vector<std::string>{"tehr", "tehran", "tear", "ter", "teh", "ther"}));
+        assert(v.hint == "2 补全 tehran");
+    }
+    {
+        auto v = type("teh");
+        assert(v.candidates == (std::vector<std::string>{"teh", "the", "tehran"}));
+        assert(v.hint == "2 纠错 the");
+    }
+    {
+        auto v = type("xreakfast");
+        assert(v.candidates == (std::vector<std::string>{"xreakfast", "breakfast"}));
+        assert(v.hint == "2 纠错 breakfast");
+    }
+    {
+        auto v = type("statistcs");
+        assert(v.candidates == (std::vector<std::string>{"statistcs", "statistics"}));
+        assert(v.hint == "2 纠错 statistics");
+    }
+    {
+        auto v = type("don'");
+        assert(v.candidates == (std::vector<std::string>{"don'", "don't", "done"}));
+        assert(v.hint == "2 补全 don't");
+        auto typo = type("don'x");
+        assert(typo.candidates == (std::vector<std::string>{"don'x", "don't"}));
+        assert(typo.hint == "2 纠错 don't");
+    }
+    {
+        // Inputs at englishMaxWordLength + 1 still find 1-edit corrections; longer inputs clamp safely.
+        auto maxPlusOne = type("telecommunicationsx");
+        assert(maxPlusOne.candidates == (std::vector<std::string>{"telecommunicationsx", "telecommunications"}));
+        assert(maxPlusOne.hint == "2 纠错 telecommunications");
+
+        auto maxPlusTwo = type("internationalization");
+        assert(maxPlusTwo.candidates == (std::vector<std::string>{"internationalization"}));
+        assert(maxPlusTwo.hint.empty());
+
+        auto veryLong = type("abcdefghijklmnopqrstuvwxyz");
+        assert(veryLong.candidates == (std::vector<std::string>{"abcdefghijklmnopqrstuvwxyz"}));
+        assert(veryLong.hint.empty());
+    }
+
     // Personal English habits stay ahead of dictionary candidates and respect setNoLearning(true).
     composer.setHabits({{"StatHub", "english", "stathub"}});
     {
@@ -782,10 +833,13 @@ void testComposerEnglishExactMatch() {
     }
     {
         auto view = typeWord("patch");
-        assert(view.candidates.size() >= 2);
-        assert(view.candidates[0] == "patch");
-        assert(view.candidates[1] == "patches");
+        assert(view.candidates == (std::vector<std::string>{"patch", "patches", "patched"}));
         assert(view.hint == "2 补全 patches");
+    }
+    {
+        auto view = typeWord("telecommunications");
+        assert(view.candidates == (std::vector<std::string>{"telecommunications"}));
+        assert(view.hint.empty());
     }
 
     // Genuine typos and missing-apostrophe contractions (even when the apostrophe-less

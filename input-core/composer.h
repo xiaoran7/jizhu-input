@@ -306,41 +306,72 @@ private:
                 if (choices_.size() == pageSize) return;
             }
         };
-        // A single edit of a word of at least three letters preserves its first
-        // or last letter. Only scan the second bucket for changed initials.
-        auto scan = [&](std::string_view bucket, bool correction, bool changedInitial) {
-            while (!bucket.empty() && choices_.size() < pageSize) {
-                auto end = bucket.find(' ');
-                auto word = bucket.substr(0, end);
-                if (!changedInitial || word.front() != lower.front()) offer(word, word, correction);
-                if (end == bucket.npos) break;
-                bucket.remove_prefix(end + 1);
-            }
-        };
         const bool hasApostrophe = lower.find('\'') != lower.npos;
         const size_t firstIndex = hasApostrophe ? 0 : static_cast<size_t>(lower.front() - 'a');
-        const auto first = hasApostrophe ? std::string_view{} : englishByFirst[firstIndex];
-        const size_t commonEnd = hasApostrophe ? 0 : englishCommonByFirst[firstIndex];
-        const auto commonFirst = first.substr(0, commonEnd);
-        const auto tailFirst = commonEnd == 0
-            ? first
-            : (commonEnd < first.size() ? first.substr(commonEnd + 1) : std::string_view{});
-        const size_t tailOffset = commonEnd == 0 ? 0 : commonEnd + 1;
+        auto scanPrefix = [&](const std::uint16_t* index, const EnglishIndexSlice& slice) {
+            if (slice.count == 0) return;
+            const auto* begin = index + slice.offset;
+            const auto* end = begin + slice.count;
+            const auto* it = std::lower_bound(begin, end, lower,
+                [](std::uint16_t id, std::string_view key) { return englishWord(id) < key; });
+            std::vector<std::uint16_t> matches;
+            for (; it != end; ++it) {
+                const auto word = englishWord(*it);
+                if (word.substr(0, lower.size()) != lower) break;
+                matches.push_back(*it);
+            }
+            std::sort(matches.begin(), matches.end());
+            for (const std::uint16_t id : matches) {
+                const auto word = englishWord(id);
+                offer(word, word, false);
+                if (choices_.size() == pageSize) return;
+            }
+        };
         // Buckets are frequency-ordered; the bottom 10% contains rare corpus typos
         // such as "teh" (1 edit from priority word "the"), so only exact words in
-        // the top 90% of englishByFirst suppress Step 3 priority corrections.
+        // the top 90% of the first-letter bucket suppress Step 3 priority corrections.
         auto inTailTop90 = [&](std::string_view target) {
-            if (tailFirst.empty()) return false;
-            size_t pos = 0;
-            while ((pos = tailFirst.find(target, pos)) != tailFirst.npos) {
-                if ((tailOffset + pos) * 10 >= first.size() * 9) return false;
-                const bool startOk = pos == 0 || tailFirst[pos - 1] == ' ';
-                const size_t end = pos + target.size();
-                const bool endOk = end == tailFirst.size() || tailFirst[end] == ' ';
-                if (startOk && endOk) return true;
-                pos = end;
+            const auto& slice = englishTailPrefixSlices[firstIndex];
+            if (slice.count == 0) return false;
+            const auto* begin = englishTailPrefixIndex + slice.offset;
+            const auto* end = begin + slice.count;
+            const auto* it = std::lower_bound(begin, end, target,
+                [](std::uint16_t id, std::string_view key) { return englishWord(id) < key; });
+            return it != end && englishWord(*it) == target && *it < englishTailTop90Cutoff[firstIndex];
+        };
+        // A single edit of a word of at least three letters preserves its first
+        // or last letter and changes length by at most one. Merge the active length
+        // slices in frequency order to preserve exact ranking.
+        auto scanByLength = [&](const std::uint16_t* index,
+                                const EnglishIndexSlice (&slices)[englishLengthBucketCount],
+                                bool changedInitial) {
+            if (choices_.size() >= pageSize || lower.size() > englishMaxWordLength + 1) return;
+            const size_t lo = std::max(englishMinWordLength, lower.size() - 1);
+            const size_t hi = std::min(englishMaxWordLength, lower.size() + 1);
+            if (lo > hi) return;
+            const std::uint16_t* ptr[3]{};
+            const std::uint16_t* end[3]{};
+            size_t active = 0;
+            for (size_t len = lo; len <= hi; ++len) {
+                const auto& slice = slices[len - englishMinWordLength];
+                if (slice.count == 0) continue;
+                ptr[active] = index + slice.offset;
+                end[active] = ptr[active] + slice.count;
+                ++active;
             }
-            return false;
+            while (choices_.size() < pageSize && active > 0) {
+                size_t best = 0;
+                for (size_t i = 1; i < active; ++i) {
+                    if (*ptr[i] < *ptr[best]) best = i;
+                }
+                const auto word = englishWord(*ptr[best]++);
+                if (ptr[best] == end[best]) {
+                    --active;
+                    ptr[best] = ptr[active];
+                    end[best] = end[active];
+                }
+                if (!changedInitial || word.front() != lower.front()) offer(word, word, true);
+            }
         };
 
         // 1. Exact prefix matches from personal habits and priority completions.
@@ -351,14 +382,14 @@ private:
             offerPriority(true, true);
             if (choices_.size() == pageSize) return;
         }
-        // 2. Exact prefix matches from the common-frequency tier of englishByFirst.
+        // 2. Exact prefix matches from the common-frequency tier of the first-letter bucket.
         if (!hasApostrophe) {
-            scan(commonFirst, false, false);
+            scanPrefix(englishCommonPrefixIndex, englishCommonPrefixSlices[firstIndex]);
             if (choices_.size() == pageSize) return;
         }
         // 3. Single-edit typo corrections from personal habits and priority completions.
         if (!exactKnown && lower.size() >= 3) {
-            // Top-90% tailFirst words suppress arbitrary 1-edit typos (e.g. patch -> watch);
+            // Top-90% tail words suppress arbitrary 1-edit typos (e.g. patch -> watch);
             // missing-apostrophe contractions were already offered in Step 1b.
             if (!hasApostrophe && inTailTop90(lower)) exactKnown = true;
             else {
@@ -367,12 +398,13 @@ private:
             }
         }
         if (hasApostrophe) return;
-        // 4. Exact prefix matches from the remaining tail slice of englishByFirst.
-        scan(tailFirst, false, false);
+        // 4. Exact prefix matches from the remaining tail slice of the first-letter bucket.
+        scanPrefix(englishTailPrefixIndex, englishTailPrefixSlices[firstIndex]);
         if (exactKnown || lower.size() < 3 || choices_.size() == pageSize) return;
-        // 5. Single-edit typo corrections from englishByFirst and englishByLast.
-        scan(first, true, false);
-        scan(englishByLast[lower.back() - 'a'], true, true);
+        // 5. Single-edit typo corrections from length-bounded first-letter and last-letter buckets.
+        scanByLength(englishFirstByLengthIndex, englishFirstByLengthSlices[firstIndex], false);
+        const size_t lastIndex = static_cast<size_t>(lower.back() - 'a');
+        scanByLength(englishLastByLengthIndex, englishLastByLengthSlices[lastIndex], true);
     }
 
     // Lazily resolve deep promoted candidates on select without expanding keystroke refresh.
