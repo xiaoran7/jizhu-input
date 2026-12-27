@@ -1336,7 +1336,8 @@ int wmain(int argc, wchar_t** argv) {
         press(VK_ESCAPE);
     }
     // Real TSF protocol: when OnTestKeyDown returns eaten=FALSE, OnKeyDown is never called.
-    // Shortcuts, Tab, and CapsLock during composition must dismiss the popup on OnTestKeyDown.
+    // Shortcuts and Tab during composition must dismiss the popup on OnTestKeyDown;
+    // Caps Lock passes keys through when idle or after a selection move resets composition.
     type("NIHAO");
     assert(!popup().empty());
     state[VK_CONTROL] = 128;
@@ -1349,8 +1350,6 @@ int wmain(int argc, wchar_t** argv) {
     assert(!popup().empty());
     press(VK_TAB, false);
     assert(popup().empty());
-    type("NIHAO");
-    assert(!popup().empty());
     const BYTE saved_capital = state[VK_CAPITAL];
     state[VK_CAPITAL] = 1;
     assert(SetKeyboardState(state));
@@ -1358,6 +1357,20 @@ int wmain(int argc, wchar_t** argv) {
     state[VK_CAPITAL] = saved_capital;
     assert(SetKeyboardState(state));
     assert(popup().empty());
+    const auto movedEnd = first.contents().size();
+    assert(movedEnd > 0);
+    SendMessage(first.field, EM_SETSEL, movedEnd, movedEnd);
+    type("NIHAO");
+    assert(!popup().empty());
+    press(VK_CAPITAL, false);
+    state[VK_CAPITAL] = 1;
+    assert(SetKeyboardState(state));
+    SendMessage(first.field, EM_SETSEL, 0, 0);
+    press('A', false);
+    state[VK_CAPITAL] = saved_capital;
+    assert(SetKeyboardState(state));
+    assert(popup().empty());
+    SendMessage(first.field, EM_SETSEL, movedEnd, movedEnd);
     // Idle Ctrl+A must reset open quote state on OnTestKeyDown without showing the popup.
     shift(true);
     press(VK_OEM_7);
@@ -1386,9 +1399,15 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_DOWN);
     for (WPARAM key : passthrough_keys) {
         press(key, false);
+        if (key == VK_CAPITAL) {
+            state[VK_CAPITAL] = 1;
+            assert(SetKeyboardState(state));
+        }
         assert(popup().find(L"选中 2") != std::wstring::npos);
     }
     press(VK_SPACE);
+    state[VK_CAPITAL] = saved_capital;
+    assert(SetKeyboardState(state));
     assert(first.contents().ends_with(L"图层"));
     shift(true);
     press(VK_OEM_7);
@@ -1406,15 +1425,31 @@ int wmain(int argc, wchar_t** argv) {
     for (WPARAM key : passthrough_keys) press(key, false);
     press(VK_OEM_PERIOD, false);
     // Caps Lock passes through without discarding pending failed-commit retry text.
+    const auto beforeRetry = first.contents();
     type("NIHAO");
     first.reject = true;
     press(VK_SPACE);
     assert(popup().find(L"空格重试") != std::wstring::npos);
     press(VK_CAPITAL, false);
+    state[VK_CAPITAL] = 1;
+    assert(SetKeyboardState(state));
     assert(popup().find(L"空格重试") != std::wstring::npos);
     first.reject = false;
     press(VK_SPACE);
-    assert(first.contents().ends_with(L"你好"));
+    state[VK_CAPITAL] = saved_capital;
+    assert(SetKeyboardState(state));
+    assert(first.contents() == beforeRetry + L"你好");
+    // Popup candidate clicks remain functional while Caps Lock is active during composition.
+    const auto beforeCapsClick = first.contents();
+    type("NIHAO");
+    assert(popup().find(L"1 你好") != std::wstring::npos);
+    press(VK_CAPITAL, false);
+    state[VK_CAPITAL] = 1;
+    assert(SetKeyboardState(state));
+    click(35, 65);
+    state[VK_CAPITAL] = saved_capital;
+    assert(SetKeyboardState(state));
+    assert(popup().empty() && first.contents() == beforeCapsClick + L"你好");
     // English context must not leak across focus loss or idle shortcut reset.
     type("HELLO ");
     assert(first.contents().ends_with(L"hello "));
