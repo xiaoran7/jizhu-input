@@ -95,11 +95,12 @@ public:
     }
 
     Result habits(const std::wstring& device, json& response) {
-        return requestJson(L"GET", endpoint_.prefix + L"/v1/input/habits?device_id=" + device, {}, response);
+        return requestJson(L"GET", endpoint_.prefix + L"/v1/input/habits?device_id=" + device + L"&platform=windows", {}, response);
     }
 
     Result sendInput(json event) {
         event.erase("sync_server");
+        if (!event.contains("platform")) event["platform"] = "windows";
         return post(endpoint_.prefix + L"/v1/input/events", event, {});
     }
 
@@ -870,8 +871,8 @@ std::string saveRecording(const Destination& destination, const std::string& app
     fs::create_directories(folder);
     const auto id = guid();
     json session{
-        {"session_id", id}, {"device_id", deviceId(folder / "voice-device.id")}, {"app_id", app}, {"language", "zh-CN"},
-        {"started_at", started}, {"model_id", model.id}
+        {"session_id", id}, {"device_id", deviceId(folder / "voice-device.id")}, {"platform", "windows"},
+        {"app_id", app}, {"language", "zh-CN"}, {"started_at", started}, {"model_id", model.id}
     };
     if (!model.version.empty()) session["model_version"] = model.version;
     json events = json::array();

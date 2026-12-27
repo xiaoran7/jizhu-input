@@ -62,6 +62,9 @@ let sessionEpoch = 0;
 let requestSeq = 0;
 let minReadSeq = 0;
 let activeMutations = 0;
+let editingDeviceId = null;
+let editingDeviceValue = '';
+let confirmRemoveDeviceId = null;
 let sessionController = typeof AbortController === 'function' ? new AbortController() : null;
 let readController = typeof AbortController === 'function' ? new AbortController() : null;
 
@@ -122,10 +125,32 @@ function canFocus(element) {
 function captureFocus() {
   const active = document.activeElement;
   if (!active || active === document.body || active === document.documentElement) return null;
-  if (active.dataset?.deviceId !== undefined) return { type: 'device', deviceId: active.dataset.deviceId };
+  if (active.dataset?.deviceId !== undefined) {
+    const deviceId = active.dataset.deviceId;
+    const index = lastData?.devices ? lastData.devices.findIndex(item => item.device_id === deviceId) : -1;
+    return {
+      type: 'device',
+      deviceId,
+      action: active.dataset.deviceAction || 'switch',
+      index
+    };
+  }
   if (active.dataset?.habitIndex !== undefined) return { type: 'habit', index: Number(active.dataset.habitIndex) };
   if (active.id) return { type: 'id', id: active.id };
   return null;
+}
+
+function findDeviceControl(deviceId, action) {
+  const devicesEl = find('#devices');
+  if (action === 'switch') {
+    return [...devicesEl.querySelectorAll('input[role="switch"]')]
+      .find(input => input.dataset.deviceId === deviceId) || null;
+  }
+  const controls = [...devicesEl.querySelectorAll('[data-device-id]')];
+  return controls.find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === action)
+    || controls.find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename')
+    || [...devicesEl.querySelectorAll('input[role="switch"]')].find(input => input.dataset.deviceId === deviceId)
+    || null;
 }
 
 function restoreFocus(target, force = false) {
@@ -133,8 +158,17 @@ function restoreFocus(target, force = false) {
   if (!force && active && active !== document.body && active !== document.documentElement && canFocus(active)) return;
   let candidate = null;
   if (target?.type === 'device') {
-    candidate = [...find('#devices').querySelectorAll('input[role="switch"]')]
-      .find(input => input.dataset.deviceId === target.deviceId) || find('#devices-heading');
+    candidate = findDeviceControl(target.deviceId, target.action || 'switch');
+    if (!canFocus(candidate)) {
+      const devicesEl = find('#devices');
+      const remaining = [...devicesEl.querySelectorAll('[data-device-id]')]
+        .filter(el => el.dataset.deviceAction === 'remove');
+      if (remaining.length && Number.isInteger(target.index) && target.index >= 0) {
+        candidate = remaining[Math.min(target.index, remaining.length - 1)];
+      } else {
+        candidate = find('#devices-heading');
+      }
+    }
     if (!canFocus(candidate)) candidate = find('#devices-heading');
   } else if (target?.type === 'habit') {
     const buttons = [...find('#habits').querySelectorAll('button[data-habit-index]')];
@@ -221,6 +255,9 @@ function logout() {
   lastData = null;
   activeRequests = 0;
   activeStatusText = '';
+  editingDeviceId = null;
+  editingDeviceValue = '';
+  confirmRemoveDeviceId = null;
   removeSession(TOKEN_KEY);
   clearPendingUndo();
   resetPersistentControls();
@@ -238,19 +275,82 @@ function date(ms) {
   return new Date(ms).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' });
 }
 
-function deviceLabel(id) {
-  const windows = /^windows-/i.test(id);
-  const android = /^android-|^[\da-f]{8}-[\da-f-]{27}$/i.test(id);
+function resolveDevicePlatform(device) {
+  const stored = typeof device?.platform === 'string' ? device.platform.trim().toLowerCase() : '';
+  if (stored === 'windows') return 'windows';
+  if (stored === 'android') return 'android';
+  if (stored) return 'generic';
+  const id = String(device?.device_id ?? '');
+  if (/^windows-/i.test(id)) return 'windows';
+  if (/^android-|^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)) return 'android';
+  return 'generic';
+}
+
+function formatDefaultDeviceName(device) {
+  const platform = resolveDevicePlatform(device);
+  const id = String(device?.device_id ?? '');
+  const cleaned = id.replace(/^(windows|android)-/i, '').replace(/[{}]/g, '');
+  const suffix = cleaned.slice(-6);
+  const prefix = platform === 'windows' ? 'Windows' : platform === 'android' ? 'Android' : '设备';
+  return suffix ? prefix + ' · ' + suffix : id;
+}
+
+function formatDeviceName(device) {
+  if (typeof device?.display_name === 'string' && device.display_name.trim()) {
+    return device.display_name.trim();
+  }
+  return formatDefaultDeviceName(device);
+}
+
+function platformIconSvg(platform) {
+  const shape = platform === 'windows'
+    ? '<rect x="1" y="3" width="22" height="15" rx="2"/><path d="M12 18v4m-5 0h10"/>'
+    : platform === 'android'
+      ? '<rect x="6" y="1" width="12" height="22" rx="2"/><path d="M11 20h2"/>'
+      : '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 10h8M8 14h5"/>';
+  return '<svg aria-hidden="true" data-platform="' + platform + '" viewBox="0 0 24 24">' + shape + '</svg>';
+}
+
+function deviceLabel(device, isEditing, onSubmitRename, onCancelRename) {
+  const platform = resolveDevicePlatform(device);
+  const displayName = formatDeviceName(device);
   const label = document.createElement('span');
   label.className = 'device';
-  label.title = id;
-  const shape = windows
-    ? '<rect x="1" y="3" width="22" height="15" rx="2"/><path d="M12 18v4m-5 0h10"/>'
-    : '<rect x="6" y="1" width="12" height="22" rx="2"/><path d="M11 20h2"/>';
-  label.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24">' + shape + '</svg>';
-  const name = windows ? 'Windows' : android ? 'Android' : '';
-  const suffix = id.replace(/^(windows|android)-/i, '').replace(/[{}]/g, '').slice(-6);
-  label.append(name ? name + ' · ' + suffix : id);
+  label.title = device.device_id;
+  label.innerHTML = platformIconSvg(platform);
+  if (isEditing) {
+    const form = document.createElement('form');
+    form.className = 'device-rename-form';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'device-name-input';
+    input.value = editingDeviceValue;
+    input.setAttribute('maxlength', '64');
+    input.setAttribute('placeholder', '留空恢复默认名称');
+    input.setAttribute('aria-label', '设备名称（' + displayName + '）');
+    input.dataset.deviceId = device.device_id;
+    input.dataset.deviceAction = 'rename-input';
+    input.oninput = () => {
+      editingDeviceValue = input.value;
+    };
+    input.onkeydown = event => {
+      if (event?.key === 'Escape') {
+        event.preventDefault?.();
+        onCancelRename();
+      }
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      onSubmitRename();
+    };
+    form.append(input);
+    label.append(form);
+    return label;
+  }
+  const text = document.createElement('span');
+  text.className = 'device-text';
+  text.textContent = displayName;
+  label.append(text);
   return label;
 }
 
@@ -292,19 +392,135 @@ function render(data) {
     return [word.spelling, word.text, word.count ?? '—', remove];
   });
   renderUndoBanner(data);
-  rows('#devices', data.devices, 3, '在手机或 Windows 中填写本站地址和令牌，开启选词同步或梦游。', device => {
+  if (editingDeviceId && !data.devices.some(device => device.device_id === editingDeviceId)) {
+    editingDeviceId = null;
+    editingDeviceValue = '';
+  }
+  if (confirmRemoveDeviceId && !data.devices.some(device => device.device_id === confirmRemoveDeviceId)) {
+    confirmRemoveDeviceId = null;
+  }
+  rows('#devices', data.devices, 4, '在手机或 Windows 中填写本站地址和令牌，开启选词同步或梦游。', device => {
+    const displayName = formatDeviceName(device);
+    const isEditing = editingDeviceId === device.device_id;
+    const isConfirmingRemove = confirmRemoveDeviceId === device.device_id;
+
+    const submitRename = control => {
+      const trimmed = editingDeviceValue.trim();
+      request('/devices/rename', { device_id: device.device_id, display_name: trimmed || null }, {
+        control,
+        statusText: '正在保存设备名称…',
+        onSuccess() {
+          editingDeviceId = null;
+          editingDeviceValue = '';
+        },
+        focusAfterSuccess: { type: 'device', deviceId: device.device_id, action: 'rename' }
+      });
+    };
+
+    const cancelRename = () => {
+      editingDeviceId = null;
+      editingDeviceValue = '';
+      render(lastData);
+      restoreFocus({ type: 'device', deviceId: device.device_id, action: 'rename' }, true);
+    };
+
     const toggle = document.createElement('input');
     toggle.type = 'checkbox';
     toggle.dataset.deviceId = device.device_id;
+    toggle.dataset.deviceAction = 'switch';
     toggle.setAttribute('role', 'switch');
-    toggle.setAttribute('aria-label', device.device_id + ' 接收强化词');
+    toggle.setAttribute('aria-label', displayName + ' 接收强化词');
     toggle.checked = !!device.enabled;
     toggle.onchange = () => request('/settings', { device_id: device.device_id, enabled: toggle.checked }, {
       control: toggle,
       toggle,
       statusText: '正在保存设备设置…'
     });
-    return [deviceLabel(device.device_id), date(device.last_seen_ms), toggle];
+
+    const actions = document.createElement('div');
+    actions.className = 'device-actions';
+    if (isEditing) {
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.textContent = '保存';
+      saveBtn.dataset.deviceId = device.device_id;
+      saveBtn.dataset.deviceAction = 'rename-save';
+      saveBtn.setAttribute('aria-label', '保存 ' + displayName + ' 名称');
+      saveBtn.onclick = () => submitRename(saveBtn);
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = '取消';
+      cancelBtn.dataset.deviceId = device.device_id;
+      cancelBtn.dataset.deviceAction = 'rename-cancel';
+      cancelBtn.setAttribute('aria-label', '取消重命名 ' + displayName);
+      cancelBtn.onclick = cancelRename;
+      actions.append(saveBtn, cancelBtn);
+    } else if (isConfirmingRemove) {
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'danger';
+      confirmBtn.textContent = '确认移除';
+      confirmBtn.dataset.deviceId = device.device_id;
+      confirmBtn.dataset.deviceAction = 'remove-confirm';
+      confirmBtn.setAttribute('aria-label', '确认移除设备 ' + displayName);
+      confirmBtn.onclick = () => request('/devices/remove', { device_id: device.device_id }, {
+        control: confirmBtn,
+        statusText: '正在移除设备…',
+        onSuccess() {
+          confirmRemoveDeviceId = null;
+        }
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = '取消';
+      cancelBtn.dataset.deviceId = device.device_id;
+      cancelBtn.dataset.deviceAction = 'remove-cancel';
+      cancelBtn.setAttribute('aria-label', '取消移除设备 ' + displayName);
+      cancelBtn.onclick = () => {
+        confirmRemoveDeviceId = null;
+        render(lastData);
+        restoreFocus({ type: 'device', deviceId: device.device_id, action: 'remove' }, true);
+      };
+      actions.append(confirmBtn, cancelBtn);
+    } else {
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.textContent = '重命名';
+      renameBtn.dataset.deviceId = device.device_id;
+      renameBtn.dataset.deviceAction = 'rename';
+      renameBtn.setAttribute('aria-label', '重命名 ' + displayName);
+      renameBtn.onclick = () => {
+        confirmRemoveDeviceId = null;
+        editingDeviceId = device.device_id;
+        editingDeviceValue = typeof device.display_name === 'string' ? device.display_name : '';
+        render(lastData);
+        restoreFocus({ type: 'device', deviceId: device.device_id, action: 'rename-input' }, true);
+      };
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.textContent = '移除';
+      removeBtn.dataset.deviceId = device.device_id;
+      removeBtn.dataset.deviceAction = 'remove';
+      removeBtn.setAttribute('aria-label', '移除设备 ' + displayName);
+      removeBtn.onclick = () => {
+        editingDeviceId = null;
+        editingDeviceValue = '';
+        confirmRemoveDeviceId = device.device_id;
+        render(lastData);
+        restoreFocus({ type: 'device', deviceId: device.device_id, action: 'remove-confirm' }, true);
+      };
+      actions.append(renameBtn, removeBtn);
+    }
+
+    return [
+      deviceLabel(device, isEditing, () => submitRename(null), cancelRename),
+      date(device.last_seen_ms),
+      toggle,
+      actions
+    ];
   });
   if (data.running) startPolling();
   else stopPolling();
@@ -324,7 +540,16 @@ function formatError(response, data) {
 }
 
 async function request(path = '', body, options = {}) {
-  const { control = null, toggle = null, statusText = '', silent = false, removedWord = null, restored = false } = options;
+  const {
+    control = null,
+    toggle = null,
+    statusText = '',
+    silent = false,
+    removedWord = null,
+    restored = false,
+    onSuccess = null,
+    focusAfterSuccess = null
+  } = options;
   const isMutation = body !== undefined;
   const epoch = sessionEpoch;
   const wasDisconnected = !login.hidden;
@@ -398,6 +623,11 @@ async function request(path = '', body, options = {}) {
           writeSession(UNDO_KEY, JSON.stringify(pendingUndo));
         } else if (restored) {
           clearPendingUndo();
+        }
+        if (onSuccess) onSuccess();
+        if (focusAfterSuccess) {
+          nextFocus = focusAfterSuccess;
+          forceFocus = true;
         }
         if (isStaleVersion(data)) {
           renderUndoBanner(lastData);

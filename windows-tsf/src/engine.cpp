@@ -226,7 +226,7 @@ bool Runtime::recordSelection(const std::string& input, const Suggestion& choice
     const bool english = choice.kind == "english";
     Json event = {
         {"event_type", "candidate_accepted"}, {"event_id", utf8(guid_string(id))},
-        {"device_id", device_id},
+        {"device_id", device_id}, {"platform", "windows"},
         {"app_id", app_id},
         {"language", english ? "en-US" : "zh-CN"}, {"occurred_at_ms", now},
         {"model_id", "librime"}, {"model_version", model_version},

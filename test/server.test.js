@@ -1268,3 +1268,135 @@ test('POST /v1/input/events commits input_events and habit_devices atomically, p
   assert.equal(database.prepare('SELECT COUNT(*) AS count FROM input_events WHERE event_id = ?').get('tx-event-blank-device').count, 1);
   assert.equal(database.prepare('SELECT 1 FROM habit_devices WHERE device_id = ?').get('   '), undefined);
 });
+
+test('dream device identity ingests client hints without overwriting custom names, validates rename/clear, removes devices preserving history, and re-registers cleanly', async t => {
+  const token = crypto.randomUUID();
+  const server = await createTestServer(token);
+  t.after(server.close);
+  const { database } = server;
+  const authHeaders = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+  const call = (pathname, data, headers = authHeaders) => requestJson(server.baseUrl, '/v1/input/' + pathname, {
+    headers,
+    method: data !== undefined ? 'POST' : 'GET',
+    body: data !== undefined ? JSON.stringify(data) : undefined
+  });
+
+  const androidId = '550e8400-e29b-41d4-a716-446655440000';
+  const voiceGuid = '{12345678-1234-1234-1234-123456789abc}';
+  const legacyId = 'windows-legacy01';
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+
+  // 1. Habits download with platform & default device_name hints registers device.
+  const dl1 = await call(`habits?device_id=${encodeURIComponent(androidId)}&platform=Android&device_name=${encodeURIComponent('Pixel 9')}`);
+  assert.equal(dl1.status, 200);
+
+  // 2. Input event from legacy client without platform/display_name stays backward compatible.
+  const evLegacy = await call('events', {
+    event_id: 'dev-ev-legacy',
+    event_type: 'candidate_accepted',
+    device_id: legacyId,
+    occurred_at_ms: baseMs,
+    payload: { input: 'jizhu', candidate: '机杼' }
+  });
+  assert.equal(evLegacy.status, 201);
+
+  // 3. Input event from Android device with platform hint + voice session from Windows bare GUID.
+  const evAndroid = await call('events', {
+    event_id: 'dev-ev-android',
+    event_type: 'candidate_accepted',
+    device_id: androidId,
+    platform: 'android',
+    occurred_at_ms: baseMs + 1000,
+    payload: { input: 'jizhu', candidate: '机杼' }
+  });
+  assert.equal(evAndroid.status, 201);
+
+  const voiceSession = await call('voice-sessions', {
+    session_id: 'dev-voice-01',
+    device_id: voiceGuid,
+    platform: 'windows',
+    started_at_ms: baseMs + 2000,
+    model_id: 'vosk-zh'
+  });
+  assert.equal(voiceSession.status, 201);
+
+  const overview1 = await call('dream');
+  assert.equal(overview1.status, 200);
+  const byId = list => new Map(list.map(d => [d.device_id, d]));
+  const map1 = byId(overview1.body.devices);
+  assert.equal(map1.get(androidId).platform, 'android');
+  assert.equal(map1.get(androidId).display_name, 'Pixel 9');
+  assert.equal(map1.get(legacyId).platform, null);
+  assert.equal(map1.get(legacyId).display_name, null);
+  assert.equal(map1.get(voiceGuid).platform, 'windows');
+  assert.equal(map1.get(voiceGuid).display_name, null);
+
+  // 4. Rename requires authentication (401 without token).
+  const unauthRename = await call('dream/devices/rename', { device_id: androidId, display_name: 'Hacked' }, { 'content-type': 'application/json' });
+  assert.equal(unauthRename.status, 401);
+  const unauthRemove = await call('dream/devices/remove', { device_id: androidId }, { 'content-type': 'application/json' });
+  assert.equal(unauthRemove.status, 401);
+
+  // 5. Validation rejects control characters, >64 chars, non-strings, and unknown device IDs.
+  assert.equal((await call('dream/devices/rename', { device_id: androidId, display_name: 'a'.repeat(65) })).status, 400);
+  assert.equal((await call('dream/devices/rename', { device_id: androidId, display_name: 'Bad\nName' })).status, 400);
+  assert.equal((await call('dream/devices/rename', { device_id: androidId, display_name: 'Bad\u0000Name' })).status, 400);
+  assert.equal((await call('dream/devices/rename', { device_id: androidId, display_name: 'Bad\u001bName' })).status, 400);
+  assert.equal((await call('dream/devices/rename', { device_id: androidId, display_name: 123 })).status, 400);
+  assert.equal((await call('dream/devices/rename', { device_id: 'missing-device', display_name: 'Valid' })).status, 404);
+  assert.equal((await call('dream/devices/remove', { device_id: 'missing-device' })).status, 404);
+
+  // 6. Valid rename (including 64 trimmed chars) persists and is NOT overwritten by later client hints.
+  const exact64 = ' ' + 'a'.repeat(64) + ' ';
+  const renamed64 = await call('dream/devices/rename', { device_id: androidId, display_name: exact64 });
+  assert.equal(renamed64.status, 200);
+  assert.equal(byId(renamed64.body.devices).get(androidId).display_name, 'a'.repeat(64));
+
+  const renamed = await call('dream/devices/rename', { device_id: androidId, display_name: '  我的主力机  ' });
+  assert.equal(renamed.status, 200);
+  assert.equal(byId(renamed.body.devices).get(androidId).display_name, '我的主力机');
+
+  await call(`habits?device_id=${encodeURIComponent(androidId)}&platform=android&device_name=${encodeURIComponent('Other Name')}`);
+  const afterHint = await call('dream');
+  assert.equal(byId(afterHint.body.devices).get(androidId).display_name, '我的主力机');
+
+  // 7. Clearing display_name via empty string or null resets to null.
+  const cleared = await call('dream/devices/rename', { device_id: androidId, display_name: '   ' });
+  assert.equal(cleared.status, 200);
+  assert.equal(byId(cleared.body.devices).get(androidId).display_name, null);
+
+  // 8. Removing a device deletes only habit_devices row while keeping input_events and voice_sessions immutable.
+  await call('dream/settings', { device_id: androidId, enabled: false });
+  const removedAndroid = await call('dream/devices/remove', { device_id: androidId });
+  assert.equal(removedAndroid.status, 200);
+  assert.equal(byId(removedAndroid.body.devices).has(androidId), false);
+  const removedVoice = await call('dream/devices/remove', { device_id: voiceGuid });
+  assert.equal(removedVoice.status, 200);
+  assert.equal(byId(removedVoice.body.devices).has(voiceGuid), false);
+
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM input_events WHERE device_id = ?').get(androidId).count, 1);
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM voice_sessions WHERE device_id = ?').get(voiceGuid).count, 1);
+
+  // 9. Subsequent contact re-registers the removed device cleanly with default enabled = 1.
+  await call(`habits?device_id=${encodeURIComponent(androidId)}&platform=android`);
+  const afterRejoin = await call('dream');
+  const rejoined = byId(afterRejoin.body.devices).get(androidId);
+  assert.ok(rejoined);
+  assert.equal(rejoined.enabled, 1);
+  assert.equal(rejoined.platform, 'android');
+  assert.equal(rejoined.display_name, null);
+});
+
+test('manage.css keeps .device svg visible below 480px', async t => {
+  const server = await createTestServer();
+  t.after(server.close);
+  const response = await fetch(`${server.baseUrl}/manage.css`);
+  assert.equal(response.status, 200);
+  const css = await response.text();
+  const parsed = parseCssBlocks(css);
+  const narrowRules = parsed.media.get('(max-width: 480px)');
+  assert.ok(narrowRules, 'expected @media (max-width: 480px) block');
+  const svgRule = narrowRules.find(entry => entry.selector === '.device svg');
+  assert.ok(svgRule, 'expected compact .device svg sizing under @media (max-width: 480px)');
+  assert.notEqual(svgRule.declarations.get('display'), 'none');
+});

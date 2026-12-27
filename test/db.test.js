@@ -1841,3 +1841,44 @@ test('openDatabase configures WAL journal_mode and preserves default FULL synchr
   assert.equal(reopened.prepare('PRAGMA journal_mode').get().journal_mode.toLowerCase(), 'wal');
   assert.equal(reopened.prepare('PRAGMA synchronous').get().synchronous, 2);
 });
+
+test('openDatabase idempotently migrates legacy habit_devices table with display_name and platform while preserving rows', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-legacy-devices-'));
+  const sqlitePath = path.join(directory, 'jizhu.sqlite');
+  const legacy = new DatabaseSync(sqlitePath);
+  legacy.exec(`
+    CREATE TABLE habit_devices (
+      device_id TEXT PRIMARY KEY,
+      last_seen_ms INTEGER NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1
+    ) STRICT;
+    INSERT INTO habit_devices (device_id, last_seen_ms, enabled) VALUES
+      ('windows-a1b2c3', 1766230215860, 1),
+      ('550e8400-e29b-41d4-a716-446655440000', 1766230215000, 0);
+  `);
+  legacy.close();
+
+  const migrated = openDatabase(directory);
+  try {
+    const columns = migrated.prepare('PRAGMA table_info(habit_devices)').all().map(col => col.name);
+    assert.ok(columns.includes('display_name'));
+    assert.ok(columns.includes('platform'));
+
+    const rows = migrated.prepare('SELECT device_id, last_seen_ms, enabled, display_name, platform FROM habit_devices ORDER BY last_seen_ms DESC').all();
+    assert.deepEqual(rows.map(row => ({ ...row })), [
+      { device_id: 'windows-a1b2c3', last_seen_ms: 1766230215860, enabled: 1, display_name: null, platform: null },
+      { device_id: '550e8400-e29b-41d4-a716-446655440000', last_seen_ms: 1766230215000, enabled: 0, display_name: null, platform: null }
+    ]);
+
+    migrated.prepare('UPDATE habit_devices SET display_name = ?, platform = ? WHERE device_id = ?')
+      .run('Work Laptop', 'windows', 'windows-a1b2c3');
+  } finally {
+    closeDatabase(migrated);
+  }
+
+  // Reopening is idempotent and preserves migrated metadata.
+  const reopened = openDatabase(directory);
+  t.after(() => closeDatabase(reopened));
+  const row = reopened.prepare('SELECT device_id, display_name, platform, enabled FROM habit_devices WHERE device_id = ?').get('windows-a1b2c3');
+  assert.deepEqual({ ...row }, { device_id: 'windows-a1b2c3', display_name: 'Work Laptop', platform: 'windows', enabled: 1 });
+});

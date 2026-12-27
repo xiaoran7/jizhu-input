@@ -89,9 +89,10 @@ public class DreamHabitsTest {
                     "test-token", false, false, false, true);
             var choice = new Rime.State("", "", "Hello", new String[0], false, false, "", "english", "hello");
             var event = JizhuEventReporter.selectionEvent("test-android", "Hel", choice);
+            assertEquals("android", event.getString("platform"));
             assertEquals(3, DreamHabits.fetch(settings, event.getString("device_id")).triples.length);
             String headers = request.get(5, TimeUnit.SECONDS);
-            assertTrue(headers.startsWith("GET /v1/input/habits?device_id=test-android HTTP/"));
+            assertTrue(headers.startsWith("GET /v1/input/habits?device_id=test-android&platform=android HTTP/"));
             assertTrue(headers.contains("Authorization: Bearer " + settings.token()));
         }
     }

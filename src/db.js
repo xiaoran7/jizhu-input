@@ -73,7 +73,9 @@ export function openDatabase(dataDirectory) {
     CREATE TABLE IF NOT EXISTS habit_devices (
       device_id TEXT PRIMARY KEY,
       last_seen_ms INTEGER NOT NULL,
-      enabled INTEGER NOT NULL DEFAULT 1
+      enabled INTEGER NOT NULL DEFAULT 1,
+      display_name TEXT,
+      platform TEXT
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS removed_habits (
@@ -304,8 +306,21 @@ export function openDatabase(dataDirectory) {
       VALUES (NEW.occurred_at_ms / 86400000, NEW.session_id);
     END;
   `);
+  ensureHabitDevicesSchema(database);
   ensureDailyRollupsBackfilled(database);
   return database;
+}
+
+function ensureHabitDevicesSchema(database) {
+  const columns = new Set(
+    database.prepare('PRAGMA table_info(habit_devices)').all().map(column => column.name)
+  );
+  if (!columns.has('display_name')) {
+    database.exec('ALTER TABLE habit_devices ADD COLUMN display_name TEXT');
+  }
+  if (!columns.has('platform')) {
+    database.exec('ALTER TABLE habit_devices ADD COLUMN platform TEXT');
+  }
 }
 
 function hasRollupDrift(database) {

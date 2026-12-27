@@ -6,6 +6,26 @@ import java.util.Locale;
 final class SetupState {
     private SetupState() {}
 
+    static final class DeviceIdentity {
+        private DeviceIdentity() {}
+
+        static String shortSuffix(String deviceId) {
+            if (deviceId == null) return "";
+            String trimmed = deviceId.trim();
+            if (trimmed.isEmpty()) return "";
+            String cleaned = trimmed.replaceFirst("(?i)^(windows|android)-", "")
+                    .replace("{", "")
+                    .replace("}", "");
+            if (cleaned.length() <= 6) return cleaned;
+            return cleaned.substring(cleaned.length() - 6);
+        }
+
+        static String badgeLabel(String deviceId) {
+            String suffix = shortSuffix(deviceId);
+            return suffix.isEmpty() ? "Android" : "Android · " + suffix;
+        }
+    }
+
     static final class MicPermission {
         enum Mode {
             GRANTED,
