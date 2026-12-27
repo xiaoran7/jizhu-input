@@ -607,6 +607,78 @@ void testNoLearningSkipsPersonalAndHabitPromotions() {
     assert((state.selectedNativeIndices == std::vector<size_t>{0}));
 }
 
+void testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect() {
+    struct Case {
+        std::string lower;
+        std::string capitalized;
+        std::string preedit;
+        std::string primary;
+        std::string secondary;
+    };
+    const std::vector<Case> cases = {
+        {"nihao", "Nihao", "ni hao", "你好", "拟好"},
+        {"zhongguo", "Zhongguo", "zhong guo", "中国", "忠国"},
+        {"xiexie", "Xiexie", "xie xie", "谢谢", "写写"},
+    };
+
+    for (const auto& tc : cases) {
+        FakeRimeState state;
+        state.preedit = tc.preedit;
+        state.candidates = {tc.primary, tc.secondary};
+        g_state = &state;
+
+        RimeApi api = makeFakeApi();
+        jizhu::Spellings spellings;
+        jizhu::Composer composer(&api, spellings);
+        assert(composer.ready());
+
+        // Seed lowercase history as if the user previously committed the word.
+        composer.history.remember(tc.lower, tc.primary);
+        composer.history.remember(tc.lower, tc.primary);
+
+        typeString(composer, tc.capitalized);
+        auto view = composer.view();
+        assert(view.input == tc.capitalized);
+        assert(view.hint.empty());
+        assert((view.candidates == std::vector<std::string>{tc.capitalized, tc.primary, tc.secondary}));
+
+        assert(composer.select(1));
+        assert(composer.takeCommit() == tc.primary);
+        assert(composer.selection().kind == "pinyin");
+        assert((state.selectedNativeIndices == std::vector<size_t>{0}));
+    }
+
+    // All-caps, multi-capital, and short capitalized inputs also keep literal slot 0 and native selection.
+    for (const char* variantStr : {"NIHAO", "NiHao", "Ni"}) {
+        const std::string variant(variantStr);
+        FakeRimeState state;
+        state.preedit = variant == "Ni" ? "ni" : "ni hao";
+        state.candidates = variant == "Ni" ? std::vector<std::string>{"你", "泥"}
+                                           : std::vector<std::string>{"你好", "拟好"};
+        g_state = &state;
+
+        RimeApi api = makeFakeApi();
+        jizhu::Spellings spellings;
+        jizhu::Composer composer(&api, spellings);
+        assert(composer.ready());
+
+        composer.history.remember("nihao", "你好");
+        composer.history.remember("ni", "你");
+
+        typeString(composer, variant);
+        auto view = composer.view();
+        assert(view.input == variant);
+        assert(view.hint.empty());
+        assert(view.candidates[0] == variant);
+        assert(view.candidates[1] == state.candidates[0]);
+
+        assert(composer.select(1));
+        assert(composer.takeCommit() == state.candidates[0]);
+        assert(composer.selection().kind == "pinyin");
+        assert((state.selectedNativeIndices == std::vector<size_t>{0}));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -620,6 +692,7 @@ int main() {
     testOutOfVocabularyAndBoundedLookupFallback();
     testNonNativePromotionKindsSkipNativeLookup();
     testNoLearningSkipsPersonalAndHabitPromotions();
+    testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }
