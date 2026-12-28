@@ -62,7 +62,8 @@ final class HardwareKeyRouter {
             boolean hasRecording,
             boolean hasTranscript,
             boolean listening,
-            boolean showingPanel
+            boolean showingPanel,
+            boolean engineReady
     ) {
         boolean directOnly() {
             return policy != null && policy.directOnly();
@@ -316,20 +317,26 @@ final class HardwareKeyRouter {
             return intercept(keyCode, Action.pressSpace());
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-            return intercept(keyCode, Action.step(Rime.LEFT, -1));
+            return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.LEFT, -1) : Action.consume());
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            return intercept(keyCode, Action.step(Rime.RIGHT, -1));
+            return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.RIGHT, -1) : Action.consume());
         }
-        if (keyCode == KeyEvent.KEYCODE_PAGE_UP
-                || unicodeChar == '-'
-                || (unicodeChar == 0 && keyCode == KeyEvent.KEYCODE_MINUS && !shiftPressed)) {
-            return intercept(keyCode, Action.step(Rime.PREVIOUS, -1));
+        if (keyCode == KeyEvent.KEYCODE_PAGE_UP) {
+            return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.PREVIOUS, -1) : Action.consume());
         }
-        if (keyCode == KeyEvent.KEYCODE_PAGE_DOWN
-                || unicodeChar == '='
-                || (unicodeChar == 0 && keyCode == KeyEvent.KEYCODE_EQUALS && !shiftPressed)) {
-            return intercept(keyCode, Action.step(Rime.NEXT, -1));
+        if (keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
+            return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.NEXT, -1) : Action.consume());
+        }
+        if (ctx.engineReady()) {
+            if (unicodeChar == '-'
+                    || (unicodeChar == 0 && keyCode == KeyEvent.KEYCODE_MINUS && !shiftPressed)) {
+                return intercept(keyCode, Action.step(Rime.PREVIOUS, -1));
+            }
+            if (unicodeChar == '='
+                    || (unicodeChar == 0 && keyCode == KeyEvent.KEYCODE_EQUALS && !shiftPressed)) {
+                return intercept(keyCode, Action.step(Rime.NEXT, -1));
+            }
         }
         if (unicodeChar >= '1' && unicodeChar <= '9') {
             int index = unicodeChar - '1';

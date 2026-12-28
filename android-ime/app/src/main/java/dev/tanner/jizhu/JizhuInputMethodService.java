@@ -336,7 +336,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 recording != null,
                 transcript != null,
                 listening,
-                showingPanel);
+                showingPanel,
+                engineVersion != null);
     }
 
     private void updateAfterDigitOnPassthrough(int keyCode, int unicodeChar, int metaState) {
@@ -1037,8 +1038,11 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (!pending.isEmpty() && !flushRaw()) return;
         String input = state.input();
         if (engineVersion == null) {
-            state = state.editRaw(key);
-            refresh();
+            Rime.State next = state.editRaw(key);
+            if (next != state) {
+                state = next;
+                refresh();
+            }
             return;
         }
         state = Rime.step(key, index);
