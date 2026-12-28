@@ -158,6 +158,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         session = UUID.randomUUID().toString();
         selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
+        boolean wasShowingPanel = showingPanel || (panel != null && panel.root.getVisibility() == View.VISIBLE);
         showingPanel = shift = locked = false;
         if (HardwareKeyRouter.shouldResetSoftKeyboardRequest(restarting, sameField, policyChanged)) {
             hardwareKeys.clearSoftKeyboardRequest();
@@ -171,9 +172,12 @@ public final class JizhuInputMethodService extends InputMethodService {
             snapshotDraft();
             if (policy.noLearning()) suggestion = null;
             reset();
-        } else if (policy.noLearning() && suggestion != null) {
-            suggestion = null;
-            refresh();
+        } else {
+            boolean clearingSuggestion = policy.noLearning() && suggestion != null;
+            if (clearingSuggestion) suggestion = null;
+            if (DictationState.shouldRefreshOnPreservedStartInput(clearingSuggestion, wasShowingPanel)) {
+                refresh();
+            }
         }
         updateInputViewShown();
         if (keys != null) updateKeyboard();
@@ -354,7 +358,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void dismissPanel() {
-        if (!showingPanel) return;
+        boolean panelVisible = panel != null && panel.root.getVisibility() == View.VISIBLE;
+        if (!showingPanel && !panelVisible) return;
         showingPanel = false;
         refresh();
     }
@@ -363,7 +368,8 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (action.type() == HardwareKeyRouter.ActionType.DISMISS_PANEL) {
             dismissPanel();
         } else {
-            boolean panelDismissed = showingPanel && HardwareKeyRouter.shouldDismissPanel(action.type());
+            boolean panelVisible = showingPanel || (panel != null && panel.root.getVisibility() == View.VISIBLE);
+            boolean panelDismissed = panelVisible && HardwareKeyRouter.shouldDismissPanel(action.type());
             if (panelDismissed) {
                 showingPanel = false;
             }
