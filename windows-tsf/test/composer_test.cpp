@@ -617,8 +617,9 @@ int wmain(int argc, wchar_t** argv) {
         GetClientRect(window, &bounds);
         float scale = GetDpiForWindow(window) / 96.f;
         int left = (x < 0 ? bounds.right : 0) + int(x * scale);
+        int top = (y < 0 ? bounds.bottom : 0) + int(y * scale);
         assert(SendMessage(window, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE);
-        LPARAM point = MAKELPARAM(left, int(y * scale));
+        LPARAM point = MAKELPARAM(left, top);
         auto before = popup();
         SendMessage(window, down, MK_LBUTTON, point);
         assert(popup() == before);
@@ -1755,6 +1756,109 @@ int wmain(int argc, wchar_t** argv) {
     assert(first.contents().ends_with(L"myAPIkey "));
     toggle(false);
     waitFor([] { return popup().empty(); });
+    // Popup pointer actions (candidate click, paging arrows, mouse wheel) bypass held Ctrl/Alt/Win
+    // in normal Chinese/English composition and dictation editing without clearing quote parity or draft.
+    auto withModifier = [&](WPARAM modifier, auto&& fn) {
+        const BYTE saved = state[modifier];
+        state[modifier] = 128;
+        assert(SetKeyboardState(state));
+        fn();
+        state[modifier] = saved;
+        assert(SetKeyboardState(state));
+    };
+    for (WPARAM modifier : std::initializer_list<WPARAM>{VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN}) {
+        shift(true);
+        press(VK_OEM_7);
+        shift(false);
+        const auto afterOpenQuote = first.contents();
+        assert(afterOpenQuote.ends_with(L"“"));
+        type("ER");
+        const auto firstPage = popup();
+        assert(firstPage.find(L"‹") == std::wstring::npos && firstPage.ends_with(L"›"));
+        const auto pos = firstPage.find(L"    1 ");
+        assert(pos != std::wstring::npos);
+        const auto start = pos + 6;
+        const auto expected = firstPage.substr(start, firstPage.find(L"    ", start) - start);
+        assert(!expected.empty());
+        withModifier(modifier, [&] {
+            click(-33, 30);
+            const auto secondPage = popup();
+            assert(secondPage != firstPage && secondPage.find(L"‹") != std::wstring::npos);
+            click(-57, 30);
+            assert(popup() == firstPage);
+            scroll(-WHEEL_DELTA);
+            assert(popup() == secondPage);
+            scroll(WHEEL_DELTA);
+            assert(popup() == firstPage);
+            click(35, 65);
+        });
+        assert(popup().empty() && first.contents() == afterOpenQuote + expected);
+        shift(true);
+        press(VK_OEM_7);
+        shift(false);
+        assert(first.contents() == afterOpenQuote + expected + L"”");
+    }
+    // English mode candidate click also works while Ctrl/Alt/Win is held.
+    toggle(true);
+    waitFor([] { return popup().empty(); });
+    for (WPARAM modifier : std::initializer_list<WPARAM>{VK_CONTROL, VK_MENU, VK_LWIN}) {
+        const auto beforeEngClick = first.contents();
+        type("HELLO");
+        withModifier(modifier, [&] { click(35, 65); });
+        assert(popup().empty() && first.contents() == beforeEngClick + L"hello");
+    }
+    toggle(false);
+    waitFor([] { return popup().empty(); });
+    // Pending Shift-tap is cleared when a popup pointer action runs.
+    const auto beforeShiftClick = first.contents();
+    type("NIHAO");
+    shift(true);
+    press(VK_LSHIFT);
+    click(35, 65);
+    releaseShift(VK_LSHIFT, false);
+    assert(popup().empty() && first.contents() == beforeShiftClick + L"你好");
+    // Dictation editing keeps the draft active on popup clicks, paging arrows, and wheel under Ctrl/Alt/Win.
+    const auto beforeDictation = first.contents();
+    shortcut();
+    waitFor([] {
+        const auto label = popup();
+        return label.find(L"说完了") != std::wstring::npos && label.find(L"正在听") == std::wstring::npos;
+    });
+    assert(first.contents() == beforeDictation);
+    press(VK_RETURN);
+    waitFor([] { return popup().find(L"改稿") != std::wstring::npos; });
+    const auto dictationPreview = popup();
+    const auto dictationDraft = dictationPreview.substr(2, dictationPreview.find(L"\r\n") - 2);
+    assert(!dictationDraft.empty());
+    type("ER");
+    for (WPARAM modifier : std::initializer_list<WPARAM>{VK_CONTROL, VK_MENU, VK_LWIN}) {
+        withModifier(modifier, [&] {
+            scroll(-WHEEL_DELTA);
+            assert(popup().find(L"改稿") != std::wstring::npos &&
+                   popup().find(dictationDraft) != std::wstring::npos &&
+                   popup().find(L"‹") != std::wstring::npos);
+            scroll(WHEEL_DELTA);
+            assert(popup().find(L"改稿") != std::wstring::npos &&
+                   popup().find(dictationDraft) != std::wstring::npos &&
+                   popup().find(L"‹") == std::wstring::npos);
+            click(-33, -73);
+            assert(popup().find(L"改稿") != std::wstring::npos &&
+                   popup().find(dictationDraft) != std::wstring::npos &&
+                   popup().find(L"‹") != std::wstring::npos);
+            click(-57, -73);
+            assert(popup().find(L"改稿") != std::wstring::npos &&
+                   popup().find(dictationDraft) != std::wstring::npos &&
+                   popup().find(L"‹") == std::wstring::npos);
+        });
+    }
+    press(VK_ESCAPE);
+    assert(popup().find(L"改稿") != std::wstring::npos && popup().find(dictationDraft) != std::wstring::npos);
+    type("NIHAO");
+    withModifier(VK_CONTROL, [&] { click(35, -36); });
+    assert(popup().find(L"改稿") != std::wstring::npos &&
+           popup().find(dictationDraft + L"你好") != std::wstring::npos);
+    press(VK_ESCAPE);
+    assert(popup().empty() && first.contents() == beforeDictation);
     if (argc == 3) {
         auto reactivate = [&] {
             ime->Deactivate();
