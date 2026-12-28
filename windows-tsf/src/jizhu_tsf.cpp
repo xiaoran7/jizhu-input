@@ -1,12 +1,16 @@
 #include "jizhu_tsf.h"
 #include "dictation.h"
 #include "engine.h"
+#include "popup_action.h"
 #include <initguid.h>
 #include <inputscope.h>
 #include <algorithm>
 #include <atomic>
 #include <functional>
 #include <optional>
+
+static_assert(jizhu::kVkPrior == VK_PRIOR && jizhu::kVkNext == VK_NEXT &&
+              jizhu::kVkNumpad1 == VK_NUMPAD1 && jizhu::kVkNumpad9 == VK_NUMPAD9);
 
 namespace {
 using jizhu::guid_string;
@@ -217,8 +221,7 @@ public:
             return result == S_OK || result == TF_E_SYNCHRONOUS;
         };
         editor->click = [this](WPARAM key) {
-            BOOL eaten;
-            key_session(context_, key, 0, false, &eaten);
+            popup_action(context_, key);
         };
         editor_ = std::move(editor);
         constexpr wchar_t label[] = L"机杼听写";
@@ -489,6 +492,10 @@ private:
             editor_->reset(key);
             return S_OK;
         }
+        return run_editor_session(context, key, test, caps_passthrough, eaten);
+    }
+
+    HRESULT run_editor_session(ITfContext* context, WPARAM key, bool test, bool caps_passthrough, WINBOOL* eaten) {
         bool handled = false;
         HRESULT result = edit(context, test ? TF_ES_READ : TF_ES_READWRITE, [&](TfEditCookie cookie) -> HRESULT {
             std::optional<Selection> moved;
@@ -524,6 +531,33 @@ private:
             editor_->display();
         } else if (FAILED(result)) editor_->reset();
         return S_OK;
+    }
+
+    void popup_action(ITfContext* context, WPARAM key) {
+        if (!editor_) return;
+        clear_shift_tap();
+        const auto action_key = static_cast<std::uint32_t>(key);
+        if (!jizhu::isPopupActionKey(action_key)) return;
+        change_context(context);
+        if (!context) return;
+        const bool dictation_active = dictation_ && dictation_->active();
+        const auto route = jizhu::routePopupAction({
+            action_key,
+            editor_ != nullptr,
+            context != nullptr,
+            editor_->composing(),
+            editor_->accepts(key),
+            dictation_active,
+            dictation_active && dictation_->accepts(key),
+        });
+        if (route == jizhu::PopupActionRoute::dictation) {
+            BOOL eaten = FALSE;
+            voice_key(context, key, 0, false, &eaten);
+            return;
+        }
+        if (route != jizhu::PopupActionRoute::editor) return;
+        BOOL eaten = FALSE;
+        run_editor_session(context, key, false, false, &eaten);
     }
 
     std::atomic<ULONG> references_{1};
