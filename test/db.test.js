@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase } from '../src/db.js';
+import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from '../src/db.js';
 
 function createTestDatabase() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-input-'));
@@ -236,7 +236,8 @@ test('openDatabase creates composite indexes idempotently on new and reopened da
     'idx_voice_events_corrected_occurred',
     'idx_voice_sessions_started_at',
     'idx_training_samples_dataset_sample_at',
-    'idx_training_samples_sample_at'
+    'idx_training_samples_sample_at',
+    'idx_selection_samples_occurred_id'
   ];
   const indexNames = db => new Set(
     db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map(row => row.name)
@@ -1905,8 +1906,179 @@ test('openDatabase idempotently migrates legacy habit_devices table with display
   assert.deepEqual({ ...row }, { device_id: 'windows-a1b2c3', display_name: 'Work Laptop', platform: 'windows', enabled: 1 });
 });
 
-test('openDatabase migrates legacy 3-column training_datasets, preserves daily rollups, ignores orphan samples, and is idempotent on reopen', t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-ds-legacy-'));
+function rawSelectionSamplesGroundTruth(database, { fromMs, toMs, limit }) {
+  return database.prepare(`
+    SELECT event_id, occurred_at_ms, received_at_ms, model_id, model_version,
+      payload_json ->> '$.input' AS input, payload_json ->> '$.candidate' AS candidate,
+      COALESCE(payload_json ->> '$.spelling', payload_json ->> '$.input') AS spelling,
+      COALESCE(payload_json ->> '$.kind', 'pinyin') AS kind,
+      payload_json ->> '$.ranker_version' AS ranker_version
+    FROM input_events
+    WHERE event_type = 'candidate_accepted' AND occurred_at_ms >= ? AND occurred_at_ms < ?
+      AND json_type(payload_json, '$.input') = 'text' AND length(input) > 0
+      AND json_type(payload_json, '$.candidate') = 'text' AND length(candidate) > 0
+      AND lower(input) <> lower(candidate)
+      AND kind IN ('pinyin', 'personal', 'completion', 'correction', 'mixed', 'english')
+    ORDER BY occurred_at_ms DESC, event_id DESC LIMIT ?
+  `).all(fromMs, toMs, limit).map(row => ({ ...row }));
+}
+
+test('selectionSamples syncs via triggers on insertInputEvent, duplicate retries, outer transactions, non-string payloads, negative timestamps, and deletes', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+
+  // Insert valid selection inside an outer BEGIN IMMEDIATE transaction (matches POST /v1/input/events)
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    insertInputEvent(database, {
+      event_id: 'sel-01-default-kind',
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at_ms: baseMs,
+      model_id: 'librime',
+      model_version: '1.16.1',
+      payload: { input: 'jizhu', candidate: '机杼' }
+    }, baseMs + 10);
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+
+  // Idempotent duplicate retry must not fail or duplicate rows
+  const duplicate = insertInputEvent(database, {
+    event_id: 'sel-01-default-kind',
+    event_type: 'candidate_accepted',
+    device_id: 'dev-1',
+    occurred_at_ms: baseMs,
+    model_id: 'librime',
+    model_version: '1.16.1',
+    payload: { candidate: '机杼', input: 'jizhu' }
+  }, baseMs + 20);
+  assert.equal(duplicate.created, false);
+
+  // All allowed kinds, equal-timestamp tie-breaking, and non-string spelling / ranker_version payloads
+  const validFixtures = [
+    {
+      event_id: 'sel-02-personal',
+      occurred_at_ms: baseMs + 1000,
+      payload: { input: 'osmat', candidate: '奥斯玛特', spelling: 'osmat', kind: 'personal', ranker_version: 2 }
+    },
+    {
+      event_id: 'sel-03-completion',
+      occurred_at_ms: baseMs + 1000,
+      payload: { input: 'shuru', candidate: '输入法', spelling: 42, kind: 'completion', ranker_version: true }
+    },
+    {
+      event_id: 'sel-04-correction',
+      occurred_at_ms: baseMs + 2000,
+      payload: { input: 'jizhu', candidate: '机杼', spelling: ['ji', 'zhu'], kind: 'correction', ranker_version: { v: 3 } }
+    },
+    {
+      event_id: 'sel-05-mixed',
+      occurred_at_ms: baseMs + 3000,
+      payload: { input: 'wodeAI', candidate: '我的AI', spelling: { raw: 'wodeAI' }, kind: 'mixed', ranker_version: 1.5 }
+    },
+    {
+      event_id: 'sel-06-english',
+      occurred_at_ms: baseMs + 4000,
+      payload: { input: 'teh', candidate: 'the', spelling: false, kind: 'english', ranker_version: null }
+    },
+    {
+      event_id: 'sel-07-null-kind',
+      occurred_at_ms: baseMs + 5000,
+      payload: { input: 'nihao', candidate: '你好', kind: null, ranker_version: 'v4' }
+    },
+    {
+      event_id: 'sel-08-negative-ts',
+      occurred_at_ms: -5000,
+      payload: { input: 'guoqu', candidate: '过去', kind: 'pinyin', ranker_version: 0 }
+    }
+  ];
+  for (const item of validFixtures) {
+    insertInputEvent(database, {
+      event_id: item.event_id,
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at_ms: item.occurred_at_ms,
+      model_id: 'librime',
+      model_version: '1.16.1',
+      payload: item.payload
+    }, baseMs + 9999);
+  }
+
+  // Non-qualifying events must NOT appear in selection_samples
+  const excludedFixtures = [
+    { event_id: 'exc-type', event_type: 'key_session', payload: { input: 'jizhu', candidate: '机杼', kind: 'pinyin' } },
+    { event_id: 'exc-empty-input', event_type: 'candidate_accepted', payload: { input: '', candidate: '机杼', kind: 'pinyin' } },
+    { event_id: 'exc-empty-cand', event_type: 'candidate_accepted', payload: { input: 'jizhu', candidate: '', kind: 'pinyin' } },
+    { event_id: 'exc-non-text-input', event_type: 'candidate_accepted', payload: { input: 123, candidate: '机杼', kind: 'pinyin' } },
+    { event_id: 'exc-non-text-cand', event_type: 'candidate_accepted', payload: { input: 'jizhu', candidate: ['机杼'], kind: 'pinyin' } },
+    { event_id: 'exc-same-case', event_type: 'candidate_accepted', payload: { input: 'Hello', candidate: 'hello', kind: 'english' } },
+    { event_id: 'exc-bad-kind', event_type: 'candidate_accepted', payload: { input: 'jizhu', candidate: '机杼', kind: 'symbol' } },
+    { event_id: 'exc-num-kind', event_type: 'candidate_accepted', payload: { input: 'jizhu', candidate: '机杼', kind: 1 } }
+  ];
+  for (const item of excludedFixtures) {
+    insertInputEvent(database, {
+      event_id: item.event_id,
+      event_type: item.event_type,
+      device_id: 'dev-1',
+      occurred_at_ms: baseMs + 6000,
+      payload: item.payload
+    }, baseMs + 9999);
+  }
+
+  const fullRange = { fromMs: -10_000, toMs: baseMs + 10_000, limit: 100 };
+  const result = selectionSamples(database, fullRange);
+  assert.equal(result.as_of_ms, fullRange.toMs);
+  assert.equal(result.half_life_days, 45);
+  assert.equal(result.samples.length, 8);
+  assert.deepEqual(
+    result.samples.map(({ time_weight, ...rest }) => rest),
+    rawSelectionSamplesGroundTruth(database, fullRange)
+  );
+  assert.ok(result.samples.every(s => typeof s.time_weight === 'number' && s.time_weight > 0 && s.time_weight <= 1));
+
+  // Verify non-string spelling and ranker_version values matched SQLite's payload_json ->> output
+  const byId = new Map(result.samples.map(s => [s.event_id, s]));
+  assert.equal(byId.get('sel-01-default-kind').kind, 'pinyin');
+  assert.equal(byId.get('sel-01-default-kind').spelling, 'jizhu');
+  assert.equal(byId.get('sel-02-personal').ranker_version, 2);
+  assert.equal(byId.get('sel-03-completion').spelling, 42);
+  assert.equal(byId.get('sel-03-completion').ranker_version, 1);
+  assert.equal(byId.get('sel-04-correction').spelling, '["ji","zhu"]');
+  assert.equal(byId.get('sel-04-correction').ranker_version, '{"v":3}');
+  assert.equal(byId.get('sel-05-mixed').spelling, '{"raw":"wodeAI"}');
+  assert.equal(byId.get('sel-05-mixed').ranker_version, 1.5);
+  assert.equal(byId.get('sel-06-english').spelling, 0);
+  assert.equal(byId.get('sel-06-english').ranker_version, null);
+  assert.equal(byId.get('sel-07-null-kind').kind, 'pinyin');
+  assert.equal(byId.get('sel-08-negative-ts').occurred_at_ms, -5000);
+
+  // Verify ORDER BY occurred_at_ms DESC, event_id DESC and LIMIT
+  assert.deepEqual(
+    selectionSamples(database, { fromMs: baseMs, toMs: baseMs + 2000, limit: 2 }).samples.map(s => s.event_id),
+    ['sel-03-completion', 'sel-02-personal']
+  );
+
+  // Verify DELETE trigger cleans up selection_samples
+  database.prepare('DELETE FROM input_events WHERE event_id = ?').run('sel-03-completion');
+  const afterDelete = selectionSamples(database, fullRange);
+  assert.equal(afterDelete.samples.length, 7);
+  assert.equal(afterDelete.samples.some(s => s.event_id === 'sel-03-completion'), false);
+  assert.deepEqual(
+    afterDelete.samples.map(({ time_weight, ...rest }) => rest),
+    rawSelectionSamplesGroundTruth(database, fullRange)
+  );
+});
+
+function legacyInputDatabase(t, prefix) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const openHandles = [];
   t.after(() => {
     while (openHandles.length > 0) {
@@ -1920,11 +2092,9 @@ test('openDatabase migrates legacy 3-column training_datasets, preserves daily r
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
-  const dayKey = Math.floor(baseMs / 86_400_000);
-  const legacyDb = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
-  openHandles.push(legacyDb);
-  legacyDb.exec(`
+  const legacy = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  openHandles.push(legacy);
+  legacy.exec(`
     CREATE TABLE input_events (
       event_id TEXT PRIMARY KEY,
       event_type TEXT NOT NULL,
@@ -1939,7 +2109,15 @@ test('openDatabase migrates legacy 3-column training_datasets, preserves daily r
       model_version TEXT,
       payload_json TEXT NOT NULL
     ) STRICT;
+  `);
+  return { directory, openHandles, legacy };
+}
 
+test('openDatabase migrates legacy 3-column training_datasets, preserves daily rollups, ignores orphan samples, and is idempotent on reopen', t => {
+  const { directory, openHandles, legacy: legacyDb } = legacyInputDatabase(t, 'jizhu-ds-legacy-');
+  const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
+  const dayKey = Math.floor(baseMs / 86_400_000);
+  legacyDb.exec(`
     CREATE TABLE training_datasets (
       dataset_version TEXT PRIMARY KEY,
       as_of_ms INTEGER NOT NULL,
@@ -2247,5 +2425,121 @@ test('openDatabase detects training_datasets.sample_count drift when triggers we
       { dataset_version: 'ds-b', sample_count: 1 },
       { dataset_version: 'ds-a', sample_count: 1 }
     ]
+  );
+});
+
+test('openDatabase backfills selection_samples on legacy databases, stays idempotent on reopen, and recovers from drift', t => {
+  const { directory, openHandles, legacy } = legacyInputDatabase(t, 'jizhu-selection-migration-');
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const insertLegacy = legacy.prepare(`
+    INSERT INTO input_events VALUES (?, ?, 'dev-legacy', NULL, 'app-1', 'zh-CN', ?, ?, 'UTC', 'librime', '1.16.1', ?)
+  `);
+  insertLegacy.run('leg-1', 'candidate_accepted', baseMs, baseMs + 50, JSON.stringify({
+    input: 'jizhu', candidate: '机杼', kind: 'pinyin', ranker_version: 'v1'
+  }));
+  insertLegacy.run('leg-2-neg', 'candidate_accepted', -1234, 100, JSON.stringify({
+    input: 'laojiu', candidate: '老旧', spelling: 99, kind: 'personal', ranker_version: 7
+  }));
+  insertLegacy.run('leg-3-ignored', 'candidate_accepted', baseMs + 100, baseMs + 150, JSON.stringify({
+    input: 'same', candidate: 'SAME', kind: 'english'
+  }));
+  legacy.close();
+  openHandles.pop();
+
+  // First open migrates and backfills selection_samples
+  const migrated = openDatabase(directory);
+  openHandles.push(migrated);
+  assert.equal(migrated.prepare("SELECT value FROM rollup_meta WHERE key = 'selection_samples_v1'").get().value, '1');
+  const range = { fromMs: -10_000, toMs: baseMs + 10_000, limit: 100 };
+  assert.deepEqual(
+    selectionSamples(migrated, range).samples.map(({ time_weight, ...rest }) => rest),
+    rawSelectionSamplesGroundTruth(migrated, range)
+  );
+  assert.deepEqual(selectionSamples(migrated, range).samples.map(s => s.event_id), ['leg-1', 'leg-2-neg']);
+  closeDatabase(migrated);
+  openHandles.pop();
+
+  // Reopen is idempotent
+  const reopened = openDatabase(directory);
+  openHandles.push(reopened);
+  assert.deepEqual(
+    selectionSamples(reopened, range).samples.map(({ time_weight, ...rest }) => rest),
+    rawSelectionSamplesGroundTruth(reopened, range)
+  );
+  closeDatabase(reopened);
+  openHandles.pop();
+
+  const external = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  openHandles.push(external);
+  external.exec(`
+    DROP TRIGGER trg_input_events_selection_samples_insert;
+  `);
+  external.prepare(`
+    INSERT INTO input_events VALUES
+      ('leg-4-drifted', 'candidate_accepted', 'dev-ext', NULL, 'app-2', 'zh-CN', ?, ?, 'UTC', 'librime', '1.16.1', ?)
+  `).run(baseMs + 500, baseMs + 550, JSON.stringify({ input: 'ceshi', candidate: '测试', kind: 'correction' }));
+  external.close();
+  openHandles.pop();
+
+  const recovered = openDatabase(directory);
+  openHandles.push(recovered);
+  assert.deepEqual(
+    selectionSamples(recovered, range).samples.map(({ time_weight, ...rest }) => rest),
+    rawSelectionSamplesGroundTruth(recovered, range)
+  );
+  assert.deepEqual(
+    selectionSamples(recovered, range).samples.map(s => s.event_id),
+    ['leg-4-drifted', 'leg-1', 'leg-2-neg']
+  );
+
+  // Trigger was restored, so a subsequent direct raw insert stays in sync
+  recovered.prepare(`
+    INSERT INTO input_events VALUES
+      ('leg-5-after-recover', 'candidate_accepted', 'dev-ext', NULL, 'app-2', 'zh-CN', ?, ?, 'UTC', 'librime', '1.16.1', ?)
+  `).run(baseMs + 1000, baseMs + 1050, JSON.stringify({ input: 'huifu', candidate: '恢复', kind: 'completion' }));
+  assert.deepEqual(
+    selectionSamples(recovered, range).samples.map(s => s.event_id),
+    ['leg-5-after-recover', 'leg-4-drifted', 'leg-1', 'leg-2-neg']
+  );
+});
+
+test('selectionSamples uses idx_selection_samples_occurred_id without scanning input_events or temp B-tree', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const plans = [];
+  const spy = {
+    prepare(sql) {
+      const stmt = database.prepare(sql);
+      return {
+        all(...params) {
+          plans.push(
+            database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(row => row.detail)
+          );
+          return stmt.all(...params);
+        }
+      };
+    }
+  };
+
+  selectionSamples(spy, { fromMs: 0, toMs: Date.parse('2026-12-31T00:00:00.000Z'), limit: 200 });
+  assert.equal(plans.length, 1);
+  const plan = plans[0];
+  assert.ok(
+    plan.some(line => line.includes('USING INDEX idx_selection_samples_occurred_id')),
+    `expected selectionSamples query plan to use idx_selection_samples_occurred_id, got: ${plan.join(' | ')}`
+  );
+  assert.equal(
+    plan.some(line => line.includes('input_events')),
+    false,
+    `expected selectionSamples query plan not to scan input_events, got: ${plan.join(' | ')}`
+  );
+  assert.equal(
+    plan.some(line => line.includes('USE TEMP B-TREE')),
+    false,
+    `expected selectionSamples query plan to avoid temp B-tree, got: ${plan.join(' | ')}`
   );
 });
