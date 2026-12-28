@@ -593,7 +593,14 @@ private:
                     ((upper || !fullPinyin) && englishCompound(lower));
         auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_, fullPinyin);
         bool englishTypo = extra.kind == "english";
-        auto combination = englishContext_ || word || englishTypo || lower.size() > 64
+        bool hasLower = false;
+        bool hasInnerUpper = false;
+        for (size_t i = 0; i < raw_.size(); ++i) {
+            if (raw_[i] >= 'a' && raw_[i] <= 'z') hasLower = true;
+            else if (i > 0 && raw_[i] >= 'A' && raw_[i] <= 'Z') hasInnerUpper = true;
+        }
+        const bool explicitMixedCase = hasLower && hasInnerUpper;
+        auto combination = (englishContext_ && !explicitMixedCase) || word || englishTypo || lower.size() > 64
                                ? ""
                                : mixed(lower, fullPinyin);
         Prediction predicted;

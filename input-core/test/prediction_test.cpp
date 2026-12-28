@@ -337,6 +337,18 @@ struct FakeRime {
         } else if (s.input == "jizhhu") {
             s.preedit = "ji z h h u";
             s.candidates.push_back("鸡");
+        } else if (s.input == "jiekou") {
+            s.preedit = "jie kou";
+            s.candidates.push_back("接口");
+        } else if (s.input == "wode") {
+            s.preedit = "wo de";
+            s.candidates.push_back("我的");
+        } else if (s.input == "yong") {
+            s.preedit = "yong";
+            s.candidates.push_back("用");
+        } else if (s.input == "ding") {
+            s.preedit = "ding";
+            s.candidates.push_back("定");
         } else {
             s.preedit = s.input;
         }
@@ -957,6 +969,71 @@ void testComposerEnglishExactMatch() {
     composer.setHabits({});
 }
 
+void testComposerMixedCaseInEnglishContext() {
+    jizhu::Spellings spellings;
+    FakeRime::reset();
+    RimeApi api = FakeRime::makeApi();
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(!composer.englishMode());
+
+    auto type = [&](std::string_view letters) {
+        for (char c : letters) assert(composer.key(c));
+        return composer.view();
+    };
+    auto activateEnglishContext = [&]() {
+        composer.clear(false);
+        auto view = type("OpenAI");
+        assert(!view.candidates.empty() && view.candidates[0] == "OpenAI");
+        assert(composer.select(0, jizhu::Confirm::space));
+        assert(composer.takeCommit() == "OpenAI ");
+        assert(composer.selection().kind == "english");
+        assert(composer.englishContext());
+    };
+
+    // Explicitly mixed-case Chinese-English inputs still compose when englishContext_ is active,
+    // with the literal input preserved in slot 2.
+    for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
+             {"APIjiekou", "API接口"},
+             {"wodePDF", "我的PDF"},
+             {"yongGitHub", "用GitHub"}}) {
+        activateEnglishContext();
+        auto view = type(input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == expected);
+        assert(view.candidates[1] == input);
+
+        // Selecting slot 2 (literal English fallback) keeps englishContext_ active.
+        assert(composer.select(1));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+        assert(composer.englishContext());
+
+        // Selecting slot 1 (mixed candidate) resets englishContext_ to false.
+        view = type(input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == expected);
+        assert(view.candidates[1] == input);
+        assert(composer.select(0));
+        assert(composer.takeCommit() == expected);
+        assert(composer.selection().kind == "mixed");
+        assert(!composer.englishContext());
+    }
+
+    // Pure English continuations (short words, lowercase, TitleCase, ALL-CAPS) still bypass
+    // Composer::mixed and stay literal English in slot 1.
+    for (const char* input : {"is", "api", "hello", "wodepdf", "funding", "Funding", "FUNDING", "API"}) {
+        activateEnglishContext();
+        auto view = type(input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+        assert(composer.englishContext());
+    }
+}
+
 #ifdef _WIN32
 // The Windows test build places librime and the shared dictionaries next to this executable.
 void testComposer(const std::filesystem::path& folder) {
@@ -1064,6 +1141,7 @@ int main(int, [[maybe_unused]] char** argv) {
     testEnglishCaseAndMode();
     testComposerEnglishRanking();
     testComposerEnglishExactMatch();
+    testComposerMixedCaseInEnglishContext();
 #ifdef _WIN32
     testComposer(std::filesystem::absolute(argv[0]).parent_path());
 #endif
