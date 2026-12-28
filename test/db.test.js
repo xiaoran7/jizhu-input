@@ -2172,10 +2172,9 @@ test('openDatabase detects training_datasets.sample_count drift when triggers we
       sample_id, source_event_id, dataset_version, sample_at_ms,
       prediction, target, time_weight, created_at_ms
     ) VALUES
-      ('ext-a-2', 'ext-ev-2', 'ds-a', ?, '记住', '机杼', 1, ?),
       ('ext-a-3', 'ext-ev-3', 'ds-a', ?, '记住', '机杼', 1, ?),
       ('ext-orphan', 'ext-ev-4', 'ds-orphan', ?, '记住', '机杼', 1, ?)
-  `).run(baseMs + 2000, baseMs + 2000, baseMs + 3000, baseMs + 3000, baseMs + 4000, baseMs + 4000);
+  `).run(baseMs + 3000, baseMs + 3000, baseMs + 4000, baseMs + 4000);
   external.prepare("DELETE FROM training_samples WHERE dataset_version = 'ds-b'").run();
   external.close();
   openHandles.pop();
@@ -2188,7 +2187,7 @@ test('openDatabase detects training_datasets.sample_count drift when triggers we
     overview.training_datasets.map(d => ({ dataset_version: d.dataset_version, sample_count: d.sample_count })),
     [
       { dataset_version: 'ds-b', sample_count: 0 },
-      { dataset_version: 'ds-a', sample_count: 3 }
+      { dataset_version: 'ds-a', sample_count: 2 }
     ]
   );
 
@@ -2205,7 +2204,7 @@ test('openDatabase detects training_datasets.sample_count drift when triggers we
     afterMutations.training_datasets.map(d => ({ dataset_version: d.dataset_version, sample_count: d.sample_count })),
     [
       { dataset_version: 'ds-b', sample_count: 1 },
-      { dataset_version: 'ds-a', sample_count: 2 }
+      { dataset_version: 'ds-a', sample_count: 1 }
     ]
   );
 });

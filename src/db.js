@@ -477,20 +477,13 @@ function ensureDailyRollupsBackfilled(database) {
 }
 
 function hasTrainingDatasetCountDrift(database) {
-  const drift = database.prepare(`
-    SELECT
-      (SELECT COALESCE(SUM(sample_count), 0) FROM training_datasets) AS stored_count,
-      (
-        SELECT COUNT(*)
-        FROM training_samples s
-        WHERE EXISTS (
-          SELECT 1
-          FROM training_datasets d
-          WHERE d.dataset_version = s.dataset_version
-        )
-      ) AS actual_count
+  return !!database.prepare(`
+    SELECT 1 FROM training_datasets d
+    WHERE d.sample_count <> (
+      SELECT COUNT(*) FROM training_samples s WHERE s.dataset_version = d.dataset_version
+    )
+    LIMIT 1
   `).get();
-  return drift.stored_count !== drift.actual_count;
 }
 
 function ensureTrainingDatasetCountsBackfilled(database) {
