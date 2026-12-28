@@ -708,6 +708,8 @@ void testMixedUppercaseControlsRemainLiteral() {
         "Apple",
         "Opened",
         "ToPDF",
+        "ToAPI",
+        "APITo",
         "OpenAI",
         "HttpURL",
         "PDFTest",
@@ -726,6 +728,57 @@ void testMixedUppercaseControlsRemainLiteral() {
         assert(composer.select(0));
         assert(composer.takeCommit() == input);
         assert(composer.selection().kind == "english");
+    }
+}
+
+void testMixedCuratedBrandWords() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"de", {"de", "的"}},
+        {"jiekou", {"jie kou", "接口"}},
+        {"shuo", {"shuo", "说"}},
+        {"yong", {"yong", "用"}},
+        {"wode", {"wo de", "我的"}},
+        {"yongopen", {"yong o pen", "用偶喷"}},
+        {"wodeopen", {"wo de o pen", "我的偶喷"}},
+        {"aide", {"ai de", "爱的"}},
+        {"gptde", {"g p t de", "假"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    struct Case {
+        const char* input;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {"OpenAIde", "OpenAI的"},
+        {"OpenAIjiekou", "OpenAI接口"},
+        {"ChatGPTde", "ChatGPT的"},
+        {"ChatGPTshuo", "ChatGPT说"},
+        {"yongOpenAI", "用OpenAI"},
+        {"wodeOpenAI", "我的OpenAI"},
+        {"yongOpenAIde", "用OpenAI的"},
+        {"yongChatGPTde", "用ChatGPT的"},
+    };
+
+    for (const auto& tc : cases) {
+        composer.clear();
+        typeString(composer, tc.input);
+        auto view = composer.view();
+        assert(view.preedit == tc.input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == tc.expected);
+        assert(view.candidates[1] == tc.input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == tc.expected);
+        assert(composer.selection().kind == "mixed");
     }
 }
 
@@ -816,6 +869,7 @@ int main() {
     testNoLearningSkipsPersonalAndHabitPromotions();
     testMixedCapitalizedPinyinAcronyms();
     testMixedUppercaseControlsRemainLiteral();
+    testMixedCuratedBrandWords();
     testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
     std::cout << "All input-core composer tests passed!\n";
     return 0;

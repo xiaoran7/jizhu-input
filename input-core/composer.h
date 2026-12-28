@@ -467,23 +467,13 @@ private:
             if (end < lower.size() && right.empty()) return {};
             return left + raw_.substr(start, length) + right;
         };
-        constexpr auto capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        for (size_t pos = raw_.find_first_of(capitals); pos != std::string::npos;
-             pos = raw_.find_first_of(capitals, pos)) {
-            const auto end = std::min(raw_.find_first_not_of(capitals, pos), raw_.size());
-            const auto length = end - pos;
-            if (length >= 2 && length < raw_.size()) {
-                if (english(lower.substr(0, pos)) || english(lower.substr(end))) return {};
-                auto result = join(pos, length);
-                if (!result.empty()) return result;
-            }
-            pos = end;
-        }
         for (size_t n = lower.size() - 1; n >= 2; --n) {
             for (bool front : {true, false}) {
                 size_t offset = front ? 0 : lower.size() - n;
                 auto token = lower.substr(offset, n);
                 if (!english(token)) continue;
+                auto other = front ? lower.substr(n) : lower.substr(0, offset);
+                if (english(other)) continue;
                 auto word = std::string_view(raw_).substr(offset, n);
                 const bool plain = word == token || (front && word.substr(1) == token.substr(1));
                 // Guard lowercase and TitleCase prefix matches against full-syllable pinyin,
@@ -507,6 +497,18 @@ private:
                 auto result = join(pos, word.size());
                 if (!result.empty()) return result;
             }
+        }
+        constexpr auto capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        for (size_t pos = raw_.find_first_of(capitals); pos != std::string::npos;
+             pos = raw_.find_first_of(capitals, pos)) {
+            const auto end = std::min(raw_.find_first_not_of(capitals, pos), raw_.size());
+            const auto length = end - pos;
+            if (length >= 2 && length < raw_.size()) {
+                if (english(lower.substr(0, pos)) || english(lower.substr(end))) return {};
+                auto result = join(pos, length);
+                if (!result.empty()) return result;
+            }
+            pos = end;
         }
         return {};
     }

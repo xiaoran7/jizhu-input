@@ -59,18 +59,31 @@ void testSortedTablesAndLookups() {
     assert(std::is_sorted(std::begin(jizhu::contextWords), std::end(jizhu::contextWords)));
     assert(std::is_sorted(std::begin(jizhu::adaptiveWords), std::end(jizhu::adaptiveWords)));
 
-    // Verify embeddedEnglishWords keeps only length >= 4 and preserves original precedence.
+    // Verify embeddedEnglishWords keeps only length >= 4, sorted by descending length with stable ties.
     size_t longCount = 0;
     for (auto w : jizhu::englishWords) {
         if (w.size() >= 4) ++longCount;
     }
     assert(std::size(jizhu::embeddedEnglishWords) == longCount);
-    for (auto w : jizhu::embeddedEnglishWords) {
+    for (size_t i = 0; i < std::size(jizhu::embeddedEnglishWords); ++i) {
+        auto w = jizhu::embeddedEnglishWords[i];
         assert(w.size() >= 4);
         assert(jizhu::english(w));
+        if (i > 0) assert(jizhu::embeddedEnglishWords[i - 1].size() >= w.size());
     }
-    assert(jizhu::embeddedEnglishWords[0] == "hello");
-    assert(jizhu::embeddedEnglishWords[1] == "world");
+    auto embeddedIndex = [](std::string_view word) -> size_t {
+        const auto* begin = std::begin(jizhu::embeddedEnglishWords);
+        const auto* end = std::end(jizhu::embeddedEnglishWords);
+        const auto* it = std::find(begin, end, word);
+        assert(it != end);
+        return static_cast<size_t>(it - begin);
+    };
+    assert(embeddedIndex("openai") < embeddedIndex("open"));
+    assert(embeddedIndex("chatgpt") < embeddedIndex("chat"));
+    assert(embeddedIndex("javascript") < embeddedIndex("java"));
+    assert(embeddedIndex("testing") < embeddedIndex("test"));
+    assert(embeddedIndex("coding") < embeddedIndex("code"));
+    assert(embeddedIndex("hello") < embeddedIndex("world"));
 
     // Verify binary_search lookups via containsSorted.
     for (auto w : jizhu::englishWords) assert(jizhu::english(w));
