@@ -834,6 +834,288 @@ public class HardwareKeyRouterTest {
         }
     }
 
+    @Test public void idlePassthroughTracksDecimalsAndPairedQuotesAcrossDigitsSpacesEntersAndBackspaces() {
+        PassthroughSession decimalSession = new PassthroughSession();
+        assertEquals(ActionType.PASS_THROUGH, decimalSession.keyDown(KeyEvent.KEYCODE_3, '3', 0));
+        assertTrue(decimalSession.lastOwnEdit);
+        assertTrue(decimalSession.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, decimalSession.keyDown(KeyEvent.KEYCODE_PERIOD, '.', 0));
+        assertTrue(decimalSession.lastOwnEdit);
+        assertFalse(decimalSession.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, decimalSession.keyDown(KeyEvent.KEYCODE_1, '1', 0));
+        assertTrue(decimalSession.lastOwnEdit);
+        assertEquals(ActionType.PASS_THROUGH, decimalSession.keyDown(KeyEvent.KEYCODE_4, '4', 0));
+        assertTrue(decimalSession.lastOwnEdit);
+        assertEquals("3.14", decimalSession.text());
+
+        // Paired double and single smart quotes around digits, spaces, enters, and backspaces.
+        PassthroughSession digitsQuotes = new PassthroughSession();
+        assertEquals(ActionType.PUNCTUATION, digitsQuotes.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+        assertTrue(digitsQuotes.lastOwnEdit);
+        digitsQuotes.keyDown(KeyEvent.KEYCODE_2, '2', 0);
+        digitsQuotes.keyDown(KeyEvent.KEYCODE_0, '0', 0);
+        digitsQuotes.keyDown(KeyEvent.KEYCODE_2, '2', 0);
+        digitsQuotes.keyDown(KeyEvent.KEYCODE_9, '9', 0);
+        digitsQuotes.keyDown(KeyEvent.KEYCODE_DEL, 0, 0);
+        assertTrue(digitsQuotes.lastOwnEdit);
+        digitsQuotes.keyDown(KeyEvent.KEYCODE_6, '6', 0);
+        assertTrue(digitsQuotes.lastOwnEdit);
+        assertEquals(ActionType.PUNCTUATION, digitsQuotes.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+        assertTrue(digitsQuotes.lastOwnEdit);
+        assertEquals("“2026”", digitsQuotes.text());
+
+        // Single quotes around space-separated words and enters (both KEYCODE_ENTER and KEYCODE_NUMPAD_ENTER).
+        PassthroughSession wordsAndEnters = new PassthroughSession();
+        wordsAndEnters.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+        wordsAndEnters.commitWord("hello");
+        assertEquals(ActionType.PASS_THROUGH, wordsAndEnters.keyDown(KeyEvent.KEYCODE_SPACE, ' ', 0));
+        assertTrue(wordsAndEnters.lastOwnEdit);
+        wordsAndEnters.commitWord("world");
+        wordsAndEnters.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+        assertEquals("“hello world”", wordsAndEnters.text());
+
+        PassthroughSession enterQuotes = new PassthroughSession();
+        enterQuotes.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '\'', 0);
+        enterQuotes.keyDown(KeyEvent.KEYCODE_1, '1', 0);
+        assertEquals(ActionType.PASS_THROUGH, enterQuotes.keyDown(KeyEvent.KEYCODE_ENTER, '\n', 0));
+        assertTrue(enterQuotes.lastOwnEdit);
+        assertFalse(enterQuotes.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, enterQuotes.keyDown(KeyEvent.KEYCODE_NUMPAD_ENTER, '\n', 0));
+        assertTrue(enterQuotes.lastOwnEdit);
+        enterQuotes.keyDown(KeyEvent.KEYCODE_2, '2', 0);
+        enterQuotes.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '\'', 0);
+        assertEquals("‘1\n\n2’", enterQuotes.text());
+
+        // Supplementary Unicode printable character (2 UTF-16 code units) advances SelectionTracker by charCount(cp).
+        PassthroughSession supplementary = new PassthroughSession();
+        supplementary.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+        assertEquals(ActionType.PASS_THROUGH, supplementary.keyDown(KeyEvent.KEYCODE_UNKNOWN, 0x1F600, 0));
+        assertTrue(supplementary.lastOwnEdit);
+        supplementary.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+        assertEquals("“\uD83D\uDE00”", supplementary.text());
+    }
+
+    @Test public void idlePassthroughBackspaceRecoversAfterDigitAndRespectsContextReadGuard() {
+        // "3a" + hardware Backspace -> ownEdit == true, afterDigit == true, next '.' stays ASCII '.'.
+        PassthroughSession session = new PassthroughSession();
+        session.keyDown(KeyEvent.KEYCODE_3, '3', 0);
+        session.commitWord("a");
+        assertFalse(session.decimalPeriod.isAfterDigit());
+
+        assertEquals(ActionType.PASS_THROUGH, session.keyDown(KeyEvent.KEYCODE_DEL, 0, 0));
+        assertTrue(session.lastOwnEdit);
+        assertTrue(session.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, session.keyDown(KeyEvent.KEYCODE_PERIOD, '.', 0));
+        assertTrue(session.lastOwnEdit);
+        assertEquals("3.", session.text());
+
+        // Rapid multi-backspace ("3ab" -> two DEL keydowns before selection callbacks) reconciles on final update.
+        PassthroughSession rapid = new PassthroughSession();
+        rapid.keyDown(KeyEvent.KEYCODE_3, '3', 0);
+        rapid.commitWord("ab");
+        assertFalse(rapid.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, rapid.keyDownNoSelectionCallback(KeyEvent.KEYCODE_DEL, 0, 0));
+        assertEquals(ActionType.PASS_THROUGH, rapid.keyDownNoSelectionCallback(KeyEvent.KEYCODE_DEL, 0, 0));
+        rapid.applyEditorDeleteAndNotify();
+        assertTrue(rapid.lastOwnEdit);
+        assertFalse(rapid.decimalPeriod.isAfterDigit());
+        rapid.applyEditorDeleteAndNotify();
+        assertTrue(rapid.lastOwnEdit);
+        assertTrue(rapid.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, rapid.keyDown(KeyEvent.KEYCODE_PERIOD, '.', 0));
+        assertEquals("3.", rapid.text());
+
+        // Restricted/noLearning field never invokes textBeforeCursor while still tracking ownEdit for quotes.
+        PassthroughSession restricted = new PassthroughSession();
+        restricted.allowContextRead = false;
+        restricted.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+        restricted.keyDown(KeyEvent.KEYCODE_3, '3', 0);
+        restricted.commitWord("a");
+        assertEquals(ActionType.PASS_THROUGH, restricted.keyDown(KeyEvent.KEYCODE_DEL, 0, 0));
+        assertTrue(restricted.lastOwnEdit);
+        assertFalse(restricted.decimalPeriod.isAfterDigit());
+        assertEquals(0, restricted.contextReads);
+        assertEquals(ActionType.PUNCTUATION, restricted.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+        assertEquals("“3”", restricted.text());
+    }
+
+    @Test public void externalCursorJumpsShortcutsAndNonChineseModesRemainUntrackedAndResetState() {
+        // Arrow key navigation produces ownEdit == false and resets quotes + afterDigit.
+        PassthroughSession arrows = new PassthroughSession();
+        arrows.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+        arrows.keyDown(KeyEvent.KEYCODE_3, '3', 0);
+        assertTrue(arrows.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, arrows.keyDown(KeyEvent.KEYCODE_DPAD_LEFT, 0, 0));
+        assertFalse(arrows.selection.hasPending());
+        arrows.externalMoveCursor(0);
+        assertFalse(arrows.lastOwnEdit);
+        assertFalse(arrows.decimalPeriod.isAfterDigit());
+        // Quotes were reset, so the next '"' emits opening '“' and '.' emits '。'.
+        assertEquals(ActionType.PUNCTUATION, arrows.keyDown(KeyEvent.KEYCODE_PERIOD, '.', 0));
+        assertEquals("。", arrows.lastActionText);
+        assertEquals(ActionType.PUNCTUATION, arrows.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+        assertEquals("“", arrows.lastActionText);
+
+        // Shortcut chords (Ctrl, Alt, Meta) never enqueue expected edits in SelectionTracker.
+        for (int meta : new int[]{KeyEvent.META_CTRL_ON, KeyEvent.META_ALT_ON, KeyEvent.META_META_ON}) {
+            PassthroughSession shortcut = new PassthroughSession();
+            shortcut.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+            shortcut.keyDown(KeyEvent.KEYCODE_3, '3', 0);
+            assertEquals(ActionType.PASS_THROUGH, shortcut.keyDownNoSelectionCallback(KeyEvent.KEYCODE_DEL, 0, meta));
+            assertFalse(shortcut.selection.hasPending());
+            assertEquals(ActionType.PASS_THROUGH, shortcut.keyDownNoSelectionCallback(KeyEvent.KEYCODE_A, 'a', meta));
+            assertFalse(shortcut.selection.hasPending());
+            shortcut.externalMoveCursor(0);
+            assertFalse(shortcut.lastOwnEdit);
+            assertFalse(shortcut.decimalPeriod.isAfterDigit());
+            assertEquals(ActionType.PUNCTUATION,
+                    shortcut.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+            assertEquals("“", shortcut.lastActionText);
+        }
+
+        // Editor tap elsewhere and non-empty selection both produce ownEdit == false and reset state.
+        PassthroughSession tap = new PassthroughSession();
+        tap.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON);
+        tap.keyDown(KeyEvent.KEYCODE_5, '5', 0);
+        tap.externalMoveCursor(0);
+        assertFalse(tap.lastOwnEdit);
+        assertFalse(tap.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PUNCTUATION, tap.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+        assertEquals("“", tap.lastActionText);
+
+        // Direct-only and English-mode passthrough keys leave SelectionTracker untracked.
+        PassthroughSession english = new PassthroughSession();
+        english.chinese = false;
+        assertEquals(ActionType.PASS_THROUGH, english.keyDownNoSelectionCallback(KeyEvent.KEYCODE_3, '3', 0));
+        assertFalse(english.selection.hasPending());
+
+        PassthroughSession direct = new PassthroughSession();
+        direct.policy = DIRECT_POLICY;
+        direct.chinese = false;
+        assertEquals(ActionType.PASS_THROUGH, direct.keyDownNoSelectionCallback(KeyEvent.KEYCODE_3, '3', 0));
+        assertFalse(direct.selection.hasPending());
+    }
+
+    /** Simulates JizhuInputMethodService idle hardware key handling + host editor onUpdateSelection callbacks. */
+    private static final class PassthroughSession {
+        final HardwareKeyRouter router = new HardwareKeyRouter();
+        final SelectionTracker selection = new SelectionTracker();
+        final SelectionTracker.DecimalPeriodState decimalPeriod = new SelectionTracker.DecimalPeriodState();
+        final StringBuilder editor = new StringBuilder();
+        InputPolicy policy = CHINESE_POLICY;
+        boolean chinese = true;
+        boolean allowContextRead = true;
+        int cursor = 0;
+        int contextReads = 0;
+        boolean lastOwnEdit;
+        String lastActionText = "";
+
+        PassthroughSession() {
+            selection.reset(0, 0);
+        }
+
+        String text() {
+            return editor.toString();
+        }
+
+        void commitWord(String word) {
+            int oldCursor = cursor;
+            editor.insert(cursor, word);
+            cursor += word.length();
+            selection.onCommit(word.length());
+            decimalPeriod.onCommit(chinese, word, false);
+            notifySelection(oldCursor, oldCursor, cursor, cursor);
+        }
+
+        ActionType keyDownNoSelectionCallback(int keyCode, int unicodeChar, int metaState) {
+            Context ctx = new Context(
+                    policy, chinese, false, false, false, 0, chinese, decimalPeriod.isAfterDigit(),
+                    false, false, false, false);
+            Action action = router.onKeyDown(ctx, keyCode, unicodeChar, metaState, 0);
+            lastActionText = action.text();
+            if (action.type() == ActionType.PASS_THROUGH) {
+                if (chinese && !policy.directOnly()) {
+                    JizhuInputMethodService.trackIdlePassthrough(
+                            selection,
+                            decimalPeriod,
+                            keyCode,
+                            unicodeChar,
+                            metaState,
+                            allowContextRead,
+                            allowContextRead ? this::readBeforeCursorForBackspace : null);
+                }
+            }
+            return action.type();
+        }
+
+        ActionType keyDown(int keyCode, int unicodeChar, int metaState) {
+            ActionType type = keyDownNoSelectionCallback(keyCode, unicodeChar, metaState);
+            if (type == ActionType.PUNCTUATION) {
+                commitWord(lastActionText);
+            } else if (type == ActionType.PASS_THROUGH && !HardwareKeyRouter.hasShortcutModifier(metaState)) {
+                if (keyCode == KeyEvent.KEYCODE_DEL) {
+                    applyEditorDeleteAndNotify();
+                } else if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                    applyEditorInsertAndNotify("\n");
+                } else if (keyCode == KeyEvent.KEYCODE_SPACE) {
+                    applyEditorInsertAndNotify(" ");
+                } else if (HardwareKeyRouter.isPrintableChar(unicodeChar)) {
+                    applyEditorInsertAndNotify(new String(Character.toChars(unicodeChar)));
+                }
+            }
+            return type;
+        }
+
+        void applyEditorInsertAndNotify(String text) {
+            int oldCursor = cursor;
+            editor.insert(cursor, text);
+            cursor += text.length();
+            notifySelection(oldCursor, oldCursor, cursor, cursor);
+        }
+
+        void applyEditorDeleteAndNotify() {
+            if (cursor <= 0) return;
+            int oldCursor = cursor;
+            int start = SelectionTracker.previousGraphemeStart(editor, cursor);
+            editor.delete(start, cursor);
+            cursor = start;
+            notifySelection(oldCursor, oldCursor, cursor, cursor);
+        }
+
+        void externalMoveCursor(int newCursor) {
+            int oldCursor = cursor;
+            cursor = newCursor;
+            notifySelection(oldCursor, oldCursor, newCursor, newCursor);
+        }
+
+        private void notifySelection(int oldStart, int oldEnd, int start, int end) {
+            if (start == oldStart && end == oldEnd) return;
+            boolean ownEdit = selection.onUpdateSelection(oldStart, oldEnd, start, end);
+            lastOwnEdit = ownEdit;
+            if (!policy.directOnly() && !ownEdit) {
+                decimalPeriod.reset();
+                router.resetQuotes();
+            } else if (ownEdit && start == end) {
+                decimalPeriod.onOwnSelectionUpdate(
+                        allowContextRead,
+                        allowContextRead ? this::readOneCharBeforeCursor : null,
+                        selection.hasPending());
+            }
+        }
+
+        private CharSequence readBeforeCursorForBackspace() {
+            contextReads++;
+            int from = Math.max(0, cursor - SelectionTracker.KEY_BACKSPACE_MAX);
+            return editor.subSequence(from, cursor);
+        }
+
+        private CharSequence readOneCharBeforeCursor() {
+            contextReads++;
+            int from = Math.max(0, cursor - 1);
+            return editor.subSequence(from, cursor);
+        }
+    }
+
     /** Mirrors AOSP InputMethodService.onShowInputRequested when evaluating hard-keyboard implicit requests. */
     private static boolean simulateAospSuperOnShowInputRequested(int flags, boolean configChange,
                                                                  boolean hardwareKeyboardActive,

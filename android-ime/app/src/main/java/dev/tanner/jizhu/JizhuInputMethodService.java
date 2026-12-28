@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 public final class JizhuInputMethodService extends InputMethodService {
     private static final String[] LETTERS = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
@@ -346,17 +347,55 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void updateAfterDigitOnPassthrough(int keyCode, int unicodeChar, int metaState) {
-        if (!chinese() || state.active() || !pending.isEmpty() || HardwareKeyRouter.hasShortcutModifier(metaState)) {
+        if (!chinese() || state.active() || !pending.isEmpty() || recording != null || transcript != null) {
             return;
         }
-        boolean digit = unicodeChar >= '0' && unicodeChar <= '9';
-        if (digit || HardwareKeyRouter.isPrintableChar(unicodeChar)
-                || keyCode == KeyEvent.KEYCODE_SPACE
-                || keyCode == KeyEvent.KEYCODE_ENTER
-                || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
-                || keyCode == KeyEvent.KEYCODE_DEL) {
-            if (decimalPeriod.onPassthrough(digit)) updateControls();
+        boolean allowRead = canReadIdleChineseContext();
+        if (trackIdlePassthrough(
+                selection,
+                decimalPeriod,
+                keyCode,
+                unicodeChar,
+                metaState,
+                allowRead,
+                allowRead ? this::textBeforeCursorForBackspace : null)) {
+            updateControls();
         }
+    }
+
+    private CharSequence textBeforeCursorForBackspace() {
+        var connection = getCurrentInputConnection();
+        return connection == null ? null : connection.getTextBeforeCursor(SelectionTracker.KEY_BACKSPACE_MAX, 0);
+    }
+
+    static boolean trackIdlePassthrough(SelectionTracker selection,
+                                        SelectionTracker.DecimalPeriodState decimalPeriod,
+                                        int keyCode,
+                                        int unicodeChar,
+                                        int metaState,
+                                        boolean allowContextRead,
+                                        Supplier<CharSequence> textBeforeCursor) {
+        if (HardwareKeyRouter.hasShortcutModifier(metaState)) {
+            return false;
+        }
+        if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            selection.onEnter();
+            return decimalPeriod.onEnter();
+        }
+        if (keyCode == KeyEvent.KEYCODE_DEL) {
+            selection.onKeyBackspace();
+            return decimalPeriod.onIdleBackspace(allowContextRead, textBeforeCursor);
+        }
+        if (keyCode == KeyEvent.KEYCODE_SPACE) {
+            selection.onCommit(1);
+            return decimalPeriod.onPassthrough(false);
+        }
+        if (HardwareKeyRouter.isPrintableChar(unicodeChar)) {
+            boolean digit = unicodeChar >= '0' && unicodeChar <= '9';
+            selection.onCommit(Character.charCount(unicodeChar));
+            return decimalPeriod.onPassthrough(digit);
+        }
+        return false;
     }
 
     private void dismissPanel() {
