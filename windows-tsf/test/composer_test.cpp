@@ -1684,9 +1684,14 @@ int wmain(int argc, wchar_t** argv) {
         shift(false);
         const auto afterOpenQuote = first.contents();
         assert(afterOpenQuote.ends_with(L"“"));
-        type("WDWDAD");
+        type("ER");
         const auto firstPage = popup();
         assert(firstPage.find(L"‹") == std::wstring::npos && firstPage.ends_with(L"›"));
+        const auto pos = firstPage.find(L"    1 ");
+        assert(pos != std::wstring::npos);
+        const auto start = pos + 6;
+        const auto expected = firstPage.substr(start, firstPage.find(L"    ", start) - start);
+        assert(!expected.empty());
         withModifier(modifier, [&] {
             click(-33, 30);
             const auto secondPage = popup();
@@ -1697,15 +1702,13 @@ int wmain(int argc, wchar_t** argv) {
             assert(popup() == secondPage);
             scroll(WHEEL_DELTA);
             assert(popup() == firstPage);
+            click(35, 65);
         });
-        press(VK_ESCAPE);
-        type("NIHAO");
-        withModifier(modifier, [&] { click(35, 65); });
-        assert(popup().empty() && first.contents() == afterOpenQuote + L"你好");
+        assert(popup().empty() && first.contents() == afterOpenQuote + expected);
         shift(true);
         press(VK_OEM_7);
         shift(false);
-        assert(first.contents() == afterOpenQuote + L"你好”");
+        assert(first.contents() == afterOpenQuote + expected + L"”");
     }
     // English mode candidate click also works while Ctrl/Alt/Win is held.
     toggle(true);
@@ -1727,7 +1730,15 @@ int wmain(int argc, wchar_t** argv) {
     releaseShift(VK_LSHIFT, false);
     assert(popup().empty() && first.contents() == beforeShiftClick + L"你好");
     // Dictation editing keeps the draft active on popup clicks, paging arrows, and wheel under Ctrl/Alt/Win.
-    dictate();
+    const auto beforeDictation = first.contents();
+    shortcut();
+    waitFor([] {
+        const auto label = popup();
+        return label.find(L"说完了") != std::wstring::npos && label.find(L"正在听") == std::wstring::npos;
+    });
+    assert(first.contents() == beforeDictation);
+    press(VK_RETURN);
+    waitFor([] { return popup().find(L"改稿") != std::wstring::npos; });
     const auto dictationPreview = popup();
     const auto dictationDraft = dictationPreview.substr(2, dictationPreview.find(L"\r\n") - 2);
     assert(!dictationDraft.empty());
@@ -1759,7 +1770,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(popup().find(L"改稿") != std::wstring::npos &&
            popup().find(dictationDraft + L"你好") != std::wstring::npos);
     press(VK_ESCAPE);
-    assert(popup().empty());
+    assert(popup().empty() && first.contents() == beforeDictation);
     if (argc == 3) {
         auto reactivate = [&] {
             ime->Deactivate();
