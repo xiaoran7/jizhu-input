@@ -320,6 +320,48 @@ public class InputPolicyTest {
         assertEquals("直接输入", direct.modeLabel(true, true, false, true));
     }
 
+    @Test public void toolbarModeLabelShowsLanguageAndNoLearningState() {
+        InputPolicy direct = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
+        assertEquals("直", direct.toolbarModeLabel(false, true, false, false));
+        assertEquals("直", direct.toolbarModeLabel(true, false, true, false));
+        assertEquals("直", direct.toolbarModeLabel(true, false, false, false));
+        assertEquals("直", direct.toolbarModeLabel(true, true, false, true));
+
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        assertEquals("中", normal.toolbarModeLabel(true, true, false, false));
+        assertEquals("英", normal.toolbarModeLabel(false, true, false, false));
+        assertEquals("…", normal.toolbarModeLabel(true, false, true, false));
+        assertEquals("…", normal.toolbarModeLabel(false, false, true, false));
+        assertEquals("!", normal.toolbarModeLabel(true, false, false, false));
+        assertEquals("!", normal.toolbarModeLabel(false, false, false, false));
+        assertEquals("!", normal.toolbarModeLabel(true, true, false, true));
+        assertEquals("!", normal.toolbarModeLabel(false, true, false, true));
+
+        InputPolicy incognito = InputPolicy.classify(InputType.TYPE_CLASS_TEXT,
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        assertEquals("中·无痕", incognito.toolbarModeLabel(true, true, false, false));
+        assertEquals("英·无痕", incognito.toolbarModeLabel(false, true, false, false));
+        assertEquals("…", incognito.toolbarModeLabel(true, false, true, false));
+        assertEquals("…", incognito.toolbarModeLabel(false, false, true, false));
+        assertEquals("!", incognito.toolbarModeLabel(true, false, false, false));
+        assertEquals("!", incognito.toolbarModeLabel(false, false, false, false));
+        assertEquals("!", incognito.toolbarModeLabel(true, true, false, true));
+        assertEquals("!", incognito.toolbarModeLabel(false, true, false, true));
+
+        InputPolicy incognitoUri = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        assertEquals("英·无痕", incognitoUri.toolbarModeLabel(false, true, false, false));
+        assertEquals("中·无痕", incognitoUri.toolbarModeLabel(true, true, false, false));
+
+        InputPolicy unknownVariation = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | 0x00000100, 0);
+        assertTrue(unknownVariation.noLearning());
+        assertEquals("中·无痕", unknownVariation.toolbarModeLabel(true, true, false, false));
+        assertEquals("英·无痕", unknownVariation.toolbarModeLabel(false, true, false, false));
+        assertEquals("…", unknownVariation.toolbarModeLabel(true, false, true, false));
+        assertEquals("!", unknownVariation.toolbarModeLabel(true, true, false, true));
+    }
+
     @Test public void restartingSameFieldPreservesManualLanguageToggle() {
         InputPolicy uri = InputPolicy.classify(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 0);
         InputPolicy incognitoUri = InputPolicy.classify(

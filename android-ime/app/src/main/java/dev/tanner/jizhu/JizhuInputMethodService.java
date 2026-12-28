@@ -1401,7 +1401,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         tool(dream);
         modeLabel = ui.imeAutoSizeButton("", 0, 16, toolSizeDp, v -> switchLanguage());
         modeLabel.setContentDescription("切换中英文");
-        tool(modeLabel);
+        tool(modeLabel, true);
         tool(ui.iconButton(R.drawable.ic_settings, "设置", 0, ui.palette.ink, v -> openSettings(false)));
         tool(ui.iconButton(R.drawable.ic_keyboard, "切换键盘", 0, ui.palette.ink,
                 v -> getSystemService(InputMethodManager.class).showInputMethodPicker()));
@@ -1416,19 +1416,31 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void tool(View button) {
+        tool(button, false);
+    }
+
+    private void tool(View button, boolean expandWidth) {
         var slot = new FrameLayout(this);
         int size = ui.dp(isLandscape() ? 38 : 43);
         if (!(button.getBackground() instanceof GradientDrawable)) {
             button.setBackground(ui.ripple(ui.palette.toolbarButton, 24));
         }
-        slot.addView(button, new FrameLayout.LayoutParams(size, size, Gravity.CENTER));
+        int width = size;
+        if (expandWidth) {
+            width = FrameLayout.LayoutParams.WRAP_CONTENT;
+            button.setMinimumWidth(size);
+            if (button instanceof TextView textButton) {
+                textButton.setMinWidth(size);
+            }
+            int padX = ui.dp(4);
+            button.setPadding(padX, 0, padX, 0);
+        }
+        slot.addView(button, new FrameLayout.LayoutParams(width, size, Gravity.CENTER));
         toolbar.addView(slot, new LinearLayout.LayoutParams(0, -1, 1));
     }
 
     private void updateToolbar() {
-        boolean unavailable = !policy.directOnly() && (engineVersion == null || rimeBlocked);
-        String mode = policy.directOnly() ? "直" : policy.noLearning() ? "无痕" : chinese() ? "中" : "英";
-        modeLabel.setText(unavailable ? (loading ? "…" : "!") : mode);
+        modeLabel.setText(policy.toolbarModeLabel(chinese(), engineVersion != null, loading, rimeBlocked));
         modeLabel.setEnabled(!policy.directOnly());
         modeLabel.setContentDescription(policy.modeLabel(fieldChinese, engineVersion != null, loading, rimeBlocked));
         voiceButton.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
