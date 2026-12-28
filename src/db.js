@@ -6,6 +6,7 @@ import { calculateTimeWeight, parseTimestamp } from './time-weight.js';
 
 const DAY_MS = 86_400_000;
 const ROLLUP_META_KEY = 'daily_rollups_v1';
+const SELECTION_SAMPLES_META_KEY = 'selection_samples_v1';
 const ACCEPTED_KIND_COUNT_COLUMNS = `
   COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
   COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
@@ -209,6 +210,22 @@ export function openDatabase(dataDirectory) {
       PRIMARY KEY (day_key, model_id, model_version)
     ) STRICT, WITHOUT ROWID;
 
+    CREATE TABLE IF NOT EXISTS selection_samples (
+      event_id TEXT PRIMARY KEY,
+      occurred_at_ms INTEGER NOT NULL,
+      received_at_ms INTEGER NOT NULL,
+      model_id TEXT,
+      model_version TEXT,
+      input TEXT NOT NULL,
+      candidate TEXT NOT NULL,
+      spelling ANY NOT NULL,
+      kind TEXT NOT NULL,
+      ranker_version ANY
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS idx_selection_samples_occurred_id
+      ON selection_samples (occurred_at_ms DESC, event_id DESC);
+
     CREATE TRIGGER IF NOT EXISTS trg_input_events_daily_rollup_insert
     AFTER INSERT ON input_events
     WHEN NEW.occurred_at_ms >= 0
@@ -303,7 +320,41 @@ export function openDatabase(dataDirectory) {
       INSERT OR IGNORE INTO voice_daily_sessions (day_key, session_id)
       VALUES (NEW.occurred_at_ms / 86400000, NEW.session_id);
     END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_input_events_selection_samples_insert
+    AFTER INSERT ON input_events
+    WHEN NEW.event_type = 'candidate_accepted'
+      AND json_type(NEW.payload_json, '$.input') = 'text'
+      AND length(NEW.payload_json ->> '$.input') > 0
+      AND json_type(NEW.payload_json, '$.candidate') = 'text'
+      AND length(NEW.payload_json ->> '$.candidate') > 0
+      AND lower(NEW.payload_json ->> '$.input') <> lower(NEW.payload_json ->> '$.candidate')
+      AND COALESCE(NEW.payload_json ->> '$.kind', 'pinyin') IN ('pinyin', 'personal', 'completion', 'correction', 'mixed', 'english')
+    BEGIN
+      INSERT OR REPLACE INTO selection_samples (
+        event_id, occurred_at_ms, received_at_ms, model_id, model_version,
+        input, candidate, spelling, kind, ranker_version
+      ) VALUES (
+        NEW.event_id,
+        NEW.occurred_at_ms,
+        NEW.received_at_ms,
+        NEW.model_id,
+        NEW.model_version,
+        NEW.payload_json ->> '$.input',
+        NEW.payload_json ->> '$.candidate',
+        COALESCE(NEW.payload_json ->> '$.spelling', NEW.payload_json ->> '$.input'),
+        COALESCE(NEW.payload_json ->> '$.kind', 'pinyin'),
+        NEW.payload_json ->> '$.ranker_version'
+      );
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_input_events_selection_samples_delete
+    AFTER DELETE ON input_events
+    BEGIN
+      DELETE FROM selection_samples WHERE event_id = OLD.event_id;
+    END;
   `);
+  ensureSelectionSamplesBackfilled(database);
   ensureDailyRollupsBackfilled(database);
   return database;
 }
@@ -428,6 +479,52 @@ function ensureDailyRollupsBackfilled(database) {
     `);
 
     database.prepare('INSERT OR REPLACE INTO rollup_meta (key, value) VALUES (?, ?)').run(ROLLUP_META_KEY, '1');
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function ensureSelectionSamplesBackfilled(database) {
+  const ready = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(SELECTION_SAMPLES_META_KEY);
+  if (ready?.value === '1' && !hasRollupDrift(database)) return;
+
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const inside = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(SELECTION_SAMPLES_META_KEY);
+    if (inside?.value === '1' && !hasRollupDrift(database)) {
+      database.exec('COMMIT');
+      return;
+    }
+
+    database.exec(`
+      DELETE FROM selection_samples;
+
+      INSERT INTO selection_samples (
+        event_id, occurred_at_ms, received_at_ms, model_id, model_version,
+        input, candidate, spelling, kind, ranker_version
+      )
+      SELECT
+        event_id,
+        occurred_at_ms,
+        received_at_ms,
+        model_id,
+        model_version,
+        payload_json ->> '$.input' AS input,
+        payload_json ->> '$.candidate' AS candidate,
+        COALESCE(payload_json ->> '$.spelling', payload_json ->> '$.input') AS spelling,
+        COALESCE(payload_json ->> '$.kind', 'pinyin') AS kind,
+        payload_json ->> '$.ranker_version' AS ranker_version
+      FROM input_events
+      WHERE event_type = 'candidate_accepted'
+        AND json_type(payload_json, '$.input') = 'text' AND length(input) > 0
+        AND json_type(payload_json, '$.candidate') = 'text' AND length(candidate) > 0
+        AND lower(input) <> lower(candidate)
+        AND kind IN ('pinyin', 'personal', 'completion', 'correction', 'mixed', 'english');
+    `);
+
+    database.prepare('INSERT OR REPLACE INTO rollup_meta (key, value) VALUES (?, ?)').run(SELECTION_SAMPLES_META_KEY, '1');
     database.exec('COMMIT');
   } catch (error) {
     database.exec('ROLLBACK');
@@ -843,17 +940,11 @@ export function listTrainingSamples(database, { datasetVersion = null, limit = 2
 export function selectionSamples(database, { fromMs, toMs, limit }) {
   const rows = database.prepare(`
     SELECT event_id, occurred_at_ms, received_at_ms, model_id, model_version,
-      payload_json ->> '$.input' AS input, payload_json ->> '$.candidate' AS candidate,
-      COALESCE(payload_json ->> '$.spelling', payload_json ->> '$.input') AS spelling,
-      COALESCE(payload_json ->> '$.kind', 'pinyin') AS kind,
-      payload_json ->> '$.ranker_version' AS ranker_version
-    FROM input_events
-    WHERE event_type = 'candidate_accepted' AND occurred_at_ms >= ? AND occurred_at_ms < ?
-      AND json_type(payload_json, '$.input') = 'text' AND length(input) > 0
-      AND json_type(payload_json, '$.candidate') = 'text' AND length(candidate) > 0
-      AND lower(input) <> lower(candidate)
-      AND kind IN ('pinyin', 'personal', 'completion', 'correction', 'mixed', 'english')
-    ORDER BY occurred_at_ms DESC, event_id DESC LIMIT ?
+      input, candidate, spelling, kind, ranker_version
+    FROM selection_samples
+    WHERE occurred_at_ms >= ? AND occurred_at_ms < ?
+    ORDER BY occurred_at_ms DESC, event_id DESC
+    LIMIT ?
   `).all(fromMs, toMs, limit);
   const halfLifeDays = 45;
   return {
