@@ -72,6 +72,41 @@ function selectedWords(words, result) {
   return [...selected.values()];
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F-\u009F]/;
+const PLATFORM_PATTERN = /^[a-z0-9_-]{1,32}$/i;
+const MAX_DISPLAY_NAME_LENGTH = 64;
+
+function normalizePlatformHint(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || !PLATFORM_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
+function normalizeDisplayNameHint(value) {
+  if (typeof value !== 'string' || CONTROL_CHAR_PATTERN.test(value)) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_DISPLAY_NAME_LENGTH) return null;
+  return trimmed;
+}
+
+function validateDeviceId(deviceId) {
+  if (typeof deviceId !== 'string' || !deviceId.trim() || deviceId.length > 256) {
+    fail(400, '设备标识无效');
+  }
+  return deviceId;
+}
+
+function validateDisplayName(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string') fail(400, '设备名称无效');
+  if (CONTROL_CHAR_PATTERN.test(value)) fail(400, '设备名称不能包含控制字符');
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > MAX_DISPLAY_NAME_LENGTH) fail(400, '设备名称最多 64 个字符');
+  return trimmed;
+}
+
 export function createDream(database, summarize) {
   const state = () => database.prepare('SELECT * FROM dream').get();
   let running = false;
@@ -81,20 +116,26 @@ export function createDream(database, summarize) {
     return {
       automatic: !!automatic, configured: !!summarize, running, attempted_ms, generated_ms, summary,
       version, habits: JSON.parse(habits), error,
-      devices: database.prepare('SELECT * FROM habit_devices ORDER BY last_seen_ms DESC').all()
+      devices: database.prepare('SELECT device_id, last_seen_ms, enabled, display_name, platform FROM habit_devices ORDER BY last_seen_ms DESC').all()
     };
   }
 
-  function contact(deviceId) {
-    if (typeof deviceId !== 'string' || !deviceId.trim() || deviceId.length > 256) fail(400, '设备标识无效');
+  function contact(deviceId, metadata = {}) {
+    validateDeviceId(deviceId);
+    const displayName = normalizeDisplayNameHint(metadata?.display_name ?? metadata?.device_name);
+    const platform = normalizePlatformHint(metadata?.platform);
     return database.prepare(`
-      INSERT INTO habit_devices(device_id,last_seen_ms) VALUES (?,?)
-      ON CONFLICT(device_id) DO UPDATE SET last_seen_ms = excluded.last_seen_ms RETURNING enabled
-    `).get(deviceId, Date.now()).enabled;
+      INSERT INTO habit_devices(device_id, last_seen_ms, display_name, platform) VALUES (?, ?, ?, ?)
+      ON CONFLICT(device_id) DO UPDATE SET
+        last_seen_ms = excluded.last_seen_ms,
+        display_name = COALESCE(habit_devices.display_name, excluded.display_name),
+        platform = COALESCE(excluded.platform, habit_devices.platform)
+      RETURNING enabled
+    `).get(deviceId, Date.now(), displayName, platform).enabled;
   }
 
-  function download(deviceId) {
-    const enabled = contact(deviceId);
+  function download(deviceId, metadata = {}) {
+    const enabled = contact(deviceId, metadata);
     const { version, habits } = state();
     return { version, habits: enabled ? JSON.parse(habits).map(({ text, spelling, kind }) => ({ text, spelling, kind })) : [] };
   }
@@ -109,6 +150,23 @@ export function createDream(database, summarize) {
       if (!update.run(Number(input.enabled), input.device_id).changes) fail(404, '找不到设备');
       database.exec('UPDATE dream SET version = version + 1');
     }
+    return overview();
+  }
+
+  function renameDevice(input) {
+    const deviceId = validateDeviceId(input?.device_id);
+    const displayName = validateDisplayName(input?.display_name);
+    const updated = database.prepare('UPDATE habit_devices SET display_name = ? WHERE device_id = ?').run(displayName, deviceId);
+    if (!updated.changes) fail(404, '找不到设备');
+    if (!running) database.exec('UPDATE dream SET version = version + 1');
+    return overview();
+  }
+
+  function removeDevice(input) {
+    const deviceId = validateDeviceId(input?.device_id);
+    const deleted = database.prepare('DELETE FROM habit_devices WHERE device_id = ?').run(deviceId);
+    if (!deleted.changes) fail(404, '找不到设备');
+    if (!running) database.exec('UPDATE dream SET version = version + 1');
     return overview();
   }
 
@@ -222,5 +280,5 @@ export function createDream(database, summarize) {
     }
   }
 
-  return { overview, contact, download, configure, remove, restore, start, run, schedule };
+  return { overview, contact, download, configure, renameDevice, removeDevice, remove, restore, start, run, schedule };
 }

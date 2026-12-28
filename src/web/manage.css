@@ -114,9 +114,37 @@ tr:last-child { border-bottom-color: var(--rule) }
 th, td { text-align: left; padding: 8px 18px; height: 56px; overflow-wrap: anywhere }
 th:last-child, td:last-child { text-align: center; width: 24% }
 table:first-of-type :is(td, th):last-child { text-align: right; width: 14% }
+#devices-table :is(th, td):nth-child(3) { text-align: center; width: 16% }
+#devices-table :is(th, td):last-child { text-align: right; width: 24% }
 td[colspan] { text-align: left !important; font-size: .9em; color: #715746 }
 td button { color: var(--accent) }
+td button.danger { color: #963e25; font-weight: 600 }
+.device { min-width: 0 }
+.device-text { min-width: 0; overflow-wrap: anywhere }
 .device svg { flex: none; width: 1.5em; height: 1.5em; stroke-width: 1.4 }
+.device-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .15em .55em;
+}
+.device-rename-form {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+  gap: .4em;
+}
+.device-name-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--control-border);
+  background: #ffffff;
+}
 @media (min-width: 1400px) {
   :root { font-size: 25px }
   header { min-height: 68px }
@@ -152,24 +180,36 @@ td button { color: var(--accent) }
   }
   table:first-of-type :is(td, th):last-child { width: 22% }
   table:first-of-type th:nth-child(3) { width: 21% }
-  table:last-of-type th:last-child { width: 28% }
+  #devices-table :is(th, td):nth-child(2) { width: 24% }
+  #devices-table :is(th, td):nth-child(3) { width: 18% }
+  #devices-table :is(th, td):last-child { width: 24% }
+  .device-actions { gap: .1em .2em }
+  .device-actions button { padding: 6px 8px }
   .undo-banner { padding: 8px 12px; gap: .6em }
   .undo-banner button { min-height: 44px; padding: 8px 12px }
   #status { margin: 10px 0 0 }
-  .device { gap: .25em }
+  .device { gap: .3em }
+  .device svg { width: 1.25em; height: 1.25em }
   form { flex-wrap: wrap; gap: .65em }
   form label { width: 100% }
   #token { flex: 1; min-width: 0 }
   .primary { padding: .4em .75em }
 }
 @media (max-width: 480px) {
-  .device svg { display: none }
+  .device { gap: .25em }
+  .device svg { width: 1.15em; height: 1.15em }
+  #devices-table :is(th, td):nth-child(2) { width: 22% }
+  #devices-table :is(th, td):nth-child(3) { width: 18% }
+  #devices-table :is(th, td):last-child { width: 26% }
+  .device-actions button { min-width: 40px; padding: 6px 6px; font-size: .9em }
 }
 @media (max-width: 360px) {
   th, td { font-size: .8em; padding-inline: 4px }
   td button { padding: 8px 10px }
   table:first-of-type :is(td, th):last-child { width: 25% }
   table:first-of-type th:nth-child(3) { width: 17% }
+  .device svg { width: 1.05em; height: 1.05em }
+  .device-actions button { min-width: 36px; padding: 6px 4px }
 }
 @media (forced-colors: active) {
   input[role=switch] { border: 1px solid ButtonText; padding: 2px }

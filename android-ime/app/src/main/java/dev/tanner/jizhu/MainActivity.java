@@ -5,6 +5,8 @@ import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -256,6 +258,8 @@ public final class MainActivity extends Activity {
         bannerParams.bottomMargin = ui.dp(6);
         panel.addView(syncBanner, bannerParams);
 
+        panel.addView(deviceIdentityRow(), bannerParams);
+
         share = syncOption(panel, "同步拼音选词", events.settings().enabled(),
                 "新确认的拼音、候选、应用包名、设备标识、时间和引擎版本会同步到自建服务。关闭后暂停补传。");
         english = syncOption(panel, "同步英文选词", events.settings().english(),
@@ -334,6 +338,48 @@ public final class MainActivity extends Activity {
         renderSaveState();
         updateDirtyState();
         return panel;
+    }
+
+    private View deviceIdentityRow() {
+        String fullId = events.deviceId();
+        String badgeText = SetupState.DeviceIdentity.badgeLabel(fullId);
+        var row = ui.row();
+        row.setBackground(ui.surface(ui.palette.fieldSurface, 12));
+        row.setPadding(ui.dp(12), ui.dp(8), ui.dp(8), ui.dp(8));
+
+        var info = ui.column();
+        var title = ui.label("本机设备", 12);
+        title.setTextColor(ui.palette.muted);
+        info.addView(title);
+        var badge = ui.label(badgeText, 15);
+        badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        info.addView(badge);
+        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+
+        final Button copyButton = ui.button("复制完整 ID", ui.palette.paper, 13, null);
+        copyButton.setBackground(ui.ripple(ui.palette.paper, 10, 1, ui.palette.border));
+        copyButton.setMinWidth(ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        copyButton.setMinimumWidth(ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        copyButton.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+        copyButton.setContentDescription("复制完整设备标识，" + badgeText);
+        final Runnable resetLabel = () -> copyButton.setText("复制完整 ID");
+        copyButton.setOnClickListener(v -> {
+            ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+            if (clipboard != null && fullId != null && !fullId.isEmpty()) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("机杼设备标识", fullId));
+                copyButton.removeCallbacks(resetLabel);
+                copyButton.setText("已复制");
+                copyButton.postDelayed(resetLabel, 2000);
+            }
+        });
+        copyButton.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) { copyButton.removeCallbacks(resetLabel); }
+        });
+        var buttonParams = new LinearLayout.LayoutParams(-2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        buttonParams.leftMargin = ui.dp(8);
+        row.addView(copyButton, buttonParams);
+        return row;
     }
 
     private void addTokenField(LinearLayout panel) {

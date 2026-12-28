@@ -309,6 +309,8 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
 
     Settings settings() { return settings; }
 
+    String deviceId() { return deviceId; }
+
     static boolean isLoopbackHost(String host) {
         return "127.0.0.1".equals(host)
                 || "localhost".equalsIgnoreCase(host)
@@ -701,7 +703,8 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         if (!selection.recordable(input)) return null;
         boolean english = selection.kind().equals("english");
         String spelling = english ? selection.commit().toLowerCase(Locale.ROOT) : selection.spelling();
-        return new JSONObject().put("device_id", deviceId).put("language", english ? "en-US" : "zh-CN")
+        return new JSONObject().put("device_id", deviceId).put("platform", "android")
+                .put("language", english ? "en-US" : "zh-CN")
                 .put("event_type", "candidate_accepted")
                 .put("payload", new JSONObject().put("input", input).put("candidate", selection.commit())
                         .put("kind", selection.kind()).put("spelling", spelling).put("ranker_version", 4));
@@ -734,6 +737,7 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         long now = System.currentTimeMillis();
         try {
             JSONObject session = new JSONObject().put("session_id", id).put("device_id", deviceId)
+                    .put("platform", "android")
                     .put("app_id", app).put("language", "zh-CN")
                     .put("started_at", Instant.ofEpochMilli(result.started()).toString())
                     .put("model_id", Dictation.MODEL).put("model_version", Dictation.VERSION);

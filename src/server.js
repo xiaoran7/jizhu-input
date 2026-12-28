@@ -171,7 +171,10 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
       }
 
       if (request.method === 'GET' && url.pathname === '/v1/input/habits') {
-        sendJson(response, 200, dream.download(url.searchParams.get('device_id')));
+        sendJson(response, 200, dream.download(url.searchParams.get('device_id'), {
+          platform: url.searchParams.get('platform'),
+          display_name: url.searchParams.get('display_name') ?? url.searchParams.get('device_name')
+        }));
         return;
       }
       if (url.pathname.startsWith('/v1/input/dream')) {
@@ -189,6 +192,8 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
         if (request.method === 'POST') {
           const input = await readJson(request);
           if (url.pathname === '/v1/input/dream/settings') return sendJson(response, 200, dream.configure(input));
+          if (url.pathname === '/v1/input/dream/devices/rename') return sendJson(response, 200, dream.renameDevice(input));
+          if (url.pathname === '/v1/input/dream/devices/remove') return sendJson(response, 200, dream.removeDevice(input));
           if (url.pathname === '/v1/input/dream/remove') return sendJson(response, 200, dream.remove(input));
           if (url.pathname === '/v1/input/dream/restore') return sendJson(response, 200, dream.restore(input));
           if (url.pathname === '/v1/input/dream/run') return sendJson(response, 202, dream.start());
@@ -236,7 +241,12 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
         database.exec('BEGIN IMMEDIATE');
         try {
           result = insertInputEvent(database, input);
-          if (result.device_id.trim() && result.device_id.length <= 256) dream.contact(result.device_id);
+          if (result.device_id.trim() && result.device_id.length <= 256) {
+            dream.contact(result.device_id, {
+              platform: input?.platform,
+              display_name: input?.display_name ?? input?.device_name
+            });
+          }
           database.exec('COMMIT');
         } catch (error) {
           database.exec('ROLLBACK');
@@ -247,7 +257,27 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
       }
 
       if (request.method === 'POST' && url.pathname === '/v1/input/voice-sessions') {
-        const result = createVoiceSession(database, await readJson(request));
+        const input = await readJson(request);
+        const hasDeviceMetadata = input?.platform !== undefined || input?.display_name !== undefined || input?.device_name !== undefined;
+        let result;
+        if (hasDeviceMetadata) {
+          database.exec('BEGIN IMMEDIATE');
+          try {
+            result = createVoiceSession(database, input);
+            if (result.device_id.trim() && result.device_id.length <= 256) {
+              dream.contact(result.device_id, {
+                platform: input?.platform,
+                display_name: input?.display_name ?? input?.device_name
+              });
+            }
+            database.exec('COMMIT');
+          } catch (error) {
+            database.exec('ROLLBACK');
+            throw error;
+          }
+        } else {
+          result = createVoiceSession(database, input);
+        }
         sendJson(response, result.created ? 201 : 200, result.session);
         return;
       }

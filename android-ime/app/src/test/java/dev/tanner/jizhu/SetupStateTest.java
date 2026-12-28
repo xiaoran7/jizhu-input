@@ -268,4 +268,16 @@ public class SetupStateTest {
         verification.cancel();
         assertFalse(verification.hasFeedback());
     }
+
+    @Test public void deviceIdentityFormatsShortSuffixAndBadgeMatchingConsole() {
+        assertEquals("440000", SetupState.DeviceIdentity.shortSuffix("550e8400-e29b-41d4-a716-446655440000"));
+        assertEquals("Android · 440000", SetupState.DeviceIdentity.badgeLabel("550e8400-e29b-41d4-a716-446655440000"));
+        assertEquals("a1b2c3", SetupState.DeviceIdentity.shortSuffix("android-1234a1b2c3"));
+        assertEquals("Android · a1b2c3", SetupState.DeviceIdentity.badgeLabel("android-1234a1b2c3"));
+        assertEquals("789abc", SetupState.DeviceIdentity.shortSuffix("{12345678-1234-1234-1234-123456789abc}"));
+        assertEquals("short", SetupState.DeviceIdentity.shortSuffix("short"));
+        assertEquals("Android · short", SetupState.DeviceIdentity.badgeLabel("short"));
+        assertEquals("", SetupState.DeviceIdentity.shortSuffix("   "));
+        assertEquals("Android", SetupState.DeviceIdentity.badgeLabel(null));
+    }
 }

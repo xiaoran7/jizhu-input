@@ -57,7 +57,7 @@ final class DreamHabits {
 
     static DreamHabits fetch(JizhuEventReporter.Settings current, String deviceId)
             throws IOException, JSONException {
-        var connection = JizhuEventReporter.connect(current, "/habits?device_id=" + deviceId);
+        var connection = JizhuEventReporter.connect(current, "/habits?device_id=" + deviceId + "&platform=android");
         try {
             connection.setRequestMethod("GET");
             int code = connection.getResponseCode();

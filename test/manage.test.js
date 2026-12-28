@@ -115,6 +115,8 @@ function createElement(tag, id = '', docRef = null) {
             matches.push(child);
           } else if (selector === 'button[data-habit-index]' && child.tagName === 'BUTTON' && child.dataset.habitIndex !== undefined) {
             matches.push(child);
+          } else if (selector === '[data-device-id]' && child.dataset.deviceId !== undefined) {
+            matches.push(child);
           }
           visit(child);
         }
@@ -823,4 +825,123 @@ test('status and undo live regions stay mounted, skip redundant poll writes, and
   assert.equal(statusEl.textContent, '');
   assert.equal(undoLiveEl.textContent, '');
   assert.equal(harness.elements.get('#undo-banner').hidden, true);
+});
+
+test('devices table displays custom names, platform icons with neutral fallback, human-readable aria-labels, and inline rename/remove with focus preservation', async () => {
+  const androidUuid = '550e8400-e29b-41d4-a716-446655440000';
+  const voiceGuid = '{12345678-1234-1234-1234-123456789abc}';
+  const unknownId = 'custom-unknown-device-987654';
+  let devices = [
+    { device_id: androidUuid, last_seen_ms: 1_766_230_215_860, enabled: 1, display_name: 'Pixel 9', platform: 'android' },
+    { device_id: voiceGuid, last_seen_ms: 1_766_230_215_800, enabled: 1, display_name: null, platform: 'windows' },
+    { device_id: unknownId, last_seen_ms: 1_766_230_215_700, enabled: 0, display_name: null, platform: null }
+  ];
+  let version = 1;
+  const calls = [];
+
+  const harness = createManageHarness({
+    fetchImpl(url, init) {
+      calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+      if (url === '/v1/input/dream/devices/rename') {
+        const body = JSON.parse(init.body);
+        const target = devices.find(d => d.device_id === body.device_id);
+        if (target) target.display_name = body.display_name;
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('rename', { version, devices: devices.map(d => ({ ...d })) })));
+      }
+      if (url === '/v1/input/dream/devices/remove') {
+        const body = JSON.parse(init.body);
+        devices = devices.filter(d => d.device_id !== body.device_id);
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('remove-device', { version, devices: devices.map(d => ({ ...d })) })));
+      }
+      return Promise.resolve(jsonResponse(makeSnapshot('get', { version, devices: devices.map(d => ({ ...d })) })));
+    }
+  });
+
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+
+  const devicesBody = harness.elements.get('#devices');
+  assert.equal(devicesBody.children.length, 3);
+
+  // 1. Check displayed names, platform icons (stored platform priority + neutral fallback), and aria-labels (no raw UUIDs).
+  const [row0, row1, row2] = devicesBody.children;
+  assert.match(row0.cells[0].children[0].innerHTML, /data-platform="android"/);
+  assert.equal(row0.cells[0].children[0].children[0].textContent, 'Pixel 9');
+  assert.equal(row0.cells[2].children[0].getAttribute('aria-label'), 'Pixel 9 接收强化词');
+
+  assert.match(row1.cells[0].children[0].innerHTML, /data-platform="windows"/);
+  assert.equal(row1.cells[0].children[0].children[0].textContent, 'Windows · 789abc');
+  assert.equal(row1.cells[2].children[0].getAttribute('aria-label'), 'Windows · 789abc 接收强化词');
+  assert.doesNotMatch(row1.cells[2].children[0].getAttribute('aria-label'), /12345678-1234/);
+
+  assert.match(row2.cells[0].children[0].innerHTML, /data-platform="generic"/);
+  assert.equal(row2.cells[0].children[0].children[0].textContent, '设备 · 987654');
+  assert.equal(row2.cells[2].children[0].getAttribute('aria-label'), '设备 · 987654 接收强化词');
+
+  // 2. Open inline rename on row1, press Escape -> cancels and restores focus to rename button.
+  const renameBtn1 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'rename');
+  assert.equal(renameBtn1.getAttribute('aria-label'), '重命名 Windows · 789abc');
+  renameBtn1.onclick();
+  const input1 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'rename-input');
+  assert.ok(input1);
+  assert.equal(harness.document.activeElement, input1);
+  input1.onkeydown({ key: 'Escape', isComposing: true });
+  assert.equal(harness.document.activeElement, input1);
+  input1.onkeydown({ key: 'Escape', preventDefault() {} });
+  assert.equal(harness.document.activeElement.dataset.deviceId, voiceGuid);
+  assert.equal(harness.document.activeElement.dataset.deviceAction, 'rename');
+
+  // 3. Inline rename save -> updates display_name and restores focus to rename button.
+  const renameBtn1Again = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'rename');
+  renameBtn1Again.onclick();
+  const input1Again = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'rename-input');
+  input1Again.value = 'Work Laptop';
+  input1Again.oninput();
+  const saveBtn1 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'rename-save');
+  saveBtn1.onclick();
+  input1Again.parentNode.onsubmit({ preventDefault() {} });
+  await flushMicrotasks();
+
+  assert.equal(calls.filter(call => call.url === '/v1/input/dream/devices/rename').length, 1);
+  assert.equal(calls.at(-1).url, '/v1/input/dream/devices/rename');
+  assert.deepEqual(calls.at(-1).body, { device_id: voiceGuid, display_name: 'Work Laptop' });
+  assert.equal(devicesBody.children[1].cells[0].children[0].children[0].textContent, 'Work Laptop');
+  assert.equal(devicesBody.children[1].cells[2].children[0].getAttribute('aria-label'), 'Work Laptop 接收强化词');
+  assert.equal(harness.document.activeElement.dataset.deviceId, voiceGuid);
+  assert.equal(harness.document.activeElement.dataset.deviceAction, 'rename');
+
+  // 4. Inline remove confirmation -> cancel restores focus, confirm removes device and moves focus to next row / heading.
+  const removeBtn1 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'remove');
+  assert.equal(removeBtn1.getAttribute('aria-label'), '移除设备 Work Laptop');
+  removeBtn1.onclick();
+  const confirmBtn1 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'remove-confirm');
+  assert.match(confirmBtn1.getAttribute('aria-label'), /确认移除设备 Work Laptop。移除不撤销访问权限，重连后将默认接收强化词/);
+  assert.equal(harness.document.activeElement, confirmBtn1);
+
+  const cancelRemoveBtn1 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'remove-cancel');
+  cancelRemoveBtn1.onclick();
+  assert.equal(harness.document.activeElement.dataset.deviceId, voiceGuid);
+  assert.equal(harness.document.activeElement.dataset.deviceAction, 'remove');
+
+  // Confirm deletion of row1 -> focus moves to remaining row at index 1 (unknownId).
+  harness.document.activeElement.onclick();
+  const confirmBtn1Again = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'remove-confirm');
+  confirmBtn1Again.onclick();
+  await flushMicrotasks();
+  assert.equal(calls.at(-1).url, '/v1/input/dream/devices/remove');
+  assert.deepEqual(calls.at(-1).body, { device_id: voiceGuid });
+  assert.equal(devicesBody.children.length, 2);
+  assert.equal(harness.document.activeElement.dataset.deviceId, unknownId);
+  assert.equal(harness.document.activeElement.dataset.deviceAction, 'remove');
 });
