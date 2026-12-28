@@ -210,6 +210,13 @@ export function openDatabase(dataDirectory) {
       PRIMARY KEY (day_key, model_id, model_version)
     ) STRICT, WITHOUT ROWID;
 
+    DELETE FROM rollup_meta
+    WHERE key = '${SELECTION_SAMPLES_META_KEY}' AND (
+      NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'selection_samples')
+      OR NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'trg_input_events_selection_samples_insert')
+      OR NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'trg_input_events_selection_samples_delete')
+    );
+
     CREATE TABLE IF NOT EXISTS selection_samples (
       event_id TEXT PRIMARY KEY,
       occurred_at_ms INTEGER NOT NULL,

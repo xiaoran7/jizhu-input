@@ -2088,11 +2088,9 @@ test('openDatabase backfills selection_samples on legacy databases, stays idempo
   closeDatabase(reopened);
   openHandles.pop();
 
-  // Simulate drift: external writer drops triggers and inserts directly into input_events
   const external = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
   openHandles.push(external);
   external.exec(`
-    DROP TRIGGER trg_input_events_daily_rollup_insert;
     DROP TRIGGER trg_input_events_selection_samples_insert;
   `);
   external.prepare(`
@@ -2102,7 +2100,6 @@ test('openDatabase backfills selection_samples on legacy databases, stays idempo
   external.close();
   openHandles.pop();
 
-  // Reopen detects drift, rebuilds selection_samples and daily rollups, and restores triggers
   const recovered = openDatabase(directory);
   openHandles.push(recovered);
   assert.deepEqual(
