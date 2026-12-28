@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -215,5 +215,133 @@ test('check-syntax.mjs --staged resolves package.json from index and re-checks t
     assert.notEqual(pkgMoveFail.status, 0, 'staged move of package.json must re-check unmodified .js under both old and new dirs');
     assert.match(pkgMoveFail.stderr, /cjs-sub\/helper\.js/);
     assert.match(pkgMoveFail.stderr, /esm-sub\/mod\.js/);
+  });
+});
+
+function loadCiPathFilterEvaluator() {
+  const workflowPath = path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml');
+  const workflow = readFileSync(workflowPath, 'utf8');
+  const stepMatch = workflow.match(
+    /- name: Determine triggered native jobs[\s\S]*?run: \|\n([\s\S]*?)\n  node-ci:/
+  );
+  assert.ok(stepMatch, 'Determine triggered native jobs step must exist in .github/workflows/ci.yml');
+  const script = stepMatch[1];
+
+  // Ensure push / non-PR bypass still enables all native jobs.
+  assert.match(
+    script,
+    /if \[ "\$EVENT_NAME" != "pull_request" \]; then[\s\S]*?android=true[\s\S]*?cpp=true[\s\S]*?windows=true/
+  );
+
+  const ruleRegex =
+    /if printf '%s\\n' "\$CHANGED" \| grep -qE '([^']+)'; then\n([\s\S]*?)\n\s*fi/g;
+  const rules = [];
+  for (const match of script.matchAll(ruleRegex)) {
+    const pattern = match[1];
+    const body = match[2];
+    const assignments = [];
+    for (const line of body.split('\n')) {
+      const assignMatch = line.trim().match(/^(android|cpp|windows)=(true|false)$/);
+      if (assignMatch) {
+        assignments.push([assignMatch[1], assignMatch[2] === 'true']);
+      }
+    }
+    assert.ok(assignments.length > 0, `filter rule ${pattern} must assign at least one output`);
+    rules.push({ regex: new RegExp(pattern), assignments });
+  }
+  assert.ok(rules.length >= 4, 'expected at least 4 path filter rules in ci.yml');
+
+  return function evaluate(changedPaths) {
+    const outputs = { android: false, cpp: false, windows: false };
+    for (const { regex, assignments } of rules) {
+      if (changedPaths.some((filePath) => regex.test(filePath))) {
+        for (const [key, value] of assignments) {
+          outputs[key] = value;
+        }
+      }
+    }
+    return outputs;
+  };
+}
+
+test('CI workflow path filters trigger native jobs for package.json, src/, and native directories', () => {
+  const evaluate = loadCiPathFilterEvaluator();
+
+  assert.deepEqual(evaluate(['package.json']), {
+    android: true,
+    cpp: true,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['foo/package.json']), {
+    android: false,
+    cpp: false,
+    windows: false,
+  });
+  assert.deepEqual(evaluate(['package.json.bak']), {
+    android: false,
+    cpp: false,
+    windows: false,
+  });
+
+  assert.deepEqual(evaluate(['src/db.js']), {
+    android: false,
+    cpp: false,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['src/server.js']), {
+    android: false,
+    cpp: false,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['src/web/manage.js']), {
+    android: false,
+    cpp: false,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['foo/src/db.js']), {
+    android: false,
+    cpp: false,
+    windows: false,
+  });
+  assert.deepEqual(evaluate(['src-other/db.js']), {
+    android: false,
+    cpp: false,
+    windows: false,
+  });
+
+  assert.deepEqual(evaluate(['README.md']), {
+    android: false,
+    cpp: false,
+    windows: false,
+  });
+  assert.deepEqual(evaluate(['.github/workflows/ci.yml']), {
+    android: true,
+    cpp: true,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['android-ime/app/build.gradle']), {
+    android: true,
+    cpp: false,
+    windows: false,
+  });
+  assert.deepEqual(evaluate(['input-core/composer.h']), {
+    android: true,
+    cpp: true,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['windows-tsf/src/engine.cpp']), {
+    android: false,
+    cpp: true,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['windows-voice/verify.mjs']), {
+    android: false,
+    cpp: true,
+    windows: true,
+  });
+  assert.deepEqual(evaluate(['README.md', 'src/db.js']), {
+    android: false,
+    cpp: false,
+    windows: true,
   });
 });
