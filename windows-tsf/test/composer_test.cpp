@@ -1685,15 +1685,18 @@ int wmain(int argc, wchar_t** argv) {
         const auto afterOpenQuote = first.contents();
         assert(afterOpenQuote.ends_with(L"“"));
         type("WDWDAD");
+        const auto firstPage = popup();
+        assert(firstPage.find(L"‹") == std::wstring::npos && firstPage.ends_with(L"›"));
         withModifier(modifier, [&] {
             click(-33, 30);
-            assert(popup().find(L"‹") != std::wstring::npos && popup().find(L"1 我对") != std::wstring::npos);
+            const auto secondPage = popup();
+            assert(secondPage != firstPage && secondPage.find(L"‹") != std::wstring::npos);
             click(-57, 30);
-            assert(popup().find(L"‹") == std::wstring::npos && popup().find(L"1 我的伟大的") != std::wstring::npos);
+            assert(popup() == firstPage);
             scroll(-WHEEL_DELTA);
-            assert(popup().find(L"‹") != std::wstring::npos && popup().find(L"1 我对") != std::wstring::npos);
+            assert(popup() == secondPage);
             scroll(WHEEL_DELTA);
-            assert(popup().find(L"‹") == std::wstring::npos && popup().find(L"1 我的伟大的") != std::wstring::npos);
+            assert(popup() == firstPage);
         });
         press(VK_ESCAPE);
         type("NIHAO");
