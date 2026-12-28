@@ -38,8 +38,13 @@ final class Rime {
             if (key == BACKSPACE) {
                 if (!active()) return this;
                 raw = input.substring(0, input.length() - 1);
-            } else if (key != '\'' || !input.endsWith("'")) {
+            } else if ((key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z')) {
                 raw += (char) key;
+            } else if (key == '\'') {
+                if (input.endsWith("'")) return this;
+                raw += '\'';
+            } else {
+                return this;
             }
             return new State(raw, raw, "", IDLE.words(), false, false, "", "", "");
         }

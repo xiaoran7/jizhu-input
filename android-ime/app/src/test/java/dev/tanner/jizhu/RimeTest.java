@@ -53,4 +53,23 @@ public class RimeTest {
         for (int i = 0; i < 4; i++) state = state.editRaw(Rime.BACKSPACE);
         assertFalse(state.active());
     }
+
+    @Test public void editRawIgnoresNavigationKeysymsAndNonRawKeys() {
+        assertSame(Rime.IDLE, Rime.IDLE.editRaw(Rime.BACKSPACE));
+        var state = Rime.IDLE.editRaw('n').editRaw('i');
+        int[] ignoredKeys = {
+                Rime.LEFT, Rime.RIGHT, Rime.PREVIOUS, Rime.NEXT,
+                0, -1, Integer.MIN_VALUE, '1', '-', '=', ' ', '\n'
+        };
+        for (int key : ignoredKeys) {
+            assertSame("Expected unchanged state for key " + key, state, state.editRaw(key));
+        }
+        assertEquals("ni", state.input());
+        assertEquals("ni", state.preedit());
+
+        var split = state.editRaw('\'');
+        assertEquals("ni'", split.input());
+        assertSame(split, split.editRaw('\''));
+        assertEquals("ni'Hao", split.editRaw('H').editRaw('a').editRaw('o').input());
+    }
 }
