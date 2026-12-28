@@ -213,7 +213,7 @@ function stopPolling() {
 function startPolling() {
   if (pollTimer !== null) return;
   pollTimer = setInterval(() => {
-    if (!token || pollInFlight || activeMutations > 0) return;
+    if (!token || pollInFlight || activeMutations > 0 || editingDeviceId) return;
     const pollEpoch = sessionEpoch;
     pollInFlight = true;
     request('', undefined, { silent: true }).finally(() => {
@@ -334,7 +334,7 @@ function deviceLabel(device, isEditing, onSubmitRename, onCancelRename) {
       editingDeviceValue = input.value;
     };
     input.onkeydown = event => {
-      if (event?.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault?.();
         onCancelRename();
       }
@@ -404,7 +404,9 @@ function render(data) {
     const isEditing = editingDeviceId === device.device_id;
     const isConfirmingRemove = confirmRemoveDeviceId === device.device_id;
 
-    const submitRename = control => {
+    const submitRename = () => {
+      const control = findDeviceControl(device.device_id, 'rename-save');
+      if (control.disabled) return;
       const trimmed = editingDeviceValue.trim();
       request('/devices/rename', { device_id: device.device_id, display_name: trimmed || null }, {
         control,
@@ -446,7 +448,7 @@ function render(data) {
       saveBtn.dataset.deviceId = device.device_id;
       saveBtn.dataset.deviceAction = 'rename-save';
       saveBtn.setAttribute('aria-label', '保存 ' + displayName + ' 名称');
-      saveBtn.onclick = () => submitRename(saveBtn);
+      saveBtn.onclick = submitRename;
 
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
@@ -457,13 +459,15 @@ function render(data) {
       cancelBtn.onclick = cancelRename;
       actions.append(saveBtn, cancelBtn);
     } else if (isConfirmingRemove) {
+      const warning = document.createElement('small');
+      warning.textContent = '移除不撤销访问权限，重连后将默认接收强化词。';
       const confirmBtn = document.createElement('button');
       confirmBtn.type = 'button';
       confirmBtn.className = 'danger';
       confirmBtn.textContent = '确认移除';
       confirmBtn.dataset.deviceId = device.device_id;
       confirmBtn.dataset.deviceAction = 'remove-confirm';
-      confirmBtn.setAttribute('aria-label', '确认移除设备 ' + displayName);
+      confirmBtn.setAttribute('aria-label', '确认移除设备 ' + displayName + '。' + warning.textContent);
       confirmBtn.onclick = () => request('/devices/remove', { device_id: device.device_id }, {
         control: confirmBtn,
         statusText: '正在移除设备…',
@@ -483,7 +487,7 @@ function render(data) {
         render(lastData);
         restoreFocus({ type: 'device', deviceId: device.device_id, action: 'remove' }, true);
       };
-      actions.append(confirmBtn, cancelBtn);
+      actions.append(warning, confirmBtn, cancelBtn);
     } else {
       const renameBtn = document.createElement('button');
       renameBtn.type = 'button';
@@ -492,6 +496,7 @@ function render(data) {
       renameBtn.dataset.deviceAction = 'rename';
       renameBtn.setAttribute('aria-label', '重命名 ' + displayName);
       renameBtn.onclick = () => {
+        abortInFlightReads();
         confirmRemoveDeviceId = null;
         editingDeviceId = device.device_id;
         editingDeviceValue = typeof device.display_name === 'string' ? device.display_name : '';
@@ -516,7 +521,7 @@ function render(data) {
     }
 
     return [
-      deviceLabel(device, isEditing, () => submitRename(null), cancelRename),
+      deviceLabel(device, isEditing, submitRename, cancelRename),
       date(device.last_seen_ms),
       toggle,
       actions

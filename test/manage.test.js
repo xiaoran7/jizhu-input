@@ -889,6 +889,8 @@ test('devices table displays custom names, platform icons with neutral fallback,
     .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'rename-input');
   assert.ok(input1);
   assert.equal(harness.document.activeElement, input1);
+  input1.onkeydown({ key: 'Escape', isComposing: true });
+  assert.equal(harness.document.activeElement, input1);
   input1.onkeydown({ key: 'Escape', preventDefault() {} });
   assert.equal(harness.document.activeElement.dataset.deviceId, voiceGuid);
   assert.equal(harness.document.activeElement.dataset.deviceAction, 'rename');
@@ -904,8 +906,10 @@ test('devices table displays custom names, platform icons with neutral fallback,
   const saveBtn1 = devicesBody.querySelectorAll('[data-device-id]')
     .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'rename-save');
   saveBtn1.onclick();
+  input1Again.parentNode.onsubmit({ preventDefault() {} });
   await flushMicrotasks();
 
+  assert.equal(calls.filter(call => call.url === '/v1/input/dream/devices/rename').length, 1);
   assert.equal(calls.at(-1).url, '/v1/input/dream/devices/rename');
   assert.deepEqual(calls.at(-1).body, { device_id: voiceGuid, display_name: 'Work Laptop' });
   assert.equal(devicesBody.children[1].cells[0].children[0].children[0].textContent, 'Work Laptop');
@@ -920,7 +924,7 @@ test('devices table displays custom names, platform icons with neutral fallback,
   removeBtn1.onclick();
   const confirmBtn1 = devicesBody.querySelectorAll('[data-device-id]')
     .find(el => el.dataset.deviceId === voiceGuid && el.dataset.deviceAction === 'remove-confirm');
-  assert.equal(confirmBtn1.getAttribute('aria-label'), '确认移除设备 Work Laptop');
+  assert.match(confirmBtn1.getAttribute('aria-label'), /确认移除设备 Work Laptop。移除不撤销访问权限，重连后将默认接收强化词/);
   assert.equal(harness.document.activeElement, confirmBtn1);
 
   const cancelRemoveBtn1 = devicesBody.querySelectorAll('[data-device-id]')
