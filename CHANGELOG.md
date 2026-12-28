@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-28
+
+- Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
 - #112、#114、#122 硬件键统一按符号面板实际显示状态处理；按住 Esc 关闭面板后，松开再按才会取消组词或听写。
 - 修复 Windows TSF 使用 `Ctrl+Alt+J` 启动语音听写前按下纯 `Alt` 修饰键误清空中文智能引号配对状态的问题：在 `windows-tsf/src/dictation_state.h` 新增可移植纯函数 `isCtrlOrAltVirtualKey` 与 `modifierKeydownPreservesQuotes`，在 `windows-tsf/src/jizhu_tsf.cpp` 的 `key_session` 中拆分 `alt` 与 `win` 修饰键状态并委托该辅助函数决定 `keep_quotes`，使纯 `Ctrl` 与纯 `Alt` 按下（无论 `Ctrl` 先于 `Alt` 或 `Alt` 先于 `Ctrl`）均在清空活跃组词的同时保留智能引号配对以供 `Dictation::start` 捕获，同时保持 `Ctrl+V` 保留、`Win` 键（`VK_LWIN`/`VK_RWIN`）与其他非修饰键快捷键清空以及失焦重置的既有语义；同步在 `windows-tsf/test/dictation_state_test.cpp` 补充纯 `Ctrl`/`Alt` 双顺序、`Ctrl+V`、`Win` 键与非修饰键快捷键单元测试。
 - 修复 Windows TSF 听写期间宿主短暂持有文档锁（`TF_E_SYNCHRONOUS`）导致活跃录音被取消、未上屏草稿丢失或在 `OnTestKeyDown` 提前弹出上屏失败重试提示的问题：在 `windows-tsf/src/dictation_state.h` 新增可移植 `EditSessionStatus`、`VoiceKeyAction`/`resolveVoiceKeyAction` 与 `PreservedKeyAction`/`resolvePreservedKeyAction` 判定辅助函数，在 `windows-tsf/src/jizhu_tsf.cpp` 保持 `TF_ES_SYNC` 同步编辑会话契约与 `input_allowed` 校验不变，令 `JizhuInputProcessor::voice_key` 优先识别 `TF_E_SYNCHRONOUS`（`OnTestKeyDown` 期间保持 `*eaten = TRUE` 且不调用 `dictation_->cancel()`/`dictation_->failed()`，`OnKeyDown` 非提交键保持听写会话与草稿，提交键通过 `dictation_->failed()` 保留草稿并提示按 Enter 重试），令 `JizhuInputProcessor::OnPreservedKey` 在 `TF_E_SYNCHRONOUS` 时保持活跃听写与组词状态不变，同时维持 `S_FALSE` 等真实失败的取消/重试语义；同步在 `windows-tsf/test/dictation_state_test.cpp` 与 `windows-tsf/test/composer_test.cpp` 补充回归测试。

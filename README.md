@@ -13,7 +13,13 @@
 
 机杼是面向 Android 和 Windows 的个人输入法。两端共用离线拼音和英文候选。可以在自建站管理设备，让"梦游"从已授权同步的选词里提炼习惯，调整两端候选顺序。
 
-## v0.9.1
+## v0.9.2
+
+- Android 无痕模式同时显示输入语言；外接键盘按 Esc 先关符号面板，保留组词和听写草稿。
+- Windows 改善中英混输、候选窗点击和听写改稿；自建站支持重命名、移除设备。移除不撤销访问权限，设备重连后默认接收强化词。
+- Android 正式包与此前的调试包签名不同，不能直接覆盖。卸载会清除本机词典、设置和未同步记录，请先确认数据已妥善保留。
+
+### 输入与同步
 
 - Android 点底栏"中/英"，Windows 在空闲时轻按 Shift 切换语言。英文模式支持前缀补全、大小写和拼写纠错。原文默认排第一，输入 `helo` 按空格可保留 `helo `，点选 `hello` 才改写。
 - 独立英文模式有 23,916 个去重词条，含 [Allison Parrish 导出的 wordfreq 数据](https://github.com/aparrish/wordfreq-en-25000)。[筛选后的词表](input-core/wordfreq-en.txt) 沿用 CC BY-SA 4.0，署名和变动见[第三方声明](input-core/THIRD_PARTY_NOTICES.txt)。
