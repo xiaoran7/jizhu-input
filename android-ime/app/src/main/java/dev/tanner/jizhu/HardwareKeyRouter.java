@@ -190,6 +190,17 @@ final class HardwareKeyRouter {
         };
     }
 
+    static boolean shouldDismissPanelOnPassthrough(int keyCode, int unicodeChar, int metaState) {
+        if (hasShortcutModifier(metaState) || isShiftKey(keyCode) || isNonShiftModifierKey(keyCode)) {
+            return false;
+        }
+        return isPrintableChar(unicodeChar)
+                || keyCode == KeyEvent.KEYCODE_SPACE
+                || isEnterKey(keyCode)
+                || keyCode == KeyEvent.KEYCODE_DEL
+                || keyCode == KeyEvent.KEYCODE_FORWARD_DEL;
+    }
+
     static boolean hasShortcutModifier(int metaState) {
         return (metaState & SHORTCUT_META_MASK) != 0;
     }
