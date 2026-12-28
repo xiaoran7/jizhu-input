@@ -155,6 +155,10 @@ final class DictationState {
                 || policyChanged;
     }
 
+    static boolean shouldRefreshOnPreservedStartInput(boolean clearingSuggestion, boolean showingPanel) {
+        return clearingSuggestion || showingPanel;
+    }
+
     static boolean shouldPreserveOnUiModeConfigRestart(boolean uiModeOnlyConfigChange, boolean restarting,
                                                        boolean direct, boolean policyChanged) {
         return uiModeOnlyConfigChange && restarting && !direct && !policyChanged;

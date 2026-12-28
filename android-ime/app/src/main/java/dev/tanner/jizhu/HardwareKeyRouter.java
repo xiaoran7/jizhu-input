@@ -231,8 +231,9 @@ final class HardwareKeyRouter {
         if (isNonShiftModifierKey(keyCode)) {
             return Action.passThrough();
         }
-        if (keyCode == KeyEvent.KEYCODE_ESCAPE && ctx.showingPanel()) {
-            return intercept(keyCode, Action.dismissPanel());
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (repeatCount > 0 && interceptedKeys.contains(keyCode)) return Action.consume();
+            if (ctx.showingPanel()) return intercept(keyCode, Action.dismissPanel());
         }
         if (ctx.directOnly() || ctx.rimeBlocked()) {
             return Action.passThrough();

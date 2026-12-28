@@ -270,6 +270,37 @@ public class DictationStateTest {
                 true, incognito.directOnly(), sameField, false, true, !incognito.equals(incognito)));
     }
 
+    @Test public void preservedDraftRestartRefreshesWhenSymbolPanelWasOpen() {
+        InputPolicy normal = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        InputPolicy.FieldKey field = new InputPolicy.FieldKey("com.example.chat", 17, "message_box");
+
+        DictationState state = new DictationState();
+        state.snapshot("语音草稿待编辑", 2, 5);
+
+        boolean sameField = DictationState.isSameKnownField(field, field);
+        assertFalse(DictationState.shouldCancelOnStartInput(true, normal.directOnly(), sameField));
+        assertFalse(DictationState.shouldClearCompositionOnStartInput(
+                true, normal.directOnly(), sameField, false, true, false));
+
+        // When the symbol panel was open before the same-field restart, onStartInput must refresh
+        // view visibility after clearing showingPanel even if no suggestion is being cleared.
+        assertTrue(DictationState.shouldRefreshOnPreservedStartInput(false, true));
+        assertTrue(DictationState.shouldRefreshOnPreservedStartInput(true, true));
+
+        // When the symbol panel was not open, refresh is only needed if a suggestion is cleared.
+        assertFalse(DictationState.shouldRefreshOnPreservedStartInput(false, false));
+        assertTrue(DictationState.shouldRefreshOnPreservedStartInput(true, false));
+
+        // Preserved voice draft text, cursor selection, and review view state remain intact.
+        assertEquals("语音草稿待编辑", state.text());
+        assertEquals(2, state.selectionStart());
+        assertEquals(5, state.selectionEnd());
+        ViewState review = DictationState.viewState(false, true);
+        assertEquals(Visibility.VISIBLE, review.draftVisibility());
+        assertTrue(review.draftEnabled());
+        assertEquals(Visibility.VISIBLE, review.keysVisibility());
+    }
+
     @Test public void finishInputViewStopsRecordingWhenHiddenAndPreservesTranscriptDraft() {
         // finishingInput == true always cancels everything.
         assertEquals(FinishViewAction.CANCEL_ALL, DictationState.finishViewAction(true, false, false));

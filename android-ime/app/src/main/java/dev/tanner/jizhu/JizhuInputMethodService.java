@@ -159,6 +159,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         session = UUID.randomUUID().toString();
         selection.reset(info == null ? -1 : info.initialSelStart, info == null ? -1 : info.initialSelEnd);
+        boolean wasShowingPanel = panelOpen();
         showingPanel = shift = locked = false;
         if (HardwareKeyRouter.shouldResetSoftKeyboardRequest(restarting, sameField, policyChanged)) {
             hardwareKeys.clearSoftKeyboardRequest();
@@ -172,9 +173,12 @@ public final class JizhuInputMethodService extends InputMethodService {
             snapshotDraft();
             if (policy.noLearning()) suggestion = null;
             reset();
-        } else if (policy.noLearning() && suggestion != null) {
-            suggestion = null;
-            refresh();
+        } else {
+            boolean clearingSuggestion = policy.noLearning() && suggestion != null;
+            if (clearingSuggestion) suggestion = null;
+            if (DictationState.shouldRefreshOnPreservedStartInput(clearingSuggestion, wasShowingPanel)) {
+                refresh();
+            }
         }
         updateInputViewShown();
         if (keys != null) updateKeyboard();
@@ -301,7 +305,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 metaState,
                 event.getRepeatCount());
         if (action.type() == HardwareKeyRouter.ActionType.PASS_THROUGH) {
-            if (showingPanel && HardwareKeyRouter.shouldDismissPanelOnPassthrough(
+            if (panelOpen() && HardwareKeyRouter.shouldDismissPanelOnPassthrough(
                     keyCode, unicodeChar, metaState)) {
                 dismissPanel();
             }
@@ -343,7 +347,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 recording != null,
                 transcript != null,
                 listening,
-                showingPanel,
+                panelOpen(),
                 engineVersion != null);
     }
 
@@ -399,8 +403,12 @@ public final class JizhuInputMethodService extends InputMethodService {
         return false;
     }
 
+    private boolean panelOpen() {
+        return showingPanel || (panel != null && panel.root.getVisibility() == View.VISIBLE);
+    }
+
     private void dismissPanel() {
-        if (!showingPanel) return;
+        if (!panelOpen()) return;
         showingPanel = false;
         refresh();
     }
@@ -409,7 +417,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (action.type() == HardwareKeyRouter.ActionType.DISMISS_PANEL) {
             dismissPanel();
         } else {
-            boolean panelDismissed = showingPanel && HardwareKeyRouter.shouldDismissPanel(action.type());
+            boolean panelDismissed = panelOpen() && HardwareKeyRouter.shouldDismissPanel(action.type());
             if (panelDismissed) {
                 showingPanel = false;
             }

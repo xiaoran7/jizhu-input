@@ -725,6 +725,8 @@ public class HardwareKeyRouterTest {
             assertEquals(ActionType.DISMISS_PANEL,
                     router.onKeyDown(openCtx, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
             assertEquals(ActionType.CONSUME,
+                    router.onKeyDown(activeClosedContexts[i], KeyEvent.KEYCODE_ESCAPE, 0, 0, 1).type());
+            assertEquals(ActionType.CONSUME,
                     router.onKeyUp(openCtx, KeyEvent.KEYCODE_ESCAPE, 0).type());
             assertEquals(ActionType.PASS_THROUGH,
                     router.onKeyUp(openCtx, KeyEvent.KEYCODE_ESCAPE, 0).type());
