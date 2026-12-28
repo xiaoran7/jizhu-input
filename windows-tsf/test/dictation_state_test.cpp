@@ -321,6 +321,86 @@ void testApplyQuoteParityTracksDraftPrefixAndHostParity() {
     assert((applyQuoteParity(L"\"hello\" 'world'", QuoteParity{true, true}) == QuoteParity{true, true}));
 }
 
+void testModifierKeydownQuotePreservation() {
+    using jizhu::QuoteParity;
+    using jizhu::applyQuoteParity;
+    using jizhu::modifierKeydownPreservesQuotes;
+
+    constexpr std::uint64_t kVkControl = 0x11u;
+    constexpr std::uint64_t kVkMenu = 0x12u;
+    constexpr std::uint64_t kVkLeft = 0x25u;
+    constexpr std::uint64_t kVkLWin = 0x5Bu;
+    constexpr std::uint64_t kVkRWin = 0x5Cu;
+    constexpr std::uint64_t kVkLControl = 0xA2u;
+    constexpr std::uint64_t kVkRControl = 0xA3u;
+    constexpr std::uint64_t kVkLMenu = 0xA4u;
+    constexpr std::uint64_t kVkRMenu = 0xA5u;
+
+    // Pure Ctrl keydowns preserve quote parity.
+    assert(modifierKeydownPreservesQuotes(kVkControl, true, false, false));
+    assert(modifierKeydownPreservesQuotes(kVkLControl, true, false, false));
+    assert(modifierKeydownPreservesQuotes(kVkRControl, true, false, false));
+
+    // Pure Alt keydowns preserve quote parity.
+    assert(modifierKeydownPreservesQuotes(kVkMenu, false, true, false));
+    assert(modifierKeydownPreservesQuotes(kVkLMenu, false, true, false));
+    assert(modifierKeydownPreservesQuotes(kVkRMenu, false, true, false));
+
+    // Ctrl-then-Alt sequence leading into Ctrl+Alt+J keeps open double-quote parity intact.
+    {
+        QuoteParity editorQuotes = applyQuoteParity(L"\u201C");  // “
+        assert((editorQuotes == QuoteParity{true, false}));
+        if (!modifierKeydownPreservesQuotes(kVkControl, true, false, false)) editorQuotes = {};
+        if (!modifierKeydownPreservesQuotes(kVkMenu, true, true, false)) editorQuotes = {};
+        assert((editorQuotes == QuoteParity{true, false}));
+        // Draft editing, commit, and cancel all see hostQuotes_ = {true, false}.
+        assert((applyQuoteParity(L"\u4F60\u597D", editorQuotes) == QuoteParity{true, false}));
+        assert((applyQuoteParity(L"\u4F60\u597D\u201D", editorQuotes) == QuoteParity{false, false}));
+    }
+
+    // Alt-then-Ctrl sequence leading into Ctrl+Alt+J keeps open single-quote parity intact.
+    {
+        QuoteParity editorQuotes = applyQuoteParity(L"\u2018");  // ‘
+        assert((editorQuotes == QuoteParity{false, true}));
+        if (!modifierKeydownPreservesQuotes(kVkLMenu, false, true, false)) editorQuotes = {};
+        if (!modifierKeydownPreservesQuotes(kVkLControl, true, true, false)) editorQuotes = {};
+        assert((editorQuotes == QuoteParity{false, true}));
+        // Nested double quote inside open single quote preserves both during draft editing and commit.
+        assert((applyQuoteParity(L"\u201C\u5185", editorQuotes) == QuoteParity{true, true}));
+        assert((applyQuoteParity(L"\u201C\u5185\u201D", editorQuotes) == QuoteParity{false, true}));
+        assert((applyQuoteParity(L"\u201C\u5185\u201D\u2019", editorQuotes) == QuoteParity{false, false}));
+    }
+
+    // Ctrl+V preserves quote parity, while Alt+V, Ctrl+Alt+V, and Win+V clear it.
+    assert(modifierKeydownPreservesQuotes('V', true, false, false));
+    assert(!modifierKeydownPreservesQuotes('V', false, true, false));
+    assert(!modifierKeydownPreservesQuotes('V', true, true, false));
+    assert(!modifierKeydownPreservesQuotes('V', false, false, true));
+    assert(!modifierKeydownPreservesQuotes('V', true, false, true));
+
+    // Win modifier keys clear quote parity alone or combined with Ctrl/Alt.
+    assert(!modifierKeydownPreservesQuotes(kVkLWin, false, false, true));
+    assert(!modifierKeydownPreservesQuotes(kVkRWin, false, false, true));
+    assert(!modifierKeydownPreservesQuotes(kVkControl, true, false, true));
+    assert(!modifierKeydownPreservesQuotes(kVkMenu, false, true, true));
+    assert(!modifierKeydownPreservesQuotes(kVkLWin, true, true, true));
+
+    // Non-modifier shortcut chords clear quote parity.
+    assert(!modifierKeydownPreservesQuotes('Z', true, false, false));
+    assert(!modifierKeydownPreservesQuotes('A', true, false, false));
+    assert(!modifierKeydownPreservesQuotes('C', true, false, false));
+    assert(!modifierKeydownPreservesQuotes('J', true, false, false));
+    assert(!modifierKeydownPreservesQuotes(kVkLeft, false, true, false));
+    assert(!modifierKeydownPreservesQuotes('A', false, true, false));
+    assert(!modifierKeydownPreservesQuotes('J', true, true, false));
+    assert(!modifierKeydownPreservesQuotes('D', false, false, true));
+
+    // Calls without active modifiers do not claim modifier quote preservation.
+    assert(!modifierKeydownPreservesQuotes(kVkControl, false, false, false));
+    assert(!modifierKeydownPreservesQuotes(kVkMenu, false, false, false));
+    assert(!modifierKeydownPreservesQuotes('V', false, false, false));
+}
+
 }  // namespace
 
 int main() {
@@ -331,6 +411,7 @@ int main() {
     testErrorRepliesAndDraftCap();
     testPermissionDeniedSelectsPrivacySettingsAction();
     testApplyQuoteParityTracksDraftPrefixAndHostParity();
+    testModifierKeydownQuotePreservation();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }
