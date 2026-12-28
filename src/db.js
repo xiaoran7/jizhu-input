@@ -6,6 +6,7 @@ import { calculateTimeWeight, parseTimestamp } from './time-weight.js';
 
 const DAY_MS = 86_400_000;
 const ROLLUP_META_KEY = 'daily_rollups_v1';
+const TRAINING_DATASET_COUNTS_META_KEY = 'training_dataset_sample_counts_v1';
 const ACCEPTED_KIND_COUNT_COLUMNS = `
   COALESCE(SUM(CASE WHEN event_type = 'candidate_accepted' THEN 1 ELSE 0 END), 0) AS candidate_accepted_count,
   COUNT(*) FILTER (WHERE (CASE WHEN event_type = 'candidate_accepted' THEN payload_json ->> '$.kind' END) = 'completion') AS completion_count,
@@ -130,7 +131,8 @@ export function openDatabase(dataDirectory) {
     CREATE TABLE IF NOT EXISTS training_datasets (
       dataset_version TEXT PRIMARY KEY,
       as_of_ms INTEGER NOT NULL,
-      half_life_days REAL NOT NULL
+      half_life_days REAL NOT NULL,
+      sample_count INTEGER NOT NULL DEFAULT 0
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS training_samples (
@@ -307,7 +309,39 @@ export function openDatabase(dataDirectory) {
     END;
   `);
   ensureHabitDevicesSchema(database);
+  ensureTrainingDatasetsSampleCountColumn(database);
+  database.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_training_samples_dataset_count_insert
+    AFTER INSERT ON training_samples
+    BEGIN
+      UPDATE training_datasets
+      SET sample_count = sample_count + 1
+      WHERE dataset_version = NEW.dataset_version;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_training_samples_dataset_count_delete
+    AFTER DELETE ON training_samples
+    BEGIN
+      UPDATE training_datasets
+      SET sample_count = MAX(0, sample_count - 1)
+      WHERE dataset_version = OLD.dataset_version;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_training_samples_dataset_count_update
+    AFTER UPDATE OF dataset_version ON training_samples
+    WHEN OLD.dataset_version IS NOT NEW.dataset_version
+    BEGIN
+      UPDATE training_datasets
+      SET sample_count = MAX(0, sample_count - 1)
+      WHERE dataset_version = OLD.dataset_version;
+
+      UPDATE training_datasets
+      SET sample_count = sample_count + 1
+      WHERE dataset_version = NEW.dataset_version;
+    END;
+  `);
   ensureDailyRollupsBackfilled(database);
+  ensureTrainingDatasetCountsBackfilled(database);
   return database;
 }
 
@@ -320,6 +354,13 @@ function ensureHabitDevicesSchema(database) {
   }
   if (!columns.has('platform')) {
     database.exec('ALTER TABLE habit_devices ADD COLUMN platform TEXT');
+  }
+}
+
+function ensureTrainingDatasetsSampleCountColumn(database) {
+  const columns = database.prepare('PRAGMA table_info(training_datasets)').all();
+  if (!columns.some(column => column.name === 'sample_count')) {
+    database.exec('ALTER TABLE training_datasets ADD COLUMN sample_count INTEGER NOT NULL DEFAULT 0');
   }
 }
 
@@ -443,6 +484,48 @@ function ensureDailyRollupsBackfilled(database) {
     `);
 
     database.prepare('INSERT OR REPLACE INTO rollup_meta (key, value) VALUES (?, ?)').run(ROLLUP_META_KEY, '1');
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function hasTrainingDatasetCountDrift(database) {
+  return !!database.prepare(`
+    SELECT 1 FROM training_datasets d
+    WHERE d.sample_count <> (
+      SELECT COUNT(*) FROM training_samples s WHERE s.dataset_version = d.dataset_version
+    )
+    LIMIT 1
+  `).get();
+}
+
+function ensureTrainingDatasetCountsBackfilled(database) {
+  const ready = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(TRAINING_DATASET_COUNTS_META_KEY);
+  if (ready?.value === '1' && !hasTrainingDatasetCountDrift(database)) return;
+
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const inside = database.prepare('SELECT value FROM rollup_meta WHERE key = ?').get(TRAINING_DATASET_COUNTS_META_KEY);
+    if (inside?.value === '1' && !hasTrainingDatasetCountDrift(database)) {
+      database.exec('COMMIT');
+      return;
+    }
+
+    database.exec(`
+      UPDATE training_datasets
+      SET sample_count = (
+        SELECT COUNT(*)
+        FROM training_samples s
+        WHERE s.dataset_version = training_datasets.dataset_version
+      );
+    `);
+
+    database.prepare('INSERT OR REPLACE INTO rollup_meta (key, value) VALUES (?, ?)').run(
+      TRAINING_DATASET_COUNTS_META_KEY,
+      '1'
+    );
     database.exec('COMMIT');
   } catch (error) {
     database.exec('ROLLBACK');
@@ -742,7 +825,9 @@ export function generateTrainingSamples(database, input, nowMs = Date.now()) {
   database.exec('BEGIN IMMEDIATE');
   try {
     if (!previous) {
-      database.prepare('INSERT INTO training_datasets VALUES (?, ?, ?)').run(datasetVersion, asOfMs, halfLifeDays);
+      database.prepare(
+        'INSERT INTO training_datasets (dataset_version, as_of_ms, half_life_days) VALUES (?, ?, ?)'
+      ).run(datasetVersion, asOfMs, halfLifeDays);
     }
     const inserted = appendCorrections(database, datasetVersion, asOfMs, halfLifeDays, nowMs);
     database.exec('COMMIT');
@@ -1292,10 +1377,8 @@ export function getOsmatOverview(database, { fromMs = 0, toMs = Date.now() } = {
     range
   });
   const trainingDatasets = database.prepare(`
-    SELECT dataset_version, as_of_ms, half_life_days,
-      (SELECT COUNT(*) FROM training_samples s
-        WHERE s.dataset_version = d.dataset_version) AS sample_count
-    FROM training_datasets d
+    SELECT dataset_version, as_of_ms, half_life_days, sample_count
+    FROM training_datasets
     ORDER BY dataset_version DESC
     LIMIT 100
   `).all();

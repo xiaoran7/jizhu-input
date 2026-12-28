@@ -359,6 +359,22 @@ test('statistics and overview queries use covering indexes on raw fallback and r
     line.includes('COVERING INDEX idx_input_events_models_cover') && line.includes('occurred_at_ms>')
   ));
 
+  const allRawDetails = rawPlans.flatMap(p => p.details);
+  assert.ok(
+    allRawDetails.some(line => line.includes('training_datasets')),
+    'expected raw-fallback overview query plan to read training_datasets'
+  );
+  assert.equal(
+    allRawDetails.some(line => line.includes('training_samples')),
+    false,
+    'expected raw-fallback overview query plan not to scan training_samples'
+  );
+  assert.equal(
+    allRawDetails.some(line => line.includes('CORRELATED')),
+    false,
+    'expected raw-fallback overview query plan not to execute a correlated subquery'
+  );
+
   // Full UTC day window uses rollup tables instead of scanning raw event/session tables
   const rollupPlans = runWithSpy({ fromMs: 0, toMs: 86_400_000 });
   const allRollupDetails = rollupPlans.flatMap(p => p.details);
@@ -369,20 +385,26 @@ test('statistics and overview queries use covering indexes on raw fallback and r
     'voice_daily_rollups',
     'voice_daily_sessions',
     'input_model_daily_rollups',
-    'voice_model_daily_rollups'
+    'voice_model_daily_rollups',
+    'training_datasets'
   ]) {
     assert.ok(
       allRollupDetails.some(line => line.includes(table)),
       `expected full-day overview query plan to read ${table}`
     );
   }
-  for (const rawTable of ['input_events', 'voice_events', 'voice_sessions']) {
+  for (const rawTable of ['input_events', 'voice_events', 'voice_sessions', 'training_samples']) {
     assert.equal(
       allRollupDetails.some(line => line.includes(rawTable)),
       false,
       `expected full-day overview query plan not to scan ${rawTable}`
     );
   }
+  assert.equal(
+    allRollupDetails.some(line => line.includes('CORRELATED')),
+    false,
+    'expected full-day overview query plan not to execute a correlated subquery'
+  );
   assert.equal(
     rollupPlans.some(p => p.sql.includes('UNION ALL')),
     false,
@@ -1881,4 +1903,349 @@ test('openDatabase idempotently migrates legacy habit_devices table with display
   t.after(() => closeDatabase(reopened));
   const row = reopened.prepare('SELECT device_id, display_name, platform, enabled FROM habit_devices WHERE device_id = ?').get('windows-a1b2c3');
   assert.deepEqual({ ...row }, { device_id: 'windows-a1b2c3', display_name: 'Work Laptop', platform: 'windows', enabled: 1 });
+});
+
+test('openDatabase migrates legacy 3-column training_datasets, preserves daily rollups, ignores orphan samples, and is idempotent on reopen', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-ds-legacy-'));
+  const openHandles = [];
+  t.after(() => {
+    while (openHandles.length > 0) {
+      const handle = openHandles.pop();
+      try {
+        handle.close();
+      } catch {
+        // Ignore already-closed handles during cleanup.
+      }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
+  const dayKey = Math.floor(baseMs / 86_400_000);
+  const legacyDb = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  openHandles.push(legacyDb);
+  legacyDb.exec(`
+    CREATE TABLE input_events (
+      event_id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      session_id TEXT,
+      app_id TEXT,
+      language TEXT,
+      occurred_at_ms INTEGER NOT NULL,
+      received_at_ms INTEGER NOT NULL,
+      timezone TEXT,
+      model_id TEXT,
+      model_version TEXT,
+      payload_json TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE training_datasets (
+      dataset_version TEXT PRIMARY KEY,
+      as_of_ms INTEGER NOT NULL,
+      half_life_days REAL NOT NULL
+    ) STRICT;
+
+    CREATE TABLE training_samples (
+      sample_id TEXT PRIMARY KEY,
+      source_event_id TEXT NOT NULL,
+      dataset_version TEXT NOT NULL,
+      sample_at_ms INTEGER NOT NULL,
+      prediction TEXT NOT NULL,
+      target TEXT NOT NULL,
+      time_weight REAL NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      UNIQUE (source_event_id, dataset_version)
+    ) STRICT;
+
+    CREATE TABLE rollup_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE input_daily_rollups (
+      day_key INTEGER PRIMARY KEY,
+      event_count INTEGER NOT NULL,
+      candidate_accepted_count INTEGER NOT NULL,
+      completion_count INTEGER NOT NULL,
+      correction_count INTEGER NOT NULL,
+      personal_count INTEGER NOT NULL,
+      mixed_count INTEGER NOT NULL
+    ) STRICT;
+
+    INSERT INTO rollup_meta (key, value) VALUES ('daily_rollups_v1', '1');
+  `);
+
+  // Populate 1 raw input event and a matching input_daily_rollups row with a sentinel completion_count=99
+  // so we can verify daily rollups are NOT wiped/rebuilt when migrating training_datasets.sample_count.
+  legacyDb.prepare(`
+    INSERT INTO input_events VALUES (
+      'leg-ie-1', 'key_session', 'dev-1', NULL, NULL, 'zh-CN', ?, ?, 'UTC', NULL, NULL, '{}'
+    )
+  `).run(baseMs + 1000, baseMs + 1100);
+  legacyDb.prepare(`
+    INSERT INTO input_daily_rollups (
+      day_key, event_count, candidate_accepted_count,
+      completion_count, correction_count, personal_count, mixed_count
+    ) VALUES (?, 1, 0, 99, 0, 0, 0)
+  `).run(dayKey);
+
+  // Insert 3-column legacy datasets (zero-sample and populated) plus orphan training_samples rows
+  legacyDb.prepare('INSERT INTO training_datasets VALUES (?, ?, ?)').run('ds-empty', baseMs, 45);
+  legacyDb.prepare('INSERT INTO training_datasets VALUES (?, ?, ?)').run('ds-one', baseMs + 1000, 30);
+  legacyDb.prepare('INSERT INTO training_datasets VALUES (?, ?, ?)').run('ds-two', baseMs + 2000, 15);
+  const insertSample = legacyDb.prepare(`
+    INSERT INTO training_samples (
+      sample_id, source_event_id, dataset_version, sample_at_ms,
+      prediction, target, time_weight, created_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertSample.run('s-one-1', 'ev-1', 'ds-one', baseMs, '记住', '机杼', 1, baseMs);
+  insertSample.run('s-two-1', 'ev-1', 'ds-two', baseMs, '记住', '机杼', 1, baseMs);
+  insertSample.run('s-two-2', 'ev-2', 'ds-two', baseMs + 500, '词组', '机杼', 1, baseMs + 500);
+  insertSample.run('s-orphan-1', 'ev-3', 'ds-orphan', baseMs, '遗留', '孤儿', 1, baseMs);
+  insertSample.run('s-orphan-2', 'ev-4', 'ds-orphan', baseMs + 100, '遗留二', '孤儿二', 1, baseMs + 100);
+  legacyDb.close();
+  openHandles.pop();
+
+  const migrated = openDatabase(directory);
+  openHandles.push(migrated);
+  const columns = migrated.prepare('PRAGMA table_info(training_datasets)').all().map(c => c.name);
+  assert.ok(columns.includes('sample_count'));
+  assert.equal(
+    migrated.prepare("SELECT value FROM rollup_meta WHERE key = 'training_dataset_sample_counts_v1'").get().value,
+    '1'
+  );
+  assert.equal(
+    migrated.prepare("SELECT value FROM rollup_meta WHERE key = 'daily_rollups_v1'").get().value,
+    '1'
+  );
+
+  const expectedDatasets = [
+    { dataset_version: 'ds-two', as_of_ms: baseMs + 2000, half_life_days: 15, sample_count: 2 },
+    { dataset_version: 'ds-one', as_of_ms: baseMs + 1000, half_life_days: 30, sample_count: 1 },
+    { dataset_version: 'ds-empty', as_of_ms: baseMs, half_life_days: 45, sample_count: 0 }
+  ];
+  const overview1 = getOsmatOverview(migrated, { fromMs: baseMs, toMs: baseMs + 86_400_000 });
+  assert.deepEqual(overview1.training_datasets.map(d => ({ ...d })), expectedDatasets);
+  assert.equal(
+    migrated.prepare('SELECT completion_count FROM input_daily_rollups WHERE day_key = ?').get(dayKey).completion_count,
+    99
+  );
+  closeDatabase(migrated);
+  openHandles.pop();
+
+  // Reopen must be idempotent and orphan training_samples must not cause false drift
+  const reopened = openDatabase(directory);
+  openHandles.push(reopened);
+  const overview2 = getOsmatOverview(reopened, { fromMs: baseMs, toMs: baseMs + 86_400_000 });
+  assert.deepEqual(overview2.training_datasets.map(d => ({ ...d })), expectedDatasets);
+});
+
+test('training_datasets.sample_count stays accurate across incremental, duplicate, zero-sample, update, delete, clamp, and orphan operations', t => {
+  const { database } = createTestDatabase();
+  t.after(() => closeDatabase(database));
+
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+  createVoiceSession(database, {
+    session_id: 'cnt-vs-1',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+
+  // Zero-sample dataset retains sample_count = 0
+  const emptyResult = generateTrainingSamples(database, {
+    dataset_version: 'ds-01',
+    as_of_ms: baseMs + 60_000,
+    half_life_days: 45
+  });
+  assert.equal(emptyResult.inserted, 0);
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-01').sample_count,
+    0
+  );
+
+  // Incremental generation increments sample_count
+  insertVoiceEvent(database, 'cnt-vs-1', {
+    event_id: 'cnt-ve-1',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 1000,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  assert.equal(generateTrainingSamples(database, { dataset_version: 'ds-01' }).inserted, 1);
+
+  // Duplicate rerun adds 0 and does not double-count
+  assert.equal(generateTrainingSamples(database, { dataset_version: 'ds-01' }).inserted, 0);
+
+  // Direct INSERT OR IGNORE duplicate does not fire AFTER INSERT trigger
+  const dupResult = database.prepare(`
+    INSERT OR IGNORE INTO training_samples (
+      sample_id, source_event_id, dataset_version, sample_at_ms,
+      prediction, target, time_weight, created_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run('dup-sample', 'cnt-ve-1', 'ds-01', baseMs + 1000, '记住', '机杼', 1, baseMs + 1000);
+  assert.equal(Number(dupResult.changes), 0);
+
+  // Second incremental addition
+  insertVoiceEvent(database, 'cnt-vs-1', {
+    event_id: 'cnt-ve-2',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 2000,
+    final_text: '输入',
+    corrected_text: '机杼输入'
+  });
+  assert.equal(generateTrainingSamples(database, { dataset_version: 'ds-01' }).inserted, 1);
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-01').sample_count,
+    2
+  );
+
+  // Second dataset for UPDATE OF dataset_version trigger verification
+  generateTrainingSamples(database, {
+    dataset_version: 'ds-02',
+    as_of_ms: baseMs,
+    half_life_days: 45
+  });
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-02').sample_count,
+    0
+  );
+
+  // Move one sample from ds-01 to ds-02
+  database.prepare(`
+    UPDATE training_samples
+    SET dataset_version = 'ds-02'
+    WHERE source_event_id = 'cnt-ve-1' AND dataset_version = 'ds-01'
+  `).run();
+  // No-op update to same dataset_version leaves counts unchanged
+  database.prepare(`
+    UPDATE training_samples
+    SET dataset_version = 'ds-02'
+    WHERE source_event_id = 'cnt-ve-1' AND dataset_version = 'ds-02'
+  `).run();
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-01').sample_count,
+    1
+  );
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-02').sample_count,
+    1
+  );
+
+  // Orphan row insert, update, and delete do not error or affect existing datasets
+  database.prepare(`
+    INSERT INTO training_samples (
+      sample_id, source_event_id, dataset_version, sample_at_ms,
+      prediction, target, time_weight, created_at_ms
+    ) VALUES ('orphan-1', 'cnt-ve-orphan', 'ds-missing-a', ?, '记住', '机杼', 1, ?)
+  `).run(baseMs, baseMs);
+  database.prepare("UPDATE training_samples SET dataset_version = 'ds-missing-b' WHERE sample_id = 'orphan-1'").run();
+  database.prepare("DELETE FROM training_samples WHERE sample_id = 'orphan-1'").run();
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-01').sample_count,
+    1
+  );
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-02').sample_count,
+    1
+  );
+
+  // Delete decrements normally and clamps at 0 if stored count is already 0
+  database.prepare("DELETE FROM training_samples WHERE source_event_id = 'cnt-ve-2'").run();
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-01').sample_count,
+    0
+  );
+  database.prepare("UPDATE training_datasets SET sample_count = 0 WHERE dataset_version = 'ds-02'").run();
+  database.prepare("DELETE FROM training_samples WHERE source_event_id = 'cnt-ve-1'").run();
+  assert.equal(
+    database.prepare('SELECT sample_count FROM training_datasets WHERE dataset_version = ?').get('ds-02').sample_count,
+    0
+  );
+});
+
+test('openDatabase detects training_datasets.sample_count drift when triggers were bypassed and restores triggers', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-ds-drift-'));
+  const openHandles = [];
+  t.after(() => {
+    while (openHandles.length > 0) {
+      const handle = openHandles.pop();
+      try {
+        handle.close();
+      } catch {
+        // Ignore already-closed handles during cleanup.
+      }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const baseMs = Date.parse('2026-12-21T00:00:00.000Z');
+  const initial = openDatabase(directory);
+  openHandles.push(initial);
+  createVoiceSession(initial, {
+    session_id: 'ds-drift-vs',
+    device_id: 'android-01',
+    started_at_ms: baseMs
+  });
+  insertVoiceEvent(initial, 'ds-drift-vs', {
+    event_id: 'ds-drift-ve-1',
+    event_type: 'user_correction',
+    occurred_at_ms: baseMs + 1000,
+    final_text: '记住',
+    corrected_text: '机杼'
+  });
+  generateTrainingSamples(initial, { dataset_version: 'ds-a', as_of_ms: baseMs + 5000, half_life_days: 45 });
+  generateTrainingSamples(initial, { dataset_version: 'ds-b', as_of_ms: baseMs + 5000, half_life_days: 45 });
+  closeDatabase(initial);
+  openHandles.pop();
+
+  // Simulate external mutations with triggers dropped while rollup_meta remains '1'
+  const external = new DatabaseSync(path.join(directory, 'jizhu.sqlite'));
+  openHandles.push(external);
+  external.exec(`
+    DROP TRIGGER trg_training_samples_dataset_count_insert;
+    DROP TRIGGER trg_training_samples_dataset_count_delete;
+    DROP TRIGGER trg_training_samples_dataset_count_update;
+  `);
+  external.prepare(`
+    INSERT INTO training_samples (
+      sample_id, source_event_id, dataset_version, sample_at_ms,
+      prediction, target, time_weight, created_at_ms
+    ) VALUES
+      ('ext-a-3', 'ext-ev-3', 'ds-a', ?, '记住', '机杼', 1, ?),
+      ('ext-orphan', 'ext-ev-4', 'ds-orphan', ?, '记住', '机杼', 1, ?)
+  `).run(baseMs + 3000, baseMs + 3000, baseMs + 4000, baseMs + 4000);
+  external.prepare("DELETE FROM training_samples WHERE dataset_version = 'ds-b'").run();
+  external.close();
+  openHandles.pop();
+
+  // Reopen detects drift, repairs counts, and reinstalls triggers
+  const recovered = openDatabase(directory);
+  openHandles.push(recovered);
+  const overview = getOsmatOverview(recovered, { fromMs: baseMs, toMs: baseMs + 86_400_000 });
+  assert.deepEqual(
+    overview.training_datasets.map(d => ({ dataset_version: d.dataset_version, sample_count: d.sample_count })),
+    [
+      { dataset_version: 'ds-b', sample_count: 0 },
+      { dataset_version: 'ds-a', sample_count: 2 }
+    ]
+  );
+
+  // Restored triggers keep subsequent mutations in sync
+  recovered.prepare(`
+    INSERT INTO training_samples (
+      sample_id, source_event_id, dataset_version, sample_at_ms,
+      prediction, target, time_weight, created_at_ms
+    ) VALUES ('post-b-1', 'ext-ev-5', 'ds-b', ?, '记住', '机杼', 1, ?)
+  `).run(baseMs + 5000, baseMs + 5000);
+  recovered.prepare("DELETE FROM training_samples WHERE sample_id = 'ext-a-3'").run();
+  const afterMutations = getOsmatOverview(recovered, { fromMs: baseMs, toMs: baseMs + 86_400_000 });
+  assert.deepEqual(
+    afterMutations.training_datasets.map(d => ({ dataset_version: d.dataset_version, sample_count: d.sample_count })),
+    [
+      { dataset_version: 'ds-b', sample_count: 1 },
+      { dataset_version: 'ds-a', sample_count: 1 }
+    ]
+  );
 });
