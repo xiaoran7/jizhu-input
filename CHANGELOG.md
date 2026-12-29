@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复共享核心 `Composer::suggestEnglish()` 在英文模式下对合法 `'s` 所有格词（如 `friend's`、`window's`、`setting's`、`git's`、`chat's`、`Friend's`）误出步骤 3 "2 纠错" 提示的问题：将 `inTailTop90` 的首字母分桶索引改为按目标词首字节计算，并在 `Composer::suggestEnglish()` 新增 `isKnownPossessive` 校验（要求以 `'s` 结尾、词干不少于 2 个字母且不含多余撇号，依次匹配未开启无痕时的英文个人习惯 `habits_`、`englishCompletions`、`englishCommonPrefixIndex` 与 `inTailTop90`），命中时置位 `exactKnown = true` 跳过 `offerPriority(true, false)`，同时保留真实撇号拼写纠错（`thst's`、`don'r`、`i's`）、漏撇号缩约词纠错（`dont`）与畸形撇号输入（`'s`、`a'b's`）的既有行为，并在 `input-core/test/composer_test.cpp` 补充回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

@@ -854,6 +854,96 @@ void testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect() {
     }
 }
 
+void testEnglishPossessiveSuppressesFalsePriorityCorrections() {
+    FakeRimeState state;
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(composer.setEnglishMode(true));
+
+    // Valid possessives of known dictionary words should not emit false Step 3 typo hints.
+    for (const char* possessive : {"friend's", "window's", "setting's", "git's", "chat's", "Friend's"}) {
+        composer.clear();
+        typeString(composer, possessive);
+        auto view = composer.view();
+        assert(view.input == possessive);
+        assert(view.hint.empty());
+        assert((view.candidates == std::vector<std::string>{possessive}));
+    }
+
+    // Active personal English habit stems suppress Step 3 corrections unless no-learning is active.
+    composer.setHabits({{"thar", "english", "thar"}});
+    composer.clear();
+    typeString(composer, "thar's");
+    {
+        auto view = composer.view();
+        assert(view.hint.empty());
+        assert((view.candidates == std::vector<std::string>{"thar's"}));
+    }
+    assert(composer.setNoLearning(true));
+    composer.clear();
+    typeString(composer, "thar's");
+    {
+        auto view = composer.view();
+        assert(view.hint == "2 纠错 that's");
+        assert(view.candidates.size() >= 2 && view.candidates[1] == "that's");
+    }
+    assert(composer.setNoLearning(false));
+    composer.setHabits({});
+
+    // Real apostrophe typos and missing-apostrophe contractions still get corrections.
+    struct CorrectionCase {
+        const char* input;
+        const char* expected;
+    };
+    const CorrectionCase correctionCases[] = {
+        {"thst's", "that's"},
+        {"don'r", "don't"},
+        {"dont", "don't"},
+    };
+    for (const auto& tc : correctionCases) {
+        composer.clear();
+        typeString(composer, tc.input);
+        auto view = composer.view();
+        assert(view.input == tc.input);
+        assert(view.hint == std::string("2 纠错 ") + tc.expected);
+        assert(view.candidates.size() >= 2 && view.candidates[1] == tc.expected);
+    }
+
+    // 1-letter stem typos like i's must not be treated as valid possessives.
+    composer.clear();
+    typeString(composer, "i's");
+    {
+        auto view = composer.view();
+        assert(view.input == "i's");
+        assert(view.hint == "2 纠错 i'm");
+        assert(std::find(view.candidates.begin(), view.candidates.end(), "it's") != view.candidates.end());
+    }
+
+    // Malformed apostrophe inputs must be handled safely without out-of-bounds indexing.
+    composer.clear();
+    typeString(composer, "a's");
+    composer.move(1);
+    assert(composer.key(0xff08));  // Delete 'a' to leave leading "'s".
+    {
+        auto view = composer.view();
+        assert(view.input == "'s");
+        assert(view.hint.empty());
+        assert((view.candidates == std::vector<std::string>{"'s"}));
+    }
+
+    composer.clear();
+    typeString(composer, "a'b's");
+    {
+        auto view = composer.view();
+        assert(view.input == "a'b's");
+        assert(!view.candidates.empty() && view.candidates[0] == "a'b's");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -871,6 +961,7 @@ int main() {
     testMixedUppercaseControlsRemainLiteral();
     testMixedCuratedBrandWords();
     testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
+    testEnglishPossessiveSuppressesFalsePriorityCorrections();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }
