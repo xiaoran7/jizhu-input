@@ -15,6 +15,12 @@ final class RimeErrorPrompt {
 
     record Prompt(Rime.ErrorCategory category, String message, Action primaryAction, String primaryLabel) {}
 
+    record ActiveStripState(String hint, Prompt recoveryPrompt) {
+        boolean showRecoveryChoices() {
+            return recoveryPrompt != null;
+        }
+    }
+
     private RimeErrorPrompt() {}
 
     static Prompt of(Rime.ErrorCategory category) {
@@ -33,6 +39,28 @@ final class RimeErrorPrompt {
             case NONE -> new Prompt(
                     effective, "拼音词库暂不可用，请重试", Action.RETRY, "重试");
         };
+    }
+
+    static Prompt ofStatus(Rime.Status status, boolean rimeBlocked) {
+        Rime.ErrorCategory category = status == null ? null : status.error();
+        if (rimeBlocked && (category == null || category == Rime.ErrorCategory.NONE)) {
+            category = Rime.ErrorCategory.SESSION_BLOCKED;
+        }
+        return of(category);
+    }
+
+    static ActiveStripState resolveActiveStrip(String stateHint, String engineVersion, boolean loading,
+                                               boolean rimeBlocked, Rime.Status rimeStatus,
+                                               boolean recoveryDismissed) {
+        boolean rimeFailed = !loading && (engineVersion == null || rimeBlocked);
+        if (rimeFailed) {
+            Prompt prompt = ofStatus(rimeStatus, rimeBlocked);
+            return new ActiveStripState(prompt.message(), recoveryDismissed ? null : prompt);
+        }
+        if (loading) {
+            return new ActiveStripState("加载中，空格直输", null);
+        }
+        return new ActiveStripState(stateHint, null);
     }
 
     static ToolbarAction resolveToolbarClick(boolean directOnly, boolean engineReady, boolean loading,

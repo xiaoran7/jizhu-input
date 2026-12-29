@@ -152,6 +152,49 @@ public class RimeTest {
                 RimeErrorPrompt.resolveToolbarClick(false, true, false, false));
     }
 
+    @Test public void activeStripShowsRecoveryPromptWhenSessionBlockedEvenWithEngineVersion() {
+        Rime.Status blockedWithVersion = Rime.Status.blocked("1.11.2", "SESSION_BLOCKED: schema=jizhu_private");
+        RimeErrorPrompt.ActiveStripState activeBlocked = RimeErrorPrompt.resolveActiveStrip(
+                "普通提示", "1.11.2", false, true, blockedWithVersion, false);
+        assertEquals(RimeErrorPrompt.of(Rime.ErrorCategory.SESSION_BLOCKED).message(), activeBlocked.hint());
+        assertTrue("Blocked active strip must show recovery choices", activeBlocked.showRecoveryChoices());
+        assertEquals(Rime.ErrorCategory.SESSION_BLOCKED, activeBlocked.recoveryPrompt().category());
+        assertEquals(RimeErrorPrompt.Action.RETRY, activeBlocked.recoveryPrompt().primaryAction());
+
+        // Even if status error is NONE, rimeBlocked=true falls back to SESSION_BLOCKED.
+        RimeErrorPrompt.ActiveStripState blockedFallback = RimeErrorPrompt.resolveActiveStrip(
+                "普通提示", "1.11.2", false, true, Rime.Status.ready("1.11.2"), false);
+        assertEquals(RimeErrorPrompt.of(Rime.ErrorCategory.SESSION_BLOCKED).message(), blockedFallback.hint());
+        assertTrue(blockedFallback.showRecoveryChoices());
+        assertEquals(Rime.ErrorCategory.SESSION_BLOCKED, blockedFallback.recoveryPrompt().category());
+
+        // Dismissed recovery still shows the error hint but hides the recovery chips.
+        RimeErrorPrompt.ActiveStripState blockedDismissed = RimeErrorPrompt.resolveActiveStrip(
+                "普通提示", "1.11.2", false, true, blockedWithVersion, true);
+        assertEquals(RimeErrorPrompt.of(Rime.ErrorCategory.SESSION_BLOCKED).message(), blockedDismissed.hint());
+        assertFalse(blockedDismissed.showRecoveryChoices());
+
+        // Startup failure with null engineVersion shows its error hint and recovery choices.
+        Rime.Status deployFailed = Rime.Status.failed(Rime.ErrorCategory.SCHEMA_DEPLOY, "SCHEMA_DEPLOY: failed");
+        RimeErrorPrompt.ActiveStripState failedStrip = RimeErrorPrompt.resolveActiveStrip(
+                "普通提示", null, false, false, deployFailed, false);
+        assertEquals(RimeErrorPrompt.of(Rime.ErrorCategory.SCHEMA_DEPLOY).message(), failedStrip.hint());
+        assertTrue(failedStrip.showRecoveryChoices());
+        assertEquals(RimeErrorPrompt.Action.REPAIR, failedStrip.recoveryPrompt().primaryAction());
+
+        // Loading state shows loading hint without recovery choices.
+        RimeErrorPrompt.ActiveStripState loadingStrip = RimeErrorPrompt.resolveActiveStrip(
+                "普通提示", null, true, false, Rime.Status.loading(null), false);
+        assertEquals("加载中，空格直输", loadingStrip.hint());
+        assertFalse(loadingStrip.showRecoveryChoices());
+
+        // Healthy state preserves the normal candidate hint without recovery choices.
+        RimeErrorPrompt.ActiveStripState healthyStrip = RimeErrorPrompt.resolveActiveStrip(
+                "普通提示", "1.11.2", false, false, Rime.Status.ready("1.11.2"), false);
+        assertEquals("普通提示", healthyStrip.hint());
+        assertFalse(healthyStrip.showRecoveryChoices());
+    }
+
     @Test public void prepareCoordinatorCoalescesConcurrentRetriesAndBroadcastsStatus() throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor();
         try {

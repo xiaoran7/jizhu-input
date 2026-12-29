@@ -1449,12 +1449,9 @@ public final class JizhuInputMethodService extends InputMethodService {
             candidateStrip.setPreeditText("写入失败，点文字重试", "");
             candidateStrip.choice(pending, ui.palette.gold, v -> flushRaw());
         } else if (state.active()) {
-            boolean rimeFailed = engineVersion == null && !loading;
-            RimeErrorPrompt.Prompt rimePrompt = rimeFailed ? RimeErrorPrompt.of(rimeStatus.error()) : null;
-            String hint = engineVersion != null
-                    ? state.hint()
-                    : loading ? "加载中，空格直输" : rimePrompt.message();
-            candidateStrip.setPreeditText(state.preedit(), hint);
+            RimeErrorPrompt.ActiveStripState activeStrip = RimeErrorPrompt.resolveActiveStrip(
+                    state.hint(), engineVersion, loading, rimeBlocked, rimeStatus, rimeRecoveryDismissed);
+            candidateStrip.setPreeditText(state.preedit(), activeStrip.hint());
             boolean hardwareKeyboard = isHardwareKeyboardActive();
             for (int i = 0; i < state.words().length; ++i) {
                 final int index = i;
@@ -1464,8 +1461,8 @@ public final class JizhuInputMethodService extends InputMethodService {
             if (!Arrays.asList(state.words()).contains(state.input())) {
                 candidateStrip.rawInput(state.input(), ui.palette.rose, hardwareKeyboard, v -> flushRaw());
             }
-            if (rimeFailed && !rimeRecoveryDismissed) {
-                addRimeRecoveryChoices(rimePrompt);
+            if (activeStrip.showRecoveryChoices()) {
+                addRimeRecoveryChoices(activeStrip.recoveryPrompt());
             }
         } else if (transcript != null) {
             candidateStrip.setPreeditText("点文字可修改", "");
@@ -1504,7 +1501,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
             candidateStrip.choice("关闭", ui.palette.rose, v -> dismissVoiceError());
         } else if (showRimeRecovery) {
-            RimeErrorPrompt.Prompt prompt = RimeErrorPrompt.of(rimeStatus.error());
+            RimeErrorPrompt.Prompt prompt = RimeErrorPrompt.ofStatus(rimeStatus, rimeBlocked);
             candidateStrip.setPreeditText(prompt.message(), "");
             addRimeRecoveryChoices(prompt);
         } else {
