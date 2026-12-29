@@ -42,17 +42,24 @@ import android.window.OnBackInvokedDispatcher;
 public final class MainActivity extends Activity {
     static final String EXTRA_MIC_RECOVERY = "mic_recovery";
     static final String EXTRA_REQUEST_MICROPHONE = "request_microphone";
+    static final String EXTRA_RIME_RECOVERY = "rime_recovery";
     private static final int REQUEST_RECORD_AUDIO = 1;
     private static final String PREF_MIC_REQUESTED = "mic_permission_requested";
 
     private Ui ui;
     private ScrollView scroll;
     private View trialPanelView;
+    private View rimePanelView;
     private View syncPanelView;
     private TextView status;
     private Button keyboard;
     private Button microphone;
     private TextView micHint;
+    private LinearLayout rimeBanner;
+    private TextView rimeBannerText;
+    private TextView rimeBannerDetail;
+    private Button rimeRepairButton;
+    private final java.util.function.Consumer<Rime.Status> rimeStatusListener = this::renderRimeStatus;
     private TextView unsavedBadge;
     private LinearLayout syncBanner;
     private TextView syncBannerText;
@@ -126,6 +133,10 @@ public final class MainActivity extends Activity {
         content.addView(header());
         trialPanelView = trialPanel();
         content.addView(trialPanelView);
+        var rimeGap = new LinearLayout.LayoutParams(-1, -2);
+        rimeGap.topMargin = ui.dp(16);
+        rimePanelView = rimePanel();
+        content.addView(rimePanelView, rimeGap);
         var gap = new LinearLayout.LayoutParams(-1, -2);
         gap.topMargin = ui.dp(16);
         syncPanelView = syncPanel();
@@ -145,6 +156,9 @@ public final class MainActivity extends Activity {
         if (intent == null) return;
         if (intent.getBooleanExtra("dream", false)) {
             scroll.post(() -> scroll.smoothScrollTo(0, syncPanelView.getTop()));
+        }
+        if (intent.getBooleanExtra(EXTRA_RIME_RECOVERY, false)) {
+            scroll.post(() -> scroll.smoothScrollTo(0, rimePanelView.getTop()));
         }
         if (intent.getBooleanExtra(EXTRA_MIC_RECOVERY, false)) {
             micRecoveryHighlight = true;
@@ -229,6 +243,70 @@ public final class MainActivity extends Activity {
         params.topMargin = ui.dp(12);
         panel.addView(trial, params);
         return panel;
+    }
+
+    private View rimePanel() {
+        var panel = panel();
+        panel.addView(ui.heading("拼音词库"), -1, -2);
+
+        rimeBanner = ui.column();
+        rimeBanner.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        rimeBannerText = ui.label("", 13);
+        rimeBanner.addView(rimeBannerText, -1, -2);
+
+        rimeBannerDetail = ui.label("", 12);
+        rimeBannerDetail.setTextColor(ui.palette.muted);
+        rimeBannerDetail.setVisibility(View.GONE);
+        var detailParams = new LinearLayout.LayoutParams(-1, -2);
+        detailParams.topMargin = ui.dp(4);
+        rimeBanner.addView(rimeBannerDetail, detailParams);
+
+        rimeRepairButton = ui.button("修复词库 / 重新部署", ui.palette.gold, 13,
+                v -> Rime.retryPrepare(getApplicationContext(), true, null));
+        rimeRepairButton.setPadding(ui.dp(14), 0, ui.dp(14), 0);
+        var repairParams = new LinearLayout.LayoutParams(-2, ui.dp(ImeLayout.MIN_TOUCH_TARGET_DP));
+        repairParams.topMargin = ui.dp(10);
+        rimeBanner.addView(rimeRepairButton, repairParams);
+
+        var bannerParams = new LinearLayout.LayoutParams(-1, -2);
+        bannerParams.topMargin = ui.dp(8);
+        panel.addView(rimeBanner, bannerParams);
+        renderRimeStatus(Rime.status());
+        return panel;
+    }
+
+    private void renderRimeStatus(Rime.Status rimeStatus) {
+        if (isFinishing() || isDestroyed() || rimeBanner == null) return;
+        SetupState.RimeEngineStatus.Presentation view = SetupState.RimeEngineStatus.present(rimeStatus);
+        switch (view.tone()) {
+            case READY -> {
+                rimeBanner.setBackground(ui.surface(ui.palette.fieldSurface, 12));
+                rimeBannerText.setTextColor(ui.palette.statusSuccess);
+            }
+            case LOADING -> {
+                rimeBanner.setBackground(ui.surface(ui.palette.statusWarnBg, 12, 1, ui.palette.statusWarn));
+                rimeBannerText.setTextColor(ui.palette.statusWarn);
+            }
+            case ERROR -> {
+                rimeBanner.setBackground(ui.surface(ui.palette.statusErrorBg, 12, 1, ui.palette.statusError));
+                rimeBannerText.setTextColor(ui.palette.statusError);
+            }
+            case IDLE -> {
+                rimeBanner.setBackground(ui.surface(ui.palette.fieldSurface, 12));
+                rimeBannerText.setTextColor(ui.palette.muted);
+            }
+        }
+        rimeBannerText.setText(view.summary());
+        if (view.detail().isEmpty()) {
+            rimeBannerDetail.setText("");
+            rimeBannerDetail.setVisibility(View.GONE);
+        } else {
+            rimeBannerDetail.setText(view.detail());
+            rimeBannerDetail.setVisibility(View.VISIBLE);
+        }
+        rimeRepairButton.setText(view.buttonLabel());
+        rimeRepairButton.setEnabled(view.buttonEnabled());
+        rimeRepairButton.setAlpha(view.buttonEnabled() ? 1f : 0.65f);
     }
 
     private View syncPanel() {
@@ -785,6 +863,8 @@ public final class MainActivity extends Activity {
                 false, keyboardChanges);
         updateKeyboard();
         updateMicrophoneState();
+        Rime.addStatusListener(rimeStatusListener);
+        renderRimeStatus(Rime.status());
         events.setSyncStatusListener(this::renderSyncHealth);
         events.refreshSyncStatus();
         events.retry();
@@ -793,6 +873,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         applyTokenVisibility(false);
+        Rime.removeStatusListener(rimeStatusListener);
         events.setSyncStatusListener(null);
         getContentResolver().unregisterContentObserver(keyboardChanges);
         super.onPause();

@@ -75,6 +75,10 @@ public final class JizhuInputMethodService extends InputMethodService {
     private String engineVersion;
     private boolean rimeBlocked;
     private boolean loading = true;
+    private Rime.Status rimeStatus = Rime.status();
+    private boolean rimeRecoveryPromptVisible;
+    private boolean rimeRecoveryDismissed;
+    private final java.util.function.Consumer<Rime.Status> rimeStatusListener = this::onRimeStatusChanged;
     private boolean destroyed;
     private String session;
     private boolean preferChinese = true;
@@ -116,24 +120,67 @@ public final class JizhuInputMethodService extends InputMethodService {
         nightMode = ImePalette.isNightMode(initialConfig.uiMode);
         ui = new Ui(this, ImePalette.of(nightMode));
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
-        Rime.prepare(getApplicationContext(), version -> {
-            if (destroyed) return;
-            engineVersion = version;
-            loading = false;
-            if (version != null) {
+        Rime.addStatusListener(rimeStatusListener);
+        Rime.retryPrepare(getApplicationContext(), false, status -> {
+            if (status.ready() && engineVersion == null) onRimeStatusChanged(status);
+        });
+        JizhuEventReporter.get(this).retry();
+    }
+
+    private void onRimeStatusChanged(Rime.Status status) {
+        if (destroyed || status == null) return;
+        boolean wasReady = engineVersion != null && !rimeBlocked;
+        rimeStatus = status;
+        loading = status.loading();
+        if (status.ready()) {
+            engineVersion = status.version();
+            rimeRecoveryPromptVisible = false;
+            rimeRecoveryDismissed = false;
+            if (!wasReady) {
                 boolean ready = clearRime(latin);
                 JizhuEventReporter.get(this).setHabitListener(this::applyHabits);
                 // Reuse the visible composition. A field change or cancellation already cleared it.
                 if (ready && !policy.directOnly() && pending.isEmpty()) {
-                    for (char letter : state.input().toCharArray()) state = Rime.step(letter, -1);
+                    String rawInput = state.input();
+                    state = Rime.IDLE;
+                    for (char letter : rawInput.toCharArray()) state = Rime.step(letter, -1);
                 } else if (!ready && state.active()) {
                     flushRaw();
                 }
             }
-            if (keys != null) updateKeyboard();
-            refresh();
-        });
-        JizhuEventReporter.get(this).retry();
+        } else if (status.loading()) {
+            engineVersion = null;
+            rimeBlocked = false;
+            rimeRecoveryPromptVisible = false;
+        } else if (status.isBlocked()) {
+            engineVersion = status.version();
+            rimeBlocked = true;
+            rimeRecoveryDismissed = false;
+        } else {
+            engineVersion = null;
+            rimeBlocked = false;
+            rimeRecoveryDismissed = false;
+        }
+        if (keys != null) updateKeyboard();
+        refresh();
+    }
+
+    private void triggerRimeRecovery(boolean forceRedeploy) {
+        rimeRecoveryPromptVisible = false;
+        rimeRecoveryDismissed = false;
+        Rime.retryPrepare(getApplicationContext(), forceRedeploy, null);
+    }
+
+    private void dismissRimeRecoveryPrompt() {
+        rimeRecoveryPromptVisible = false;
+        rimeRecoveryDismissed = true;
+        refresh();
+    }
+
+    private void openRimeSettings() {
+        startActivity(new Intent(this, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_RIME_RECOVERY, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
     }
 
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
@@ -250,7 +297,13 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         boolean ok = Rime.clear(english, policy.noLearning());
         if (ok) Rime.setEnglishMode(!fieldChinese);
+        boolean wasBlocked = rimeBlocked;
         rimeBlocked = !ok;
+        if (!ok) {
+            Rime.reportSessionBlocked(policy.noLearning());
+        } else if (wasBlocked) {
+            Rime.reportSessionRecovered();
+        }
         return ok;
     }
 
@@ -1377,8 +1430,9 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void refresh() {
         syncDraftViews();
         if (candidateStrip == null) return;
+        boolean showRimeRecovery = rimeRecoveryPromptVisible && !loading && (engineVersion == null || rimeBlocked);
         boolean idle = recording == null && pending.isEmpty() && !state.active()
-                && transcript == null && !dictation.hasError();
+                && transcript == null && !dictation.hasError() && !showRimeRecovery;
         panel.root.setVisibility(showingPanel ? View.VISIBLE : View.GONE);
         toolbar.setVisibility(idle && !showingPanel ? View.VISIBLE : View.GONE);
         candidateStrip.begin(state, !idle && !showingPanel, chinese(), !pending.isEmpty());
@@ -1395,7 +1449,11 @@ public final class JizhuInputMethodService extends InputMethodService {
             candidateStrip.setPreeditText("写入失败，点文字重试", "");
             candidateStrip.choice(pending, ui.palette.gold, v -> flushRaw());
         } else if (state.active()) {
-            String hint = engineVersion != null ? state.hint() : loading ? "加载中，空格直输" : "词库加载失败，原文直输";
+            boolean rimeFailed = engineVersion == null && !loading;
+            RimeErrorPrompt.Prompt rimePrompt = rimeFailed ? RimeErrorPrompt.of(rimeStatus.error()) : null;
+            String hint = engineVersion != null
+                    ? state.hint()
+                    : loading ? "加载中，空格直输" : rimePrompt.message();
             candidateStrip.setPreeditText(state.preedit(), hint);
             boolean hardwareKeyboard = isHardwareKeyboardActive();
             for (int i = 0; i < state.words().length; ++i) {
@@ -1405,6 +1463,9 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
             if (!Arrays.asList(state.words()).contains(state.input())) {
                 candidateStrip.rawInput(state.input(), ui.palette.rose, hardwareKeyboard, v -> flushRaw());
+            }
+            if (rimeFailed && !rimeRecoveryDismissed) {
+                addRimeRecoveryChoices(rimePrompt);
             }
         } else if (transcript != null) {
             candidateStrip.setPreeditText("点文字可修改", "");
@@ -1442,10 +1503,45 @@ public final class JizhuInputMethodService extends InputMethodService {
                 });
             }
             candidateStrip.choice("关闭", ui.palette.rose, v -> dismissVoiceError());
+        } else if (showRimeRecovery) {
+            RimeErrorPrompt.Prompt prompt = RimeErrorPrompt.of(rimeStatus.error());
+            candidateStrip.setPreeditText(prompt.message(), "");
+            addRimeRecoveryChoices(prompt);
         } else {
             updateToolbar();
         }
         candidateStrip.finish();
+    }
+
+    private void addRimeRecoveryChoices(RimeErrorPrompt.Prompt prompt) {
+        if (prompt.primaryAction() == RimeErrorPrompt.Action.OPEN_SETTINGS) {
+            candidateStrip.choice(prompt.primaryLabel(), ui.palette.gold, v -> {
+                dismissRimeRecoveryPrompt();
+                openRimeSettings();
+            });
+            candidateStrip.choice("重试", ui.palette.paper, v -> triggerRimeRecovery(false));
+            candidateStrip.choice("修复词库", ui.palette.paper, v -> triggerRimeRecovery(true));
+        } else if (prompt.primaryAction() == RimeErrorPrompt.Action.REPAIR) {
+            candidateStrip.choice("修复词库", ui.palette.gold, v -> triggerRimeRecovery(true));
+            candidateStrip.choice("重试", ui.palette.paper, v -> triggerRimeRecovery(false));
+        } else {
+            candidateStrip.choice("重试", ui.palette.gold, v -> triggerRimeRecovery(false));
+            candidateStrip.choice("修复词库", ui.palette.paper, v -> triggerRimeRecovery(true));
+        }
+        candidateStrip.choice("关闭", ui.palette.rose, v -> dismissRimeRecoveryPrompt());
+    }
+
+    private void onToolbarModeClick() {
+        switch (RimeErrorPrompt.resolveToolbarClick(
+                policy.directOnly(), engineVersion != null, loading, rimeBlocked)) {
+            case SWITCH_LANGUAGE -> switchLanguage();
+            case SHOW_RECOVERY -> {
+                rimeRecoveryPromptVisible = true;
+                rimeRecoveryDismissed = false;
+                refresh();
+            }
+            case NO_OP -> {}
+        }
     }
 
     private void initToolbar(boolean landscape) {
@@ -1456,7 +1552,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         dream.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, ui.palette.dreamGradient()));
         ((GradientDrawable) dream.getBackground()).setShape(GradientDrawable.OVAL);
         tool(dream);
-        modeLabel = ui.imeAutoSizeButton("", 0, 16, toolSizeDp, v -> switchLanguage());
+        modeLabel = ui.imeAutoSizeButton("", 0, 16, toolSizeDp, v -> onToolbarModeClick());
         modeLabel.setContentDescription("切换中英文");
         tool(modeLabel, true);
         tool(ui.iconButton(R.drawable.ic_settings, "设置", 0, ui.palette.ink, v -> openSettings(false)));
@@ -1498,7 +1594,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void updateToolbar() {
         modeLabel.setText(policy.toolbarModeLabel(chinese(), engineVersion != null, loading, rimeBlocked));
-        modeLabel.setEnabled(!policy.directOnly());
+        modeLabel.setEnabled(!policy.directOnly() && !loading);
         modeLabel.setContentDescription(policy.modeLabel(fieldChinese, engineVersion != null, loading, rimeBlocked));
         voiceButton.setVisibility(policy.directOnly() ? View.GONE : View.VISIBLE);
     }
@@ -1517,6 +1613,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     @Override public void onDestroy() {
         destroyed = true;
+        Rime.removeStatusListener(rimeStatusListener);
         cancelKeyInteractions();
         JizhuEventReporter.get(this).setHabitListener(null);
         cancelVoice();

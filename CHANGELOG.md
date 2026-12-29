@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Android 输入法为 Rime 词库初始化与运行期异常补充行内重试与设置页修复能力：在 `Rime.java` 新增不可变 `Rime.Status` 快照、`ErrorCategory` 结构化诊断（覆盖原生库加载、资源复制、存储 IO、方案部署与运行期会话受阻）、`PrepareCoordinator` 并发合并与进程内状态监听广播，以及仅清理方案标记、`shared/` 与 `build/`（保留用户词库学习记录）的 `Rime.retryPrepare(Context, boolean, Consumer)`；在 `input-core/composer.h` 新增 `jizhu::finalize` 与 `skipSetup` 重部署参数并在 `android-ime/app/src/main/cpp/rime_jni.cpp` 为全部 JNI 入口加互斥锁同步，安全销毁未就绪或强制重部署的 `Composer` 并重新初始化 librime；新增 `RimeErrorPrompt` 将各错误类别映射为纯中文提示与主动作（"重试"、"修复词库" 或 "打开设置"）并路由工具栏 `!` 按钮点击；更新 `JizhuInputMethodService` 在 `!engineReady || rimeBlocked` 时将 `!` 点击路由至候选栏恢复提示条（提供 "重试"、"修复词库"、"打开设置" 与 "关闭"，组词期间保留原文直输并在恢复后重放 `state.input()`）；在 `SetupState` 新增 `RimeEngineStatus` 并在 `MainActivity` 增加拼音词库状态面板与 "修复词库 / 重新部署" 按钮；同步在 `RimeTest`、`SetupStateTest` 与 `input-core/test/composer_test.cpp` 补充回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

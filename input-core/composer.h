@@ -21,8 +21,13 @@ struct View {
 };
 
 // One librime runtime per host process. Each editor owns a separate session.
+inline void finalize(RimeApi* api) {
+    if (api && api->finalize) api->finalize();
+}
+
 inline bool initialize(RimeApi* api, const std::string& shared, const std::string& user,
-                       bool deploy) {
+                       bool deploy, bool skipSetup = false) {
+    if (!api) return false;
     RimeTraits traits{};
     RIME_STRUCT_INIT(RimeTraits, traits);
     traits.shared_data_dir = shared.c_str();
@@ -32,7 +37,7 @@ inline bool initialize(RimeApi* api, const std::string& shared, const std::strin
     traits.distribution_code_name = "jizhu";
     traits.min_log_level = 2;
     traits.log_dir = "";
-    api->setup(&traits);
+    if (!skipSetup && api->setup) api->setup(&traits);
     api->initialize(&traits);
     if (deploy) {
         if (!api->start_maintenance(True)) return false;

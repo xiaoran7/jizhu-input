@@ -854,6 +854,114 @@ void testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect() {
     }
 }
 
+struct LifecycleFakeState {
+    int setupCalls = 0;
+    int initializeCalls = 0;
+    int finalizeCalls = 0;
+    int maintenanceCalls = 0;
+    int joinCalls = 0;
+    bool maintenanceOk = true;
+    bool schemaAvailable = false;
+    int destroyedSessions = 0;
+    RimeSessionId nextSession = 10;
+};
+
+LifecycleFakeState* g_lifecycle = nullptr;
+
+void fakeLifecycleSetup(RimeTraits*) {
+    if (g_lifecycle) ++g_lifecycle->setupCalls;
+}
+void fakeLifecycleInitialize(RimeTraits*) {
+    if (g_lifecycle) ++g_lifecycle->initializeCalls;
+}
+void fakeLifecycleFinalize() {
+    if (g_lifecycle) ++g_lifecycle->finalizeCalls;
+}
+Bool fakeLifecycleStartMaintenance(Bool) {
+    if (!g_lifecycle) return False;
+    ++g_lifecycle->maintenanceCalls;
+    return g_lifecycle->maintenanceOk ? True : False;
+}
+void fakeLifecycleJoinMaintenance() {
+    if (g_lifecycle) ++g_lifecycle->joinCalls;
+}
+RimeSessionId fakeLifecycleCreateSession() {
+    return g_lifecycle ? g_lifecycle->nextSession++ : 0;
+}
+Bool fakeLifecycleDestroySession(RimeSessionId) {
+    if (g_lifecycle) ++g_lifecycle->destroyedSessions;
+    return True;
+}
+Bool fakeLifecycleGetCurrentSchema(RimeSessionId, char* schemaId, size_t bufferSize) {
+    if (!g_lifecycle || !g_lifecycle->schemaAvailable || !schemaId || bufferSize < 6) return False;
+    std::strcpy(schemaId, "jizhu");
+    return True;
+}
+Bool fakeLifecycleSelectSchema(RimeSessionId, const char* schemaId) {
+    return g_lifecycle && g_lifecycle->schemaAvailable && schemaId && std::string(schemaId) == "jizhu"
+           ? True : False;
+}
+
+void testInitializeFinalizeAndComposerRecovery() {
+    LifecycleFakeState life;
+    g_lifecycle = &life;
+
+    RimeApi api{};
+    api.setup = fakeLifecycleSetup;
+    api.initialize = fakeLifecycleInitialize;
+    api.finalize = fakeLifecycleFinalize;
+    api.start_maintenance = fakeLifecycleStartMaintenance;
+    api.join_maintenance_thread = fakeLifecycleJoinMaintenance;
+    api.create_session = fakeLifecycleCreateSession;
+    api.destroy_session = fakeLifecycleDestroySession;
+    api.get_current_schema = fakeLifecycleGetCurrentSchema;
+    api.select_schema = fakeLifecycleSelectSchema;
+    api.get_version = fakeGetVersion;
+
+    assert(!jizhu::initialize(nullptr, "shared", "user", true));
+    jizhu::finalize(nullptr);
+
+    // First initialize runs setup + initialize + maintenance.
+    assert(jizhu::initialize(&api, "shared", "user", true, false));
+    assert(life.setupCalls == 1);
+    assert(life.initializeCalls == 1);
+    assert(life.maintenanceCalls == 1);
+    assert(life.joinCalls == 1);
+
+    // Composer with unavailable schema reports !ready() and cleans up session.
+    jizhu::Spellings spellings;
+    {
+        jizhu::Composer unready(&api, spellings);
+        assert(!unready.ready());
+        assert(life.destroyedSessions == 1);
+    }
+
+    // Redeploy finalizes librime and re-initializes with skipSetup=true.
+    jizhu::finalize(&api);
+    assert(life.finalizeCalls == 1);
+    life.schemaAvailable = true;
+    assert(jizhu::initialize(&api, "shared", "user", true, true));
+    assert(life.setupCalls == 1);
+    assert(life.initializeCalls == 2);
+    assert(life.maintenanceCalls == 2);
+    assert(life.joinCalls == 2);
+
+    // Recreated Composer is now ready.
+    {
+        jizhu::Composer recovered(&api, spellings);
+        assert(recovered.ready());
+        assert(std::string(recovered.version()) == "fake-rime-1.0");
+    }
+    assert(life.destroyedSessions == 2);
+
+    // Failed maintenance returns false without joining.
+    life.maintenanceOk = false;
+    assert(!jizhu::initialize(&api, "shared", "user", true, true));
+    assert(life.joinCalls == 2);
+
+    g_lifecycle = nullptr;
+}
+
 }  // namespace
 
 int main() {
@@ -871,6 +979,7 @@ int main() {
     testMixedUppercaseControlsRemainLiteral();
     testMixedCuratedBrandWords();
     testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
+    testInitializeFinalizeAndComposerRecovery();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }
