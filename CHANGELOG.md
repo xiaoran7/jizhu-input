@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复共享核心 `Composer::suggestEnglish()` 在步骤 5 英文单编辑纠错中先扫完首字母分桶再扫尾字母分桶，导致生僻同首字母词排在高频首字母误拼词之前或将目标词挤出首页的问题：将 `input-core/composer.h` 步骤 5 改为跨 `englishFirstByLengthSlices[firstIndex]` 与 `englishLastByLengthSlices[lastIndex]` 至多 6 个有效长度切片的按词频（升序词表 ID）多路归并，对尾字母分桶中首字母相同的词条跳过重复评估，保持词表布局、前缀补全、前 90% 尾词抑错及混输路径不变；同步在 `input-core/test/composer_test.cpp` 补充 `knto`、`kff`、`kittle`、`cown`、`2 纠错` 提示、首尾同字母去重与长度边界回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
