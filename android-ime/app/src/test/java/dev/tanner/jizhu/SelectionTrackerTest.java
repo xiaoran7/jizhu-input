@@ -352,4 +352,117 @@ public class SelectionTrackerTest {
         assertFalse(sensitive.isAfterDigit());
         assertEquals(0, reads[0]);
     }
+
+    @Test public void keyBackspaceOnSelectionClearsSelectionAndTracksCollapsedCursor() {
+        // Non-zero selection [1, 4]: clears hasSelection and matches collapsed cursor 1.
+        var tracker = new SelectionTracker();
+        tracker.reset(1, 4);
+        assertTrue(tracker.hasSelection());
+        tracker.onKeyBackspace();
+        assertFalse(tracker.hasSelection());
+        assertTrue(tracker.hasPending());
+        assertTrue(tracker.onUpdateSelection(1, 4, 1, 1));
+        assertFalse(tracker.hasPending());
+
+        // Reverse selection [4, 1] collapses to min(4, 1) == 1.
+        tracker.reset(4, 1);
+        assertTrue(tracker.hasSelection());
+        tracker.onKeyBackspace();
+        assertFalse(tracker.hasSelection());
+        assertTrue(tracker.onUpdateSelection(4, 1, 1, 1));
+
+        // Selection starting at index 0 ([0, 5]) still records pending Op(0, 0).
+        tracker.reset(0, 5);
+        assertTrue(tracker.hasSelection());
+        tracker.onKeyBackspace();
+        assertFalse(tracker.hasSelection());
+        assertTrue(tracker.hasPending());
+        assertTrue(tracker.onUpdateSelection(0, 5, 0, 0));
+        assertFalse(tracker.onUpdateSelection(0, 0, 2, 2));
+
+        // External jump elsewhere while selection-delete Op(0, 0) is pending still fails closed.
+        tracker.reset(1, 4);
+        tracker.onKeyBackspace();
+        assertFalse(tracker.onUpdateSelection(1, 4, 3, 3));
+        assertFalse(tracker.hasPending());
+
+        // Read-only editor ignoring KEYCODE_DEL restores hasSelection on non-collapsed callback.
+        tracker.reset(1, 4);
+        tracker.onKeyBackspace();
+        assertFalse(tracker.onUpdateSelection(1, 4, 1, 4));
+        assertTrue(tracker.hasSelection());
+        assertFalse(tracker.hasPending());
+    }
+
+    @Test public void keyBackspaceOnSelectionHandlesChainedBackspacesAndFastRetype() {
+        // Chained backspaces on selection [3, 7] with separate callbacks.
+        var separate = new SelectionTracker();
+        separate.reset(3, 7);
+        separate.onKeyBackspace();
+        separate.onKeyBackspace();
+        assertTrue(separate.onUpdateSelection(3, 7, 3, 3));
+        assertTrue(separate.onUpdateSelection(3, 3, 2, 2));
+        assertFalse(separate.onUpdateSelection(2, 2, 0, 0));
+
+        // Chained backspaces on selection [3, 7] with coalesced callback.
+        var coalesced = new SelectionTracker();
+        coalesced.reset(3, 7);
+        coalesced.onKeyBackspace();
+        coalesced.onKeyBackspace();
+        assertTrue(coalesced.onUpdateSelection(3, 7, 2, 2));
+        coalesced.onCommit(2);
+        assertTrue(coalesced.onUpdateSelection(2, 2, 4, 4));
+
+        // Chained backspaces on index-0 selection [0, 5]: second backspace no-ops at 0.
+        var atZero = new SelectionTracker();
+        atZero.reset(0, 5);
+        atZero.onKeyBackspace();
+        atZero.onKeyBackspace();
+        assertTrue(atZero.onUpdateSelection(0, 5, 0, 0));
+        assertFalse(atZero.hasPending());
+        assertFalse(atZero.onUpdateSelection(0, 0, 1, 1));
+
+        // Fast retype: commit right after hardware backspace on selection before callback arrives.
+        var retype = new SelectionTracker();
+        retype.reset(1, 4);
+        retype.onKeyBackspace();
+        retype.onCommit(2);
+        assertTrue(retype.onUpdateSelection(1, 4, 1, 1));
+        assertTrue(retype.onUpdateSelection(1, 1, 3, 3));
+    }
+
+    @Test public void decimalPeriodStateOnIdleBackspaceReplacingSelectionChecksEndsWithDigit() {
+        var state = new SelectionTracker.DecimalPeriodState();
+        // Text before selection is "1" (deleting selected "abc" leaves cursor right after "1").
+        assertTrue(state.onIdleBackspace(true, () -> "1", true));
+        assertTrue(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(true, () -> "1", false));
+        assertTrue(state.isAfterDigit());
+
+        // Text before selection ends with non-digit ("1，"): clears afterDigit.
+        assertTrue(state.onIdleBackspace(true, () -> "1，", true));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(true, () -> "，", false));
+        assertFalse(state.isAfterDigit());
+
+        // Empty or null text before selection (e.g. selection starting at index 0) stays false.
+        assertFalse(state.onIdleBackspace(true, () -> "", true));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.onIdleBackspace(true, () -> null, true));
+        assertFalse(state.isAfterDigit());
+
+        // Restricted/sensitive field never invokes textBeforeCursor even when replacing a selection.
+        int[] reads = {0};
+        assertTrue(state.onCommit(true, "1", false));
+        assertTrue(state.onIdleBackspace(false, () -> {
+            reads[0]++;
+            return "1";
+        }, true));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.onOwnSelectionUpdate(false, () -> {
+            reads[0]++;
+            return "1";
+        }, false));
+        assertEquals(0, reads[0]);
+    }
 }

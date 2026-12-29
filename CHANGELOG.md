@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Android 物理键盘在选中文本时按退格键（`KEYCODE_DEL`）未清除 `SelectionTracker.hasSelection` 且在下标 `0` 选区提前返回，导致迟到的 `onUpdateSelection()` 误判为外部编辑并清空新组词、重置引号配对及丢失数字后小数点状态的问题：`SelectionTracker.onKeyBackspace()` 在存在活跃选区时清除 `hasSelection` 并入队零位移 `Op(0, 0)`（绕过 `maxPossibleCursor() == 0` 提前返回，无选区时保持既有守卫）；`DecimalPeriodState.onIdleBackspace()` 新增 `replacingSelection` 重载，删除选区时改用 `endsWithDigit(before)` 预测数字后小数点状态并保持 `pendingBackspaceSync = true` 与敏感字段跳过读取；`JizhuInputMethodService.trackIdlePassthrough()` 在调用 `selection.onKeyBackspace()` 前记录 `selection.hasSelection()` 并传入 `decimalPeriod.onIdleBackspace()`，同步在 `SelectionTrackerTest` 与 `HardwareKeyRouterTest` 补充单元测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

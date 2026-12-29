@@ -388,8 +388,9 @@ public final class JizhuInputMethodService extends InputMethodService {
             return decimalPeriod.onEnter();
         }
         if (keyCode == KeyEvent.KEYCODE_DEL) {
+            boolean replacingSelection = selection.hasSelection();
             selection.onKeyBackspace();
-            return decimalPeriod.onIdleBackspace(allowContextRead, textBeforeCursor);
+            return decimalPeriod.onIdleBackspace(allowContextRead, textBeforeCursor, replacingSelection);
         }
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             selection.onCommit(1);

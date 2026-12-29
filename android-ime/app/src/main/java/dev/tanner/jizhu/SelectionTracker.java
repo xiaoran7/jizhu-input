@@ -63,6 +63,12 @@ final class SelectionTracker {
     void onKeyBackspace() {
         long now = clockMs.getAsLong();
         prune(now);
+        boolean replacing = hasSelection;
+        hasSelection = false;
+        if (replacing) {
+            enqueueAt(0, 0, now);
+            return;
+        }
         if (cursor >= 0 && maxPossibleCursor() == 0) return;
         enqueueAt(-KEY_BACKSPACE_MAX, 0, now);
     }
@@ -116,13 +122,21 @@ final class SelectionTracker {
         }
 
         boolean onIdleBackspace(boolean allowContextRead, Supplier<CharSequence> textBeforeCursor) {
+            return onIdleBackspace(allowContextRead, textBeforeCursor, false);
+        }
+
+        boolean onIdleBackspace(boolean allowContextRead, Supplier<CharSequence> textBeforeCursor,
+                                boolean replacingSelection) {
             if (!allowContextRead) {
                 pendingBackspaceSync = false;
                 return setAfterDigit(false);
             }
             pendingBackspaceSync = true;
             CharSequence before = textBeforeCursor == null ? null : textBeforeCursor.get();
-            return setAfterDigit(hasDigitBeforeLastGrapheme(before));
+            boolean nextAfterDigit = replacingSelection
+                    ? endsWithDigit(before)
+                    : hasDigitBeforeLastGrapheme(before);
+            return setAfterDigit(nextAfterDigit);
         }
 
         boolean onOwnSelectionUpdate(boolean allowContextRead, Supplier<CharSequence> textBeforeCursor,
