@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { calculateTimeWeight, parseTimestamp } from './time-weight.js';
 
+export const MAX_BATCH_ITEMS = 50;
 const DAY_MS = 86_400_000;
 const ROLLUP_META_KEY = 'daily_rollups_v1';
 const TRAINING_DATASET_COUNTS_META_KEY = 'training_dataset_sample_counts_v1';
@@ -678,10 +679,28 @@ function parseJsonValue(value) {
   return JSON.parse(value);
 }
 
-function conflict(message) {
+function conflict(message, conflictId = null) {
   const error = new Error(message);
   error.code = 'JIZHU_CONFLICT';
+  if (conflictId !== null) error.conflictId = conflictId;
   return error;
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function collectDeviceContact(contacts, deviceId, input) {
+  if (typeof deviceId !== 'string' || !deviceId.trim() || deviceId.length > 256) return;
+  const platform = input?.platform;
+  const displayName = input?.display_name ?? input?.device_name;
+  const existing = contacts.get(deviceId);
+  if (!existing) {
+    contacts.set(deviceId, { platform, display_name: displayName });
+    return;
+  }
+  if (existing.platform === undefined && platform !== undefined) existing.platform = platform;
+  if (existing.display_name === undefined && displayName !== undefined) existing.display_name = displayName;
 }
 
 function mapInputEvent(row) {
@@ -779,7 +798,7 @@ export function insertInputEvent(database, input, nowMs = Date.now()) {
       && existing.model_id === modelId
       && existing.model_version === modelVersion
       && isDeepStrictEqual(JSON.parse(existing.payload_json), JSON.parse(payloadJson));
-    if (!sameEvent) throw conflict(`input event already exists with different content: ${eventId}`);
+    if (!sameEvent) throw conflict(`input event already exists with different content: ${eventId}`, eventId);
     return withCreatedFlag(false, mapInputEvent(existing), 'event');
   }
 
@@ -823,7 +842,7 @@ export function createVoiceSession(database, input) {
       && existing.started_at_ms === startedAtMs
       && existing.model_id === modelId
       && existing.model_version === modelVersion;
-    if (!sameSession) throw conflict(`voice session already exists with different content: ${sessionId}`);
+    if (!sameSession) throw conflict(`voice session already exists with different content: ${sessionId}`, sessionId);
     return withCreatedFlag(false, mapVoiceSession(existing), 'session');
   }
 
@@ -845,8 +864,9 @@ export function createVoiceSession(database, input) {
   return withCreatedFlag(true, mapVoiceSession(database.prepare('SELECT * FROM voice_sessions WHERE session_id = ?').get(sessionId)), 'session');
 }
 
-export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now()) {
+function insertVoiceEventInTx(database, sessionId, input, nowMs = Date.now()) {
   requiredString(sessionId, 'session_id');
+  if (!isPlainObject(input)) throw new TypeError('voice event must be an object');
   const eventId = requiredString(input.event_id ?? crypto.randomUUID(), 'event_id');
   const eventType = requiredString(input.event_type, 'event_type');
   const occurredAtMs = parsePairedTimestamp(input, 'occurred_at', 'occurred_at_ms');
@@ -867,44 +887,172 @@ export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now())
       && existing.final_text === finalText
       && existing.corrected_text === correctedText
       && isDeepStrictEqual(JSON.parse(existing.payload_json), JSON.parse(payloadJson));
-    if (!sameEvent) throw conflict(`voice event already exists with different content: ${eventId}`);
+    if (!sameEvent) throw conflict(`voice event already exists with different content: ${eventId}`, eventId);
     return withCreatedFlag(false, mapVoiceEvent(existing), 'event');
   }
 
+  database.prepare(`
+    INSERT INTO voice_events (
+      event_id, session_id, event_type, occurred_at_ms, received_at_ms,
+      streaming_text, final_text, corrected_text, payload_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    eventId,
+    sessionId,
+    eventType,
+    occurredAtMs,
+    nowMs,
+    streamingText,
+    finalText,
+    correctedText,
+    payloadJson
+  );
+
+  if (eventType === 'session_completed') {
+    database.prepare(`
+      UPDATE voice_sessions
+      SET ended_at_ms = MAX(COALESCE(ended_at_ms, ?), ?), status = 'completed'
+      WHERE session_id = ?
+    `).run(occurredAtMs, occurredAtMs, sessionId);
+  }
+
+  const inserted = database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId);
+  return withCreatedFlag(true, mapVoiceEvent(inserted), 'event');
+}
+
+export function insertVoiceEvent(database, sessionId, input, nowMs = Date.now()) {
   database.exec('BEGIN IMMEDIATE');
   try {
-    database.prepare(`
-      INSERT INTO voice_events (
-        event_id, session_id, event_type, occurred_at_ms, received_at_ms,
-        streaming_text, final_text, corrected_text, payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      eventId,
-      sessionId,
-      eventType,
-      occurredAtMs,
-      nowMs,
-      streamingText,
-      finalText,
-      correctedText,
-      payloadJson
-    );
-
-    if (eventType === 'session_completed') {
-      database.prepare(`
-        UPDATE voice_sessions
-        SET ended_at_ms = MAX(COALESCE(ended_at_ms, ?), ?), status = 'completed'
-        WHERE session_id = ?
-      `).run(occurredAtMs, occurredAtMs, sessionId);
-    }
-
-    const inserted = database.prepare('SELECT * FROM voice_events WHERE event_id = ?').get(eventId);
+    const result = insertVoiceEventInTx(database, sessionId, input, nowMs);
     database.exec('COMMIT');
-    return withCreatedFlag(true, mapVoiceEvent(inserted), 'event');
+    return result;
   } catch (error) {
     database.exec('ROLLBACK');
     throw error;
   }
+}
+
+export function insertInputEventsBatch(database, items, { nowMs = Date.now(), onDeviceContact } = {}) {
+  if (!Array.isArray(items)) {
+    throw new TypeError('events must be an array');
+  }
+  if (items.length < 1 || items.length > MAX_BATCH_ITEMS) {
+    throw new RangeError(`events batch size must be between 1 and ${MAX_BATCH_ITEMS}`);
+  }
+  for (const item of items) {
+    if (!isPlainObject(item)) {
+      throw new TypeError('each input event must be an object');
+    }
+  }
+
+  const events = [];
+  const eventIds = [];
+  const contacts = new Map();
+  let createdCount = 0;
+
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    for (const item of items) {
+      const result = insertInputEvent(database, item, nowMs);
+      if (result.created) createdCount++;
+      events.push(result.event);
+      eventIds.push(result.event_id);
+      collectDeviceContact(contacts, result.device_id, item);
+    }
+    if (typeof onDeviceContact === 'function') {
+      for (const [deviceId, metadata] of contacts) {
+        onDeviceContact(deviceId, metadata);
+      }
+    }
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+
+  return {
+    created: createdCount > 0,
+    created_count: createdCount,
+    deduplicated_count: events.length - createdCount,
+    event_ids: eventIds,
+    events
+  };
+}
+
+export function insertVoiceSessionsBatch(database, bundles, { nowMs = Date.now(), onDeviceContact } = {}) {
+  if (!Array.isArray(bundles)) {
+    throw new TypeError('sessions must be an array');
+  }
+  if (bundles.length < 1 || bundles.length > MAX_BATCH_ITEMS) {
+    throw new RangeError(`sessions batch size must be between 1 and ${MAX_BATCH_ITEMS}`);
+  }
+  for (const bundle of bundles) {
+    if (!isPlainObject(bundle) || !isPlainObject(bundle.session) || !Array.isArray(bundle.events)) {
+      throw new TypeError('each voice session bundle must contain a session object and events array');
+    }
+  }
+
+  const results = [];
+  const sessions = [];
+  const sessionIds = [];
+  const contacts = new Map();
+  let anyCreated = false;
+
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    for (const bundle of bundles) {
+      const sessionInput = bundle.session;
+      const sessionResult = createVoiceSession(database, sessionInput);
+      if (sessionResult.created) anyCreated = true;
+
+      const hasDeviceMetadata = sessionInput.platform !== undefined
+        || sessionInput.display_name !== undefined
+        || sessionInput.device_name !== undefined;
+      if (hasDeviceMetadata) {
+        collectDeviceContact(contacts, sessionResult.device_id, sessionInput);
+      }
+
+      const bundleEvents = [];
+      const bundleEventIds = [];
+      let bundleCreated = sessionResult.created;
+      for (const voiceEvent of bundle.events) {
+        const eventResult = insertVoiceEventInTx(database, sessionResult.session_id, voiceEvent, nowMs);
+        if (eventResult.created) {
+          anyCreated = true;
+          bundleCreated = true;
+        }
+        bundleEvents.push(eventResult.event);
+        bundleEventIds.push(eventResult.event_id);
+      }
+
+      const latestSession = getVoiceSession(database, sessionResult.session_id);
+      sessions.push(latestSession);
+      sessionIds.push(latestSession.session_id);
+      results.push({
+        session_id: latestSession.session_id,
+        session: latestSession,
+        event_ids: bundleEventIds,
+        events: bundleEvents,
+        created: bundleCreated
+      });
+    }
+    if (typeof onDeviceContact === 'function') {
+      for (const [deviceId, metadata] of contacts) {
+        onDeviceContact(deviceId, metadata);
+      }
+    }
+    database.exec('COMMIT');
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  }
+
+  return {
+    created: anyCreated,
+    session_ids: sessionIds,
+    sessions,
+    results
+  };
 }
 
 export function generateTrainingSamples(database, input, nowMs = Date.now()) {

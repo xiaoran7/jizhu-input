@@ -1400,3 +1400,196 @@ test('manage.css keeps .device svg visible below 480px', async t => {
   assert.ok(svgRule, 'expected compact .device svg sizing under @media (max-width: 480px)');
   assert.notEqual(svgRule.declarations.get('display'), 'none');
 });
+
+test('POST /v1/input/events/batch ingests 50 events in one transaction, deduplicates, reports 409 conflict_id, enforces limit, and contacts each device once', async t => {
+  const { baseUrl, database, close } = await createTestServer();
+  const execLog = [];
+  const origExec = database.exec.bind(database);
+  database.exec = sql => {
+    execLog.push(sql);
+    return origExec(sql);
+  };
+  t.after(close);
+
+  const baseMs = Date.parse('2026-12-20T12:00:00.000Z');
+  const makeEvent = (i, overrides = {}) => ({
+    event_id: `batch-ev-${String(i).padStart(3, '0')}`,
+    event_type: 'candidate_accepted',
+    device_id: i % 2 === 0 ? 'android-batch-1' : 'windows-batch-2',
+    platform: i % 2 === 0 ? 'android' : 'windows',
+    app_id: 'editor',
+    language: 'zh-CN',
+    occurred_at_ms: baseMs + i * 1000,
+    model_id: 'librime',
+    model_version: 'v1',
+    payload: { input: 'jizhu', candidate: '机杼', kind: 'pinyin', spelling: 'jizhu', ranker_version: 4 },
+    ...overrides
+  });
+
+  // 1. Over-limit (51 events) and empty (0 events) rejected with HTTP 400.
+  const overLimit = await requestJson(baseUrl, '/v1/input/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({ events: Array.from({ length: 51 }, (_, i) => makeEvent(i)) })
+  });
+  assert.equal(overLimit.status, 400);
+
+  const emptyBatch = await requestJson(baseUrl, '/v1/input/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({ events: [] })
+  });
+  assert.equal(emptyBatch.status, 400);
+
+  const notArray = await requestJson(baseUrl, '/v1/input/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({ events: 'nope' })
+  });
+  assert.equal(notArray.status, 400);
+
+  // 2. 50 valid events commit in exactly ONE BEGIN IMMEDIATE / COMMIT transaction.
+  execLog.length = 0;
+  const fifty = Array.from({ length: 50 }, (_, i) => makeEvent(i));
+  const created = await requestJson(baseUrl, '/v1/input/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({ events: fifty })
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.body.event_ids, fifty.map(e => e.event_id));
+  assert.equal(created.body.events.length, 50);
+  assert.equal(created.body.created, 50);
+  assert.equal(created.body.deduplicated, 0);
+  assert.deepEqual(execLog, ['BEGIN IMMEDIATE', 'COMMIT']);
+
+  // Verify triggers updated daily rollups and selection_samples, and both devices were recorded.
+  const stats = await requestJson(baseUrl, `/v1/input/statistics?from=${baseMs - 1000}&to=${baseMs + 100000}`);
+  assert.equal(stats.status, 200);
+  assert.equal(stats.body.input.candidate_accepted_count, 50);
+  const selections = await requestJson(baseUrl, `/v1/input/training/selections?from=${baseMs - 1000}&to=${baseMs + 100000}&limit=100`);
+  assert.equal(selections.status, 200);
+  assert.equal(selections.body.samples.length, 50);
+  const devices = database.prepare('SELECT device_id, platform FROM habit_devices ORDER BY device_id').all();
+  assert.deepEqual(devices.map(d => [d.device_id, d.platform]), [
+    ['android-batch-1', 'android'],
+    ['windows-batch-2', 'windows']
+  ]);
+
+  // 3. Idempotent duplicate retry returns HTTP 200 with all acknowledged IDs.
+  const retry = await requestJson(baseUrl, '/v1/input/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({ events: fifty.slice(0, 5) })
+  });
+  assert.equal(retry.status, 200);
+  assert.deepEqual(retry.body.event_ids, fifty.slice(0, 5).map(e => e.event_id));
+  assert.equal(retry.body.created, 0);
+  assert.equal(retry.body.deduplicated, 5);
+
+  // 4. Conflict returns HTTP 409 identifying conflicting ID and rolls back the whole batch.
+  execLog.length = 0;
+  const conflictBatch = await requestJson(baseUrl, '/v1/input/events/batch', {
+    method: 'POST',
+    body: JSON.stringify({
+      events: [
+        makeEvent(99),
+        makeEvent(0, { payload: { input: 'jizhu', candidate: '不同候选', kind: 'pinyin', spelling: 'jizhu', ranker_version: 4 } })
+      ]
+    })
+  });
+  assert.equal(conflictBatch.status, 409);
+  assert.equal(conflictBatch.body.conflict_id, 'batch-ev-000');
+  assert.match(conflictBatch.body.error, /batch-ev-000/);
+  assert.deepEqual(execLog, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.equal(database.prepare('SELECT COUNT(*) AS c FROM input_events WHERE event_id = ?').get('batch-ev-099').c, 0);
+  assert.equal(database.prepare('SELECT COUNT(*) AS c FROM input_events').get().c, 50);
+});
+
+test('POST /v1/input/voice-sessions/batch ingests bundles in one transaction, marks completed, deduplicates, and reports 409 conflicts', async t => {
+  const { baseUrl, database, close } = await createTestServer();
+  const execLog = [];
+  const origExec = database.exec.bind(database);
+  database.exec = sql => {
+    execLog.push(sql);
+    return origExec(sql);
+  };
+  t.after(close);
+
+  const baseMs = Date.parse('2026-12-20T13:00:00.000Z');
+  const makeBundle = (i, { completed = true } = {}) => ({
+    session: {
+      session_id: `vs-batch-${i}`,
+      device_id: 'android-voice-1',
+      platform: 'android',
+      app_id: 'notes',
+      language: 'zh-CN',
+      started_at_ms: baseMs + i * 10_000,
+      model_id: 'vosk-zh',
+      model_version: '0.22'
+    },
+    events: [
+      {
+        event_id: `ve-batch-${i}-1`,
+        event_type: 'final_transcript',
+        occurred_at_ms: baseMs + i * 10_000 + 1000,
+        final_text: '记住输入'
+      },
+      {
+        event_id: `ve-batch-${i}-2`,
+        event_type: 'user_correction',
+        occurred_at_ms: baseMs + i * 10_000 + 2000,
+        final_text: '记住输入',
+        corrected_text: '机杼输入'
+      },
+      ...(completed ? [{
+        event_id: `ve-batch-${i}-3`,
+        event_type: 'session_completed',
+        occurred_at_ms: baseMs + i * 10_000 + 3000
+      }] : [])
+    ]
+  });
+
+  // Empty and over-limit rejected with 400.
+  assert.equal((await requestJson(baseUrl, '/v1/input/voice-sessions/batch', {
+    method: 'POST',
+    body: JSON.stringify({ sessions: [] })
+  })).status, 400);
+  assert.equal((await requestJson(baseUrl, '/v1/input/voice-sessions/batch', {
+    method: 'POST',
+    body: JSON.stringify({ sessions: Array.from({ length: 51 }, (_, i) => makeBundle(i)) })
+  })).status, 400);
+
+  // Ingest 3 bundles in one transaction (2 completed, 1 active).
+  execLog.length = 0;
+  const bundles = [makeBundle(1), makeBundle(2), makeBundle(3, { completed: false })];
+  const created = await requestJson(baseUrl, '/v1/input/voice-sessions/batch', {
+    method: 'POST',
+    body: JSON.stringify({ sessions: bundles })
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.body.session_ids, ['vs-batch-1', 'vs-batch-2', 'vs-batch-3']);
+  assert.equal(created.body.sessions[0].status, 'completed');
+  assert.equal(created.body.sessions[0].ended_at_ms, baseMs + 13_000);
+  assert.equal(created.body.sessions[1].status, 'completed');
+  assert.equal(created.body.sessions[2].status, 'active');
+  assert.equal(created.body.sessions[2].ended_at_ms, null);
+  assert.deepEqual(execLog, ['BEGIN IMMEDIATE', 'COMMIT']);
+
+  // Idempotent duplicate replay returns HTTP 200.
+  const replay = await requestJson(baseUrl, '/v1/input/voice-sessions/batch', {
+    method: 'POST',
+    body: JSON.stringify({ sessions: [bundles[0]] })
+  });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body.session_ids, ['vs-batch-1']);
+  assert.equal(replay.body.results[0].created, false);
+
+  // Conflicting child event returns HTTP 409 with conflict_id and rolls back new session in same batch.
+  execLog.length = 0;
+  const conflicting = makeBundle(1);
+  conflicting.events[0].final_text = '不同转写';
+  const conflictRes = await requestJson(baseUrl, '/v1/input/voice-sessions/batch', {
+    method: 'POST',
+    body: JSON.stringify({ sessions: [makeBundle(99), conflicting] })
+  });
+  assert.equal(conflictRes.status, 409);
+  assert.equal(conflictRes.body.conflict_id, 've-batch-1-1');
+  assert.deepEqual(execLog, ['BEGIN IMMEDIATE', 'ROLLBACK']);
+  assert.equal((await requestJson(baseUrl, '/v1/input/voice-sessions/vs-batch-99')).status, 404);
+});

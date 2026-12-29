@@ -14,19 +14,20 @@ import android.util.Log;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
@@ -35,6 +36,10 @@ import dev.tanner.jizhu.UploadRetry.Result;
 
 final class JizhuEventReporter extends SQLiteOpenHelper {
     static final int SCHEMA_VERSION = 4;
+    static final int MAX_BATCH_ITEMS = 50;
+    static final int MAX_BATCH_BYTES = 512 * 1024;
+    private static final int MAX_RESPONSE_BODY_BYTES = 1024 * 1024;
+    private static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
     static final String CREATE_EVENTS_TABLE_SQL =
             "CREATE TABLE events(id TEXT PRIMARY KEY, occurred INTEGER NOT NULL, " +
                     "destination TEXT, body TEXT NOT NULL, voice INTEGER NOT NULL DEFAULT 0, english INTEGER NOT NULL DEFAULT 0)";
@@ -110,7 +115,27 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
-    private record PendingEvent(String id, String body, boolean voice) {}
+    record PendingEvent(String id, String body, boolean voice) {}
+
+    interface BatchStore {
+        List<PendingEvent> peekPending(int limit);
+        void markUploaded(List<String> ids);
+        int countPending();
+    }
+
+    static final class BatchFallbackState {
+        private volatile Settings unsupportedSettings;
+
+        boolean isBatchSupported(Settings current) {
+            return current != null && unsupportedSettings != current;
+        }
+
+        void markUnsupported(Settings current) {
+            unsupportedSettings = current;
+        }
+    }
+
+    private final BatchFallbackState batchFallback = new BatchFallbackState();
 
     static final class PendingCounter {
         private final Object dbLock = new Object();
@@ -180,12 +205,28 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
             }
         }
 
+        <T> List<T> peekBatchOrSeedEmpty(Settings settings, Supplier<List<T>> queryBatch) {
+            synchronized (dbLock) {
+                List<T> next = queryBatch.get();
+                if (next == null || next.isEmpty()) {
+                    seed(settings, 0);
+                    return List.of();
+                }
+                return next;
+            }
+        }
+
         int markUploadedAndCount(Settings settings, Runnable markUploaded, IntSupplier fallbackCount) {
+            return markUploadedAndCount(settings, 1, markUploaded, fallbackCount);
+        }
+
+        int markUploadedAndCount(Settings settings, int uploadedCount, Runnable markUploaded, IntSupplier fallbackCount) {
+            int delta = Math.max(0, uploadedCount);
             synchronized (dbLock) {
                 markUploaded.run();
                 synchronized (stateLock) {
                     if (settings != null && bound == settings && count != null) {
-                        count = Math.max(0, count - 1);
+                        count = Math.max(0, count - delta);
                         return count;
                     }
                     if (settings != null && bound != null && bound != settings) {
@@ -907,6 +948,64 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         }
     }
 
+    static List<PendingEvent> selectBatch(List<PendingEvent> candidates, int maxItems, int maxBytes) {
+        if (candidates == null || candidates.isEmpty()) return List.of();
+        boolean voice = candidates.get(0).voice();
+        int itemLimit = Math.max(1, maxItems);
+        int byteLimit = Math.max(1, maxBytes);
+        List<PendingEvent> selected = new ArrayList<>(Math.min(candidates.size(), itemLimit));
+        int totalBytes = 32;
+        for (PendingEvent item : candidates) {
+            if (selected.size() >= itemLimit) break;
+            if (item.voice() != voice) break;
+            int itemBytes = item.body().getBytes(StandardCharsets.UTF_8).length + 1;
+            if (!selected.isEmpty() && totalBytes + itemBytes > byteLimit) break;
+            selected.add(item);
+            totalBytes += itemBytes;
+        }
+        return selected;
+    }
+
+    record DrainStep(boolean empty, boolean aborted, int remaining) {}
+
+    static DrainStep drainBatchStep(Settings current, PendingCounter counter, BatchFallbackState fallbackState,
+                                    BooleanSupplier stillCurrent, BatchStore store)
+            throws IOException, JSONException {
+        boolean useBatch = fallbackState.isBatchSupported(current);
+        int limit = useBatch ? MAX_BATCH_ITEMS : 1;
+        List<PendingEvent> candidates = counter.peekBatchOrSeedEmpty(current, () -> store.peekPending(limit));
+        if (candidates.isEmpty()) {
+            return new DrainStep(true, false, 0);
+        }
+        if (!stillCurrent.getAsBoolean()) {
+            return new DrainStep(false, true, 0);
+        }
+        List<PendingEvent> batch = useBatch
+                ? selectBatch(candidates, MAX_BATCH_ITEMS, MAX_BATCH_BYTES)
+                : List.of(candidates.get(0));
+        List<String> ackedIds;
+        if (useBatch) {
+            if (sendBatch(current, batch)) {
+                ackedIds = new ArrayList<>(batch.size());
+                for (PendingEvent item : batch) ackedIds.add(item.id());
+            } else {
+                fallbackState.markUnsupported(current);
+                if (!sendSingle(current, batch.get(0), stillCurrent)) {
+                    return new DrainStep(false, true, 0);
+                }
+                ackedIds = List.of(batch.get(0).id());
+            }
+        } else {
+            if (!sendSingle(current, batch.get(0), stillCurrent)) {
+                return new DrainStep(false, true, 0);
+            }
+            ackedIds = List.of(batch.get(0).id());
+        }
+        int pending = counter.markUploadedAndCount(current, ackedIds.size(),
+                () -> store.markUploaded(ackedIds), store::countPending);
+        return new DrainStep(false, false, pending);
+    }
+
     private Result sendNext() {
         Settings current = settings;
         if (!current.uploadsEnabled()) {
@@ -916,30 +1015,46 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         String typeClause = pendingTypeClause(current);
         try {
             SQLiteDatabase db = getWritableDatabase();
-            PendingEvent next = pendingCounter.peekOrSeedEmpty(current, () -> {
-                try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
-                        + typeClause + "ORDER BY occurred, rowid LIMIT 1", new String[]{current.address()})) {
-                    if (!cursor.moveToFirst()) return null;
-                    return new PendingEvent(cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0);
-                }
-            });
-            if (next == null) {
+            DrainStep step = drainBatchStep(current, pendingCounter, batchFallback, () -> settings == current,
+                    new BatchStore() {
+                        @Override public List<PendingEvent> peekPending(int limit) {
+                            List<PendingEvent> rows = new ArrayList<>();
+                            try (var cursor = db.rawQuery("SELECT id, body, voice FROM events WHERE destination=? "
+                                    + typeClause + "ORDER BY occurred, rowid LIMIT " + limit,
+                                    new String[]{current.address()})) {
+                                while (cursor.moveToNext()) {
+                                    rows.add(new PendingEvent(
+                                            cursor.getString(0), cursor.getString(1), cursor.getInt(2) != 0));
+                                }
+                            }
+                            return rows;
+                        }
+
+                        @Override public void markUploaded(List<String> ids) {
+                            db.beginTransaction();
+                            try {
+                                try (var stmt = db.compileStatement("UPDATE events SET destination=NULL WHERE id=?")) {
+                                    for (String id : ids) {
+                                        stmt.bindString(1, id);
+                                        stmt.executeUpdateDelete();
+                                    }
+                                }
+                                db.setTransactionSuccessful();
+                            } finally {
+                                db.endTransaction();
+                            }
+                        }
+
+                        @Override public int countPending() {
+                            return JizhuEventReporter.this.countPending(db, current);
+                        }
+                    });
+            if (step.empty()) {
                 updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", 0, SyncStatus.Scope.NONE));
                 return Result.IDLE;
             }
-            if (settings != current) return Result.IDLE;
-            if (next.voice()) {
-                var bundle = new JSONObject(next.body());
-                post(current, "/voice-sessions", bundle.getJSONObject("session"), "session_id");
-                var records = bundle.getJSONArray("events");
-                for (int i = 0; i < records.length(); ++i) {
-                    if (settings != current) return Result.IDLE;
-                    post(current, "/voice-sessions/" + next.id() + "/events", records.getJSONObject(i), "event_id");
-                }
-            } else post(current, "/events", new JSONObject(next.body()), "event_id");
-            int pending = pendingCounter.markUploadedAndCount(current,
-                    () -> db.execSQL("UPDATE events SET destination=NULL WHERE id=?", new Object[]{next.id()}),
-                    () -> countPending(db, current));
+            if (step.aborted()) return Result.IDLE;
+            int pending = step.remaining();
             updateUploadStatus(new SyncStatus(SyncStatus.State.IDLE, 0, "", pending,
                     pending > 0 ? SyncStatus.Scope.UPLOAD : SyncStatus.Scope.NONE));
             return Result.SENT;
@@ -981,29 +1096,109 @@ final class JizhuEventReporter extends SQLiteOpenHelper {
         return connection;
     }
 
-    private static void post(Settings current, String path, JSONObject body, String key)
+    private static boolean drainAndCloseErrorStream(HttpURLConnection connection) {
+        InputStream errorStream = connection.getErrorStream();
+        if (errorStream == null) return true;
+        try (InputStream stream = errorStream) {
+            byte[] buffer = new byte[2048];
+            int total = 0;
+            int read;
+            while ((read = stream.read(buffer)) != -1) {
+                total += read;
+                if (total > MAX_ERROR_BODY_BYTES) return false;
+            }
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static JSONObject postJson(Settings current, String path, byte[] bytes)
             throws IOException, JSONException {
         var connection = connect(current, path);
+        boolean keepAlive = false;
         try {
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             connection.setFixedLengthStreamingMode(bytes.length);
             try (var stream = connection.getOutputStream()) {
                 stream.write(bytes);
             }
             int code = connection.getResponseCode();
-            if (UploadRetry.transientStatus(code)) throw new TransientHttpException(code);
-            if (code != 200 && code != 201) throw new HttpStatusException(code);
-            try (var reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                String result = reader.readLine();
-                if (result == null || !body.getString(key).equals(new JSONObject(result).optString(key))) {
-                    throw new JSONException("Missing acknowledgment");
+            if (UploadRetry.transientStatus(code)) {
+                keepAlive = drainAndCloseErrorStream(connection);
+                throw new TransientHttpException(code);
+            }
+            if (code != 200 && code != 201) {
+                keepAlive = drainAndCloseErrorStream(connection);
+                throw new HttpStatusException(code);
+            }
+            String body;
+            try (InputStream stream = connection.getInputStream()) {
+                body = readBoundedBody(stream, MAX_RESPONSE_BODY_BYTES);
+            }
+            if (body == null) {
+                throw new JSONException("Response body too large");
+            }
+            keepAlive = true;
+            return new JSONObject(body);
+        } finally {
+            if (!keepAlive) connection.disconnect();
+        }
+    }
+
+    static boolean sendSingle(Settings current, PendingEvent event, BooleanSupplier stillCurrent)
+            throws IOException, JSONException {
+        if (!stillCurrent.getAsBoolean()) return false;
+        if (event.voice()) {
+            var bundle = new JSONObject(event.body());
+            post(current, "/voice-sessions", bundle.getJSONObject("session"), "session_id");
+            var records = bundle.getJSONArray("events");
+            for (int i = 0; i < records.length(); ++i) {
+                if (!stillCurrent.getAsBoolean()) return false;
+                post(current, "/voice-sessions/" + event.id() + "/events", records.getJSONObject(i), "event_id");
+            }
+        } else {
+            post(current, "/events", new JSONObject(event.body()), "event_id");
+        }
+        return true;
+    }
+
+    static boolean sendBatch(Settings current, List<PendingEvent> batch)
+            throws IOException, JSONException {
+        if (batch.isEmpty()) return true;
+        boolean voice = batch.get(0).voice();
+        var items = new org.json.JSONArray();
+        for (PendingEvent item : batch) {
+            items.put(new JSONObject(item.body()));
+        }
+        JSONObject payload = new JSONObject().put(voice ? "sessions" : "events", items);
+        String path = voice ? "/voice-sessions/batch" : "/events/batch";
+        String idsKey = voice ? "session_ids" : "event_ids";
+        try {
+            JSONObject response = postJson(current, path, payload.toString().getBytes(StandardCharsets.UTF_8));
+            org.json.JSONArray ackIds = response.optJSONArray(idsKey);
+            if (ackIds == null || ackIds.length() != batch.size()) {
+                throw new JSONException("Missing batch acknowledgment");
+            }
+            for (int i = 0; i < batch.size(); ++i) {
+                if (!batch.get(i).id().equals(ackIds.optString(i))) {
+                    throw new JSONException("Mismatched batch acknowledgment");
                 }
             }
-        } finally {
-            connection.disconnect();
+            return true;
+        } catch (HttpStatusException error) {
+            if (error.code == 404) return false;
+            throw error;
+        }
+    }
+
+    private static void post(Settings current, String path, JSONObject body, String key)
+            throws IOException, JSONException {
+        JSONObject response = postJson(current, path, body.toString().getBytes(StandardCharsets.UTF_8));
+        if (!body.getString(key).equals(response.optString(key))) {
+            throw new JSONException("Missing acknowledgment");
         }
     }
 }

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 新增服务端批量事件写入接口与 Android/Windows 客户端批量同步及 404 兼容回退：服务端 `src/db.js` 与 `src/server.js` 新增 `POST /v1/input/events/batch`（单批 1–50 条输入事件）与 `POST /v1/input/voice-sessions/batch`（单批 1–50 个完整语音会话及子事件），在单个 `BEGIN IMMEDIATE`/`COMMIT` 事务内原子提交并保留既有 `AFTER INSERT` 汇总与选词样本触发器、幂等重复去重（200/201）及按去重设备标识单次调用 `dream.contact()`，超限或空批返回 400、载荷冲突回滚整批并返回 409 与 `conflict_id`，同时保持既有单事件接口不变；Android 端 `JizhuEventReporter` 停止在 `post()` 中无条件调用 `connection.disconnect()` 并完整读尽关闭响应流与错误流以复用 HTTP keep-alive 连接，按每批最多 50 条与 512 KiB 上限批量拉取同类型待传记录并在单个本地 SQLite 事务内批量标记已上传、按实际确认条数递减 `PendingCounter`，遇到旧版服务端 HTTP 404 时缓存当前配置回退并无缝切回单事件接口；Windows 端新增可移植 `windows-voice/batch_sync.h` 并在 `windows-voice/voice_log.cpp` 复用 WinHTTP 连接批量提交最多 50 条（512 KiB 上限）账本记录、每批单次刷写回执文件、在坏行与冲突行处保持连续检查点偏移不越界并支持 HTTP 404 自动回退单事件接口；同步在 `test/db.test.js`、`test/server.test.js`、`SyncHealthTest`、`windows-tsf/test/batch_sync_test.cpp` 与 `windows-voice/verify.mjs` 补充回归测试并更新 `README.md`。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from '../src/db.js';
+import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertInputEventsBatch, insertVoiceEvent, insertVoiceSessionsBatch, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from '../src/db.js';
 
 function createTestDatabase() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-input-'));
@@ -2542,4 +2542,84 @@ test('selectionSamples uses idx_selection_samples_occurred_id without scanning i
     false,
     `expected selectionSamples query plan to avoid temp B-tree, got: ${plan.join(' | ')}`
   );
+});
+
+test('insertInputEventsBatch and insertVoiceSessionsBatch contact each unique device once and keep triggers intact', t => {
+  const { directory, database } = createTestDatabase();
+  t.after(() => {
+    closeDatabase(database);
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const baseMs = Date.parse('2026-12-20T14:00:00.000Z');
+  const contacted = [];
+  const inputResult = insertInputEventsBatch(database, [
+    {
+      event_id: 'db-batch-1',
+      event_type: 'candidate_accepted',
+      device_id: 'dev-a',
+      platform: 'android',
+      occurred_at_ms: baseMs,
+      payload: { input: 'jizhu', candidate: '机杼', kind: 'pinyin', spelling: 'jizhu', ranker_version: 4 }
+    },
+    {
+      event_id: 'db-batch-2',
+      event_type: 'candidate_accepted',
+      device_id: 'dev-a',
+      occurred_at_ms: baseMs + 1000,
+      payload: { input: 'shuru', candidate: '输入', kind: 'pinyin', spelling: 'shuru', ranker_version: 4 }
+    },
+    {
+      event_id: 'db-batch-3',
+      event_type: 'candidate_accepted',
+      device_id: 'd'.repeat(257),
+      platform: 'android',
+      occurred_at_ms: baseMs + 2000,
+      payload: { input: 'ceshi', candidate: '测试', kind: 'pinyin', spelling: 'ceshi', ranker_version: 4 }
+    }
+  ], {
+    nowMs: baseMs + 5000,
+    onDeviceContact: (deviceId, metadata) => contacted.push({ deviceId, metadata })
+  });
+
+  assert.equal(inputResult.created, true);
+  assert.equal(inputResult.created_count, 3);
+  assert.deepEqual(inputResult.event_ids, ['db-batch-1', 'db-batch-2', 'db-batch-3']);
+  assert.deepEqual(contacted, [{ deviceId: 'dev-a', metadata: { platform: 'android', display_name: undefined } }]);
+
+  const voiceContacts = [];
+  const voiceResult = insertVoiceSessionsBatch(database, [
+    {
+      session: {
+        session_id: 'db-vs-1',
+        device_id: 'dev-v',
+        platform: 'windows',
+        started_at_ms: baseMs
+      },
+      events: [
+        { event_id: 'db-ve-1', event_type: 'final_transcript', occurred_at_ms: baseMs + 500, final_text: '你好' },
+        { event_id: 'db-ve-2', event_type: 'session_completed', occurred_at_ms: baseMs + 1000 }
+      ]
+    },
+    {
+      session: {
+        session_id: 'db-vs-2',
+        device_id: 'dev-v',
+        platform: 'windows',
+        started_at_ms: baseMs + 2000
+      },
+      events: [
+        { event_id: 'db-ve-3', event_type: 'session_completed', occurred_at_ms: baseMs + 3000 }
+      ]
+    }
+  ], {
+    nowMs: baseMs + 5000,
+    onDeviceContact: (deviceId, metadata) => voiceContacts.push({ deviceId, metadata })
+  });
+
+  assert.equal(voiceResult.created, true);
+  assert.deepEqual(voiceResult.session_ids, ['db-vs-1', 'db-vs-2']);
+  assert.equal(voiceResult.sessions[0].status, 'completed');
+  assert.equal(voiceResult.sessions[1].status, 'completed');
+  assert.deepEqual(voiceContacts, [{ deviceId: 'dev-v', metadata: { platform: 'windows', display_name: undefined } }]);
 });
