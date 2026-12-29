@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复共享核心 `Composer::suggestEnglish()` 在英文模式下漏推 2 字母漏撇号英文缩约词（`im`/`Im`/`IM` → `i'm`/`I'm`/`I'M`、`id`/`Id`/`ID` → `i'd`/`I'd`/`I'D`）的问题：将步骤 1b 漏撇号缩约词查找的长度守卫由 `lower.size() >= 3` 下调至 `lower.size() >= 2`（保持步骤 3 与步骤 5 通用纠错仍为 `>= 3`，不改动词表生成与混输路径），并在 `input-core/test/composer_test.cpp` 补充大小写、候选顺序、选词、`noLearning` 与对照组单元测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
