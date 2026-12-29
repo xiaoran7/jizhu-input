@@ -35,6 +35,13 @@ struct FakeRimeState {
     std::string probeInput;
     std::unordered_map<std::string, ProbeTranslation> probeTranslations;
     RimeCandidate probeCandidate{};
+    size_t probeLookupCount = 0;
+    std::unordered_map<std::string, size_t> probeLookupCounts;
+    bool failProbeCreateSession = false;
+    bool failProbeSelectSchema = false;
+    bool failProbeSetInput = false;
+    bool failProbeGetContext = false;
+    bool failPrivateSchemaSelect = false;
 
     void resetComposition() {
         input.clear();
@@ -58,6 +65,7 @@ RimeSessionId fakeCreateSession() {
         g_state->mainIssued = true;
         return g_state->mainSession;
     }
+    if (g_state->failProbeCreateSession) return 0;
     return g_state->nextSession++;
 }
 
@@ -72,7 +80,12 @@ Bool fakeGetCurrentSchema(RimeSessionId, char* schemaId, size_t bufferSize) {
 
 Bool fakeSelectSchema(RimeSessionId session, const char* schemaId) {
     if (!g_state || !schemaId) return False;
-    if (session == g_state->mainSession) g_state->schema = schemaId;
+    if (session == g_state->mainSession) {
+        if (g_state->failPrivateSchemaSelect && std::strcmp(schemaId, "jizhu_private") == 0) return False;
+        g_state->schema = schemaId;
+        return True;
+    }
+    if (g_state->failProbeSelectSchema) return False;
     return True;
 }
 
@@ -171,7 +184,7 @@ void fakeCandidateListEnd(RimeCandidateListIterator* it) {
 }
 
 Bool fakeSetInput(RimeSessionId session, const char* input) {
-    if (!g_state || !input || session == g_state->mainSession) return False;
+    if (!g_state || !input || session == g_state->mainSession || g_state->failProbeSetInput) return False;
     g_state->probeInput = input;
     return True;
 }
@@ -179,6 +192,9 @@ Bool fakeSetInput(RimeSessionId session, const char* input) {
 Bool fakeGetContext(RimeSessionId session, RimeContext* ctx) {
     if (!g_state || !ctx) return False;
     if (session != g_state->mainSession) {
+        ++g_state->probeLookupCount;
+        ++g_state->probeLookupCounts[g_state->probeInput];
+        if (g_state->failProbeGetContext) return False;
         ctx->composition.sel_start = 0;
         ctx->composition.cursor_pos = 0;
         ctx->composition.length = 0;
@@ -854,6 +870,260 @@ void testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect() {
     }
 }
 
+void testProbeCacheHitsOnUnchangedPrefixesAndEmptyResults() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"woxiangyong", {"wo xiang yong", "我想用"}},
+        {"de", {"de", "的"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    typeString(composer, "woxiangyonggit");
+    assert(composer.view().candidates[0] == "我想用git");
+    assert(state.probeLookupCounts["woxiangyong"] == 1);
+
+    // Extending the English suffix must reuse the cached left-prefix translation.
+    typeString(composer, "hub");
+    assert(composer.view().candidates[0] == "我想用github");
+    assert(state.probeLookupCounts["woxiangyong"] == 1);
+
+    // Appending a 2-char untranslated suffix embeds "github", reusing cached "woxiangyong" and caching empty "dx".
+    typeString(composer, "dx");
+    assert(state.probeLookupCounts["woxiangyong"] == 1);
+    assert(state.probeLookupCounts["dx"] == 1);  // Empty result probed once and cached.
+
+    // Backspacing 'x' and typing 'x' again must hit cache for empty "dx" without re-probing.
+    assert(composer.key(0xff08));
+    typeString(composer, "x");
+    assert(state.probeLookupCounts["woxiangyong"] == 1);
+    assert(state.probeLookupCounts["dx"] == 1);
+
+    // Replacing 'x' with 'e' probes "de" once and produces the mixed candidate.
+    assert(composer.key(0xff08));
+    typeString(composer, "e");
+    assert(composer.view().candidates[0] == "我想用github的");
+    assert(state.probeLookupCounts["woxiangyong"] == 1);
+    assert(state.probeLookupCounts["de"] == 1);
+
+    // Backspacing 'e' and retyping 'e' must hit cache for "de" as well.
+    assert(composer.key(0xff08));
+    typeString(composer, "e");
+    assert(composer.view().candidates[0] == "我想用github的");
+    assert(state.probeLookupCounts["woxiangyong"] == 1);
+    assert(state.probeLookupCounts["de"] == 1);
+}
+
+void testProbeCacheInvalidationLifecycle() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"wode", {"wo de", "我的"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    // 1. Commit via select() clears the probe cache for the next composition.
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "我的API");
+    assert(state.probeLookupCounts["wode"] == 1);
+    assert(composer.select(0));
+    assert(composer.takeCommit() == "我的API");
+
+    state.probeTranslations["wode"] = {"wo de", "我得"};
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "我得API");
+    assert(state.probeLookupCounts["wode"] == 2);
+
+    // 2. Explicit clear() invalidates cached entries.
+    state.probeTranslations["wode"] = {"wo de", "我的"};
+    composer.clear();
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "我的API");
+    assert(state.probeLookupCounts["wode"] == 3);
+
+    // 3. Backspacing raw_ to empty invalidates cached entries via refresh().
+    state.probeTranslations["wode"] = {"wo de", "退格"};
+    for (size_t i = 0; i < 7; ++i) {
+        assert(composer.key(0xff08));
+    }
+    assert(composer.view().input.empty());
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "退格API");
+    assert(state.probeLookupCounts["wode"] == 4);
+
+    // 4. setNoLearning() clears cache and destroys the probe session across schema switches.
+    state.probeTranslations["wode"] = {"wo de", "无痕"};
+    assert(composer.setNoLearning(true));
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "无痕API");
+    assert(state.probeLookupCounts["wode"] == 5);
+
+    state.probeTranslations["wode"] = {"wo de", "常规"};
+    assert(composer.setNoLearning(false));
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "常规API");
+    assert(state.probeLookupCounts["wode"] == 6);
+
+    // 5. setEnglishMode() clears cache when toggling modes.
+    composer.clear();
+    assert(composer.setEnglishMode(true));
+    assert(composer.setEnglishMode(false));
+    state.probeTranslations["wode"] = {"wo de", "切语"};
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "切语API");
+    assert(state.probeLookupCounts["wode"] == 7);
+}
+
+void testProbeErrorsAndBlockedSessionNotCached() {
+    auto verifyTransientFailure = [](auto setFail) {
+        FakeRimeState state;
+        state.preedit = "x";
+        state.probeTranslations = {
+            {"wode", {"wo de", "我的"}},
+        };
+        setFail(state, true);
+        g_state = &state;
+
+        RimeApi api = makeFakeApi();
+        jizhu::Spellings spellings;
+        jizhu::Composer composer(&api, spellings);
+        assert(composer.ready());
+
+        typeString(composer, "wodeAPI");
+        assert(composer.view().candidates[0] == "wodeAPI");
+
+        // Recovering from the transient probe failure must re-probe and succeed within the same composition.
+        setFail(state, false);
+        assert(composer.key(0xff08));
+        assert(composer.key('I'));
+        assert(composer.view().candidates[0] == "我的API");
+    };
+
+    verifyTransientFailure([](FakeRimeState& s, bool fail) { s.failProbeCreateSession = fail; });
+    verifyTransientFailure([](FakeRimeState& s, bool fail) { s.failProbeSelectSchema = fail; });
+    verifyTransientFailure([](FakeRimeState& s, bool fail) { s.failProbeSetInput = fail; });
+    verifyTransientFailure([](FakeRimeState& s, bool fail) { s.failProbeGetContext = fail; });
+
+    // Blocked session (failed jizhu_private schema switch) must neither probe nor poison cache.
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {{"wode", {"wo de", "我的"}}};
+    state.failPrivateSchemaSelect = true;
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    assert(!composer.setNoLearning(true));
+    assert(!composer.key('w'));
+    assert(state.probeLookupCount == 0);
+
+    // Recovering to normal schema restores probing cleanly.
+    assert(composer.setNoLearning(false));
+    typeString(composer, "wodeAPI");
+    assert(composer.view().candidates[0] == "我的API");
+    assert(state.probeLookupCounts["wode"] == 1);
+}
+
+void testMixedGuardsAndEmbeddedPrefilterParity() {
+    // 1. Pure-Chinese fullPinyin inputs with raw_ == lower short-circuit prefix/suffix and embedded scans.
+    {
+        FakeRimeState state;
+        state.preedit = "wo de o pen ai de";  // Every syllable has a vowel => fullPinyin == true.
+        state.candidates = {"我的欧喷爱的", "备选"};
+        state.probeTranslations = {
+            {"wode", {"wo de", "我的"}},
+            {"de", {"de", "的"}},
+        };
+        g_state = &state;
+
+        RimeApi api = makeFakeApi();
+        jizhu::Spellings spellings;
+        jizhu::Composer composer(&api, spellings);
+        assert(composer.ready());
+
+        typeString(composer, "wodeopenaide");
+        assert(composer.view().candidates[0] == "我的欧喷爱的");
+        assert(state.probeLookupCount == 0);
+
+        // Same fullPinyin preedit but with uppercase letters ("wodeOpenAIde") must NOT short-circuit embedded scan.
+        composer.clear();
+        typeString(composer, "wodeOpenAIde");
+        assert(composer.view().candidates[0] == "我的OpenAI的");
+        assert(state.probeLookupCounts["wode"] == 1);
+        assert(state.probeLookupCounts["de"] == 1);
+    }
+
+    // 2. Prefix/suffix cheap guards: short affixes, adaptiveWords, and consonant-doubled -ing.
+    {
+        FakeRimeState state;
+        state.preedit = "x";
+        state.probeTranslations = {
+            {"nihao", {"ni hao", "你好"}},
+            {"ting", {"ting", "听"}},
+            {"de", {"de", "的"}},
+        };
+        g_state = &state;
+
+        RimeApi api = makeFakeApi();
+        jizhu::Spellings spellings;
+        jizhu::Composer composer(&api, spellings);
+        assert(composer.ready());
+
+        // Short plain prefix (n == 2 < 3) is guarded; uppercase non-plain "OKnihao" still matches.
+        typeString(composer, "oknihao");
+        assert(composer.view().candidates[0] == "oknihao");
+        assert(state.probeLookupCount == 0);
+
+        composer.clear();
+        typeString(composer, "OKnihao");
+        assert(composer.view().candidates[0] == "OK你好");
+
+        // Short plain suffix (lower.size() - n == 2 < 3) is guarded; mixed-case "GitHubde" still matches.
+        composer.clear();
+        state.probeLookupCount = 0;
+        state.probeLookupCounts.clear();
+        typeString(composer, "githubde");
+        assert(composer.view().candidates[0] == "githubde");
+        assert(state.probeLookupCounts["de"] == 0);
+
+        composer.clear();
+        typeString(composer, "GitHubde");
+        assert(composer.view().candidates[0] == "GitHub的");
+
+        // adaptiveWords ("you", "can") are guarded when plain, allowed when uppercase.
+        composer.clear();
+        state.probeLookupCount = 0;
+        typeString(composer, "younihao");
+        assert(composer.view().candidates[0] == "younihao");
+        assert(state.probeLookupCount == 0);
+
+        composer.clear();
+        typeString(composer, "YOUnihao");
+        assert(composer.view().candidates[0] == "YOU你好");
+
+        // Consonant-doubled -ing ("chat" + "ting") is guarded when plain, zero probes on "ting".
+        composer.clear();
+        state.probeLookupCount = 0;
+        state.probeLookupCounts.clear();
+        typeString(composer, "chatting");
+        assert(composer.view().candidates[0] == "chatting");
+        assert(state.probeLookupCounts["ting"] == 0);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -871,6 +1141,10 @@ int main() {
     testMixedUppercaseControlsRemainLiteral();
     testMixedCuratedBrandWords();
     testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
+    testProbeCacheHitsOnUnchangedPrefixesAndEmptyResults();
+    testProbeCacheInvalidationLifecycle();
+    testProbeErrorsAndBlockedSessionNotCached();
+    testMixedGuardsAndEmbeddedPrefilterParity();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }

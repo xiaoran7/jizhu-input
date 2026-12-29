@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 共享核心 `Composer`（`input-core/composer.h`）新增单次组词级 Rime 探测翻译缓存与混输扫描前置守卫，降低每次中文按键的冗余探测与词表扫描开销：`Composer::translate()` 在非阻断状态下按编码缓存探测结果（同时缓存空与非空结果，跳过 `sessionBlocked()` 及 `create_session`/`select_schema`/`set_input`/`get_context` 失败分支），并在 `clear()`、`setNoLearning()`、`setEnglishMode()` 与 `refresh()` 中 `raw_` 变空时清空缓存；`Composer::mixed()` 将前后缀循环中 `plain` 的 `fullPinyin`、长度下限（`n < 3` 或 `lower.size() - n < 3`）与双写辅音 `-ing` 等低成本守卫前移至 `english()`/`adaptiveWords` 二分查找之前，并在 `embeddedEnglishWords` 扫描中对 `fullPinyin && raw_ == lower` 执行 O(1) 短路、其余情况基于可搜索区间的 26 位首字母掩码与长度上限预过滤，严格保持原有遍历顺序与中英文混输候选输出完全一致；同步在 `input-core/test/composer_test.cpp` 扩展 `FakeRimeState` 探测计数与故障注入并补充缓存命中、失效、失败不缓存与混输/纯中文等价性单元测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

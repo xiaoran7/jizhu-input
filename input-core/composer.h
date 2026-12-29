@@ -2,6 +2,8 @@
 
 #include <rime_api.h>
 #include "prediction.h"
+#include <cstdint>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -72,6 +74,7 @@ public:
         if (!raw_.empty()) return false;
         englishMode_ = enabled;
         englishContext_ = false;
+        probeCache_.clear();
         return true;
     }
 
@@ -94,6 +97,7 @@ public:
         if (!session_) return false;
         if (noLearning_ == enabled && (!enabled || !privateUnavailable_)) return true;
         clear();
+        probeCache_.clear();
         if (probe_) {
             api_->destroy_session(probe_);
             probe_ = 0;
@@ -204,6 +208,7 @@ public:
         caret_ = 0;
         pending_.clear();
         selection_ = {};
+        probeCache_.clear();
         refresh();
     }
 
@@ -250,6 +255,7 @@ private:
     std::string raw_, preedit_, pending_;
     const Spellings& spellings_;
     RimeSessionId probe_ = 0;
+    std::unordered_map<std::string, std::string> probeCache_;
     size_t caret_ = 0;
     size_t segmentCaret_ = 0;
     size_t segmentStart_ = 0;
@@ -439,6 +445,7 @@ private:
     // Use a second session for lookups so probing never confirms or edits the live composition.
     std::string translate(const std::string& code) {
         if (sessionBlocked()) return {};
+        if (auto cached = probeCache_.find(code); cached != probeCache_.end()) return cached->second;
         if (!probe_) {
             probe_ = api_->create_session();
             if (probe_ && !api_->select_schema(probe_, activeSchema())) {
@@ -455,6 +462,7 @@ private:
             ctx.commit_text_preview && std::string_view(ctx.commit_text_preview) == ctx.menu.candidates[0].text)
             text = ctx.menu.candidates[0].text;
         api_->free_context(&ctx);
+        probeCache_.emplace(code, text);
         return text;
     }
 
@@ -469,29 +477,39 @@ private:
         };
         for (size_t n = lower.size() - 1; n >= 2; --n) {
             for (bool front : {true, false}) {
-                size_t offset = front ? 0 : lower.size() - n;
-                auto token = lower.substr(offset, n);
-                if (!english(token)) continue;
-                auto other = front ? lower.substr(n) : lower.substr(0, offset);
-                if (english(other)) continue;
-                auto word = std::string_view(raw_).substr(offset, n);
+                const size_t offset = front ? 0 : lower.size() - n;
+                const auto token = lower.substr(offset, n);
+                const auto word = std::string_view(raw_).substr(offset, n);
                 const bool plain = word == token || (front && word.substr(1) == token.substr(1));
                 // Guard lowercase and TitleCase prefix matches against full-syllable pinyin,
-                // short affixes, adaptiveWords, and consonant-doubled -ing suffixes.
+                // short affixes, consonant-doubled -ing suffixes, and adaptiveWords.
                 if (plain) {
-                    if (fullPinyin || n < 3 || lower.size() - n < 3 ||
-                        containsSorted(adaptiveWords, token)) continue;
+                    if (fullPinyin || n < 3 || lower.size() - n < 3) continue;
                     if (front && lower.size() - n == 4 &&
                         std::string_view("aeiou").find(token.back()) == std::string_view::npos &&
                         lower[n] == token.back() && lower.substr(n + 1) == "ing") continue;
                 }
+                if (!english(token)) continue;
+                if (plain && containsSorted(adaptiveWords, token)) continue;
+                const auto other = front ? lower.substr(n) : lower.substr(0, offset);
+                if (english(other)) continue;
                 auto result = join(offset, n);
                 if (!result.empty()) return result;
             }
         }
-        if (lower.size() >= 8) {
+        if (lower.size() >= 8 && !(fullPinyin && raw_ == lower)) {
+            const size_t maxWordLen = lower.size() - 4;
+            std::uint32_t firstCharMask = 0;
+            for (size_t i = 2; i + 2 < lower.size(); ++i) {
+                const char c = lower[i];
+                if (c >= 'a' && c <= 'z') firstCharMask |= std::uint32_t{1} << (c - 'a');
+            }
             for (auto word : embeddedEnglishWords) {
-                auto pos = lower.find(word, 2);
+                if (word.empty() || word.size() > maxWordLen) continue;
+                const char first = word.front();
+                if (first >= 'a' && first <= 'z' &&
+                    (firstCharMask & (std::uint32_t{1} << (first - 'a'))) == 0) continue;
+                const auto pos = lower.find(word, 2);
                 if (pos == std::string::npos || pos + word.size() + 2 > lower.size()) continue;
                 if (fullPinyin && std::string_view(raw_).substr(pos, word.size()) == word) continue;
                 auto result = join(pos, word.size());
@@ -566,7 +584,10 @@ private:
             api_->set_caret_pos(session_, raw_.size());
         }
         if (!segmentStart_ || caret_ == raw_.size()) readPreedit();
-        if (raw_.empty()) return;
+        if (raw_.empty()) {
+            probeCache_.clear();
+            return;
+        }
         fill();
         if (segmentStart_) return;
 
