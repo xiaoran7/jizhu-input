@@ -217,14 +217,29 @@ public:
         keystrokes_ = keystrokes;
         editor->focused = [this, thread_manager] {
             selection_fresh_ = false;
-            if (!context_ || GetFocus() != field_ || !jizhu::focusedContext(thread_manager, context_)) return false;
-            if (dictation_ && dictation_->active()) return true;
-            HRESULT result = edit(context_, TF_ES_READ, [this](TfEditCookie cookie) {
-                return check_selection(cookie, &editor_->caret, &editor_->screen, &editor_->caret_clipped) ? S_OK : S_FALSE;
+            const bool dictating = dictation_ && dictation_->active();
+            const bool context_focused =
+                context_ && GetFocus() == field_ && jizhu::focusedContext(thread_manager, context_) &&
+                (!dictating || dictation_->focused());
+            if (!context_focused) return false;
+            const HRESULT result = edit(context_, TF_ES_READ, [this, dictating](TfEditCookie cookie) {
+                const bool ok =
+                    dictating
+                        ? input_allowed(context_, cookie, &editor_->caret, nullptr, &editor_->screen,
+                                        &editor_->caret_clipped)
+                        : check_selection(cookie, &editor_->caret, &editor_->screen, &editor_->caret_clipped);
+                return ok ? S_OK : S_FALSE;
             });
-            selection_fresh_ = result == S_OK;
+            const auto outcome = jizhu::resolveFocusPollOutcome(
+                dictating ? jizhu::FocusPollMode::dictation : jizhu::FocusPollMode::selection,
+                context_focused, edit_session_status(result));
+            selection_fresh_ = outcome.selectionFresh;
             // The host may already hold a lock during a layout notification.
-            return result == S_OK || result == TF_E_SYNCHRONOUS;
+            return outcome.focused;
+        };
+        editor->blur = [this] {
+            if (dictation_ && dictation_->active()) dictation_->cancel();
+            else if (editor_) editor_->reset();
         };
         editor->click = [this](WPARAM key) {
             popup_action(context_, key);

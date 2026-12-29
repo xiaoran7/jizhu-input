@@ -643,6 +643,49 @@ void testMapDictationEditKeyCapsLockAndFallback() {
     assert(mapDictationEditKey(kOem7, true, false, false, false).empty());
 }
 
+void testFocusPollOutcomeForDictationAndSelection() {
+    using jizhu::EditSessionStatus;
+    using jizhu::FocusPollMode;
+    using jizhu::FocusPollOutcome;
+    using jizhu::resolveFocusPollOutcome;
+
+    // Dictation mode refreshes caret/screen on S_OK without marking selectionFresh.
+    assert((resolveFocusPollOutcome(FocusPollMode::dictation, true, EditSessionStatus::ok) ==
+            FocusPollOutcome{true, false}));
+
+    // Temporary TF_E_SYNCHRONOUS lock during dictation does not report focus loss.
+    assert((resolveFocusPollOutcome(FocusPollMode::dictation, true, EditSessionStatus::synchronous_lock) ==
+            FocusPollOutcome{true, false}));
+
+    // Disallowed input scope (S_FALSE) or edit-session failure reports focus loss to cancel dictation.
+    assert((resolveFocusPollOutcome(FocusPollMode::dictation, true, EditSessionStatus::failed) ==
+            FocusPollOutcome{false, false}));
+
+    // Unfocused context always reports focus loss regardless of edit session status.
+    assert((resolveFocusPollOutcome(FocusPollMode::dictation, false, EditSessionStatus::ok) ==
+            FocusPollOutcome{false, false}));
+    assert((resolveFocusPollOutcome(FocusPollMode::dictation, false, EditSessionStatus::synchronous_lock) ==
+            FocusPollOutcome{false, false}));
+
+    // Normal selection mode marks selectionFresh only on S_OK, tolerates TF_E_SYNCHRONOUS, and fails on S_FALSE.
+    assert((resolveFocusPollOutcome(FocusPollMode::selection, true, EditSessionStatus::ok) ==
+            FocusPollOutcome{true, true}));
+    assert((resolveFocusPollOutcome(FocusPollMode::selection, true, EditSessionStatus::synchronous_lock) ==
+            FocusPollOutcome{true, false}));
+    assert((resolveFocusPollOutcome(FocusPollMode::selection, true, EditSessionStatus::failed) ==
+            FocusPollOutcome{false, false}));
+    assert((resolveFocusPollOutcome(FocusPollMode::selection, false, EditSessionStatus::ok) ==
+            FocusPollOutcome{false, false}));
+
+    // Every visible dictation phase produces non-empty status or valid caret, so popup stays tracked.
+    for (jizhu::DictationPhase phase : {jizhu::DictationPhase::loading, jizhu::DictationPhase::recording,
+                                        jizhu::DictationPhase::stopping, jizhu::DictationPhase::editing}) {
+        const auto view = jizhu::buildDictationDisplay(phase, L"测试草稿", 4, false);
+        assert(view.visible);
+        assert(!view.status.empty() || view.caret != std::wstring::npos);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -656,6 +699,7 @@ int main() {
     testModifierKeydownQuotePreservation();
     testSynchronousLockToleranceInDictationHandlers();
     testMapDictationEditKeyCapsLockAndFallback();
+    testFocusPollOutcomeForDictationAndSelection();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }

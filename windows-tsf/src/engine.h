@@ -80,6 +80,7 @@ public:
     }
     std::function<void(WPARAM)> click;
     std::function<bool()> focused;
+    std::function<void()> blur;
     RECT caret{};
     bool caret_clipped = false;
     RECT screen{};
@@ -91,7 +92,7 @@ public:
     bool idle() const;
     HWND popup() const { return popup_; }
     void display(const std::wstring& status = {}, const std::wstring& hint = {},
-                 std::size_t caret = std::wstring::npos);
+                 std::size_t caret = std::wstring::npos, bool transient = false);
 
 private:
     std::string punctuation(WPARAM key, bool chinese) const;
@@ -119,6 +120,8 @@ private:
     int wheel_ = 0;
     std::wstring status_, hint_;
     std::size_t status_caret_ = std::wstring::npos;
+    bool track_focus_ = false;
+    void loseFocus();
     void draw(bool raise = true);
     void refreshTheme();
     PopupTheme theme_ = lightPopupTheme();

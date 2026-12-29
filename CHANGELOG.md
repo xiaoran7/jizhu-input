@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Windows TSF 语音听写期间移动、缩放或滚动宿主窗口时听写弹窗停留在初始坐标的问题：在 `windows-tsf/src/popup_layout.h` 新增可移植 `PopupGeometry`、`shouldTrackPopupFocus`、`FocusTickAction` 与 `resolveFocusTickAction`，在 `windows-tsf/src/dictation_state.h` 新增 `FocusPollMode`、`FocusPollOutcome` 与 `resolveFocusPollOutcome`；在 `windows-tsf/src/engine.h` 与 `windows-tsf/src/popup.cpp` 区分 950 ms 瞬态语言切换横幅（`transient = true`）与持久听写卡片，使 `Editor::display` 在所有可见听写阶段（`loading`、`recording`、`stopping`、`editing`、`error`）均启动 150 ms `focusTimer`，并在 `Editor::popupMessage` 检测到 `caret`、`caret_clipped` 或 `screen` 变化时直接调用 `editor->draw()` 原地重绘而不清空 `status_`、`hint_` 或 `status_caret_`，失焦或受限作用域时经 `Editor::blur` 干净取消听写；在 `windows-tsf/src/jizhu_tsf.cpp` 移除 `editor->focused` 的听写早返回，改在 `TF_ES_READ` 编辑会话中调用 `input_allowed` 刷新 `caret`/`screen`/`caret_clipped`（避免改稿期内联拼音组词触发选区不匹配），并将 `TF_E_SYNCHRONOUS` 视为短暂文档锁留待下一次定时重试；同步在 `windows-tsf/test/popup_layout_test.cpp`、`windows-tsf/test/dictation_state_test.cpp` 与 `windows-tsf/test/composer_test.cpp` 补充回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
