@@ -502,6 +502,13 @@ private:
             }
             dictation_->cancel();
         }
+        if (key == VK_ESCAPE &&
+            jizhu::shouldEatEscapeForSaveAlert(ctrl, other_modifier, editor_->composing(),
+                                               dictation_ && dictation_->showingSaveAlert())) {
+            if (!test) dictation_->dismissSaveAlert();
+            *eaten = TRUE;
+            return S_OK;
+        }
         if (is_passthrough_key(key)) return S_OK;
         if (ctrl || other_modifier) {
             static_assert(jizhu::isCtrlOrAltVirtualKey(VK_CONTROL) &&

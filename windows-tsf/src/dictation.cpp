@@ -94,6 +94,10 @@ Dictation::Dictation(Editor& editor, ITfThreadMgr* manager) : editor_(editor), m
 
 Dictation::~Dictation() {
     cancel();
+    savingSession_ = 0;
+    pendingSaveAlert_.clear();
+    shownSaveAlert_.clear();
+    stopPolling();
     if (commands_) send("shutdown\n");
     closeWorker();
     manager_->Release();
@@ -130,9 +134,11 @@ bool Dictation::startSession() {
             reusedWorker_ = true;
             return true;
         }
-        closeWorker();
+        if (savingSession_ != 0) queueSaveAlert(L"文字已上屏，未收到本机保存回执", true);
+        else closeWorker();
     } else if (commands_ || replies_ || worker_) {
-        closeWorker();
+        if (savingSession_ != 0) queueSaveAlert(L"文字已上屏，未收到本机保存回执", true);
+        else closeWorker();
     }
     reusedWorker_ = false;
     if (!launch()) return false;
@@ -167,13 +173,85 @@ bool focusedContext(ITfThreadMgr* manager, ITfContext* context) {
     return match;
 }
 
+void Dictation::clearForegroundState() {
+    context_ = nullptr;
+    field_ = nullptr;
+    session_ = 0;
+    phase_ = Phase::loading;
+    reusedWorker_ = false;
+    draft_.clear();
+    cursor_ = 0;
+    hostQuotes_ = {};
+    committed_ = false;
+    retry_ = false;
+    errorAction_ = voice::ErrorAction::dismiss;
+}
+
+bool Dictation::ensurePolling() {
+    auto window = editor_.popup();
+    if (!window) return false;
+    if (pollWindow_ != window) {
+        stopPolling();
+        if (!SetWindowSubclass(window, onMessage, kTimer, reinterpret_cast<DWORD_PTR>(this))) return false;
+        pollWindow_ = window;
+    }
+    if (!SetTimer(pollWindow_, kTimer, 60, nullptr)) {
+        stopPolling();
+        return false;
+    }
+    return true;
+}
+
+void Dictation::stopPolling() {
+    if (!pollWindow_) return;
+    KillTimer(pollWindow_, kTimer);
+    RemoveWindowSubclass(pollWindow_, onMessage, kTimer);
+    pollWindow_ = nullptr;
+}
+
+void Dictation::updatePolling() {
+    if (!shouldKeepDictationPolling(active(), savingSession_, !pendingSaveAlert_.empty())) {
+        stopPolling();
+    }
+}
+
+bool Dictation::showingSaveAlert() const {
+    return !shownSaveAlert_.empty() && !active() && !editor_.composing() &&
+           editor_.status() == shownSaveAlert_;
+}
+
+void Dictation::dismissSaveAlert() {
+    const bool visible = showingSaveAlert();
+    shownSaveAlert_.clear();
+    if (visible) editor_.display();
+}
+
+void Dictation::queueSaveAlert(const wchar_t* text, bool closeWorkerPipes) {
+    if (closeWorkerPipes) closeWorker();
+    savingSession_ = 0;
+    pendingSaveAlert_ = text;
+    flushSaveAlert();
+    updatePolling();
+}
+
+void Dictation::flushSaveAlert() {
+    if (pendingSaveAlert_.empty()) return;
+    const bool editorFocused = !editor_.focused || editor_.focused();
+    if (!canShowBackgroundSaveAlert(active(), editor_.idle(), editorFocused)) return;
+    shownSaveAlert_ = std::move(pendingSaveAlert_);
+    pendingSaveAlert_.clear();
+    editor_.display(shownSaveAlert_, voice::errorHint(voice::ErrorAction::dismiss));
+}
+
 bool Dictation::start(ITfContext* context) {
-    if (phase_ == Phase::saving || phase_ == Phase::error) finishUtterance(false);
+    if (active() && (phase_ == Phase::saving || phase_ == Phase::error)) finishUtterance(false);
     if (active()) return true;
+    dismissSaveAlert();
     context_ = context;
     field_ = GetFocus();
     if (!focused()) {
         context_ = nullptr;
+        field_ = nullptr;
         return false;
     }
     phase_ = Phase::loading;
@@ -183,8 +261,7 @@ bool Dictation::start(ITfContext* context) {
     hostQuotes_ = {doubleOpen, singleOpen};
     display();
     auto window = editor_.popup();
-    if (!IsWindowVisible(window) || !SetWindowSubclass(window, onMessage, kTimer, reinterpret_cast<DWORD_PTR>(this)) ||
-        !SetTimer(window, kTimer, 60, nullptr)) {
+    if (!IsWindowVisible(window) || !ensurePolling()) {
         finishUtterance(false);
         return false;
     }
@@ -199,27 +276,20 @@ void Dictation::finishUtterance(bool notifyWorker) {
     const Phase previousPhase = phase_;
     const bool wasCommitted = committed_;
     const QuoteParity previousHostQuotes = hostQuotes_;
-    context_ = nullptr;
-    session_ = 0;
-    reusedWorker_ = false;
-    committed_ = false;
-    hostQuotes_ = {};
-    if (auto window = editor_.popup()) {
-        KillTimer(window, kTimer);
-        RemoveWindowSubclass(window, onMessage, kTimer);
-    }
+    clearForegroundState();
     if (notifyWorker && commands_ && activeSession != 0 &&
         previousPhase != Phase::saving && previousPhase != Phase::error) {
-        if (!send("cancel " + std::to_string(activeSession) + "\n")) closeWorker();
+        if (!send("cancel " + std::to_string(activeSession) + "\n")) {
+            if (savingSession_ != 0) queueSaveAlert(L"文字已上屏，未收到本机保存回执", true);
+            else closeWorker();
+        }
     }
-    draft_.clear();
-    cursor_ = 0;
-    retry_ = false;
-    errorAction_ = voice::ErrorAction::dismiss;
     if (!wasCommitted) {
         editor_.setQuoteParity(previousHostQuotes.double_open, previousHostQuotes.single_open);
     }
     editor_.reset(0, true);
+    flushSaveAlert();
+    updatePolling();
 }
 
 void Dictation::cancel() {
@@ -227,9 +297,14 @@ void Dictation::cancel() {
 }
 
 LRESULT CALLBACK Dictation::onMessage(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    auto* self = reinterpret_cast<Dictation*>(data);
     if (msg == WM_TIMER && w == kTimer) {
-        reinterpret_cast<Dictation*>(data)->poll();
+        self->poll();
         return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        if (self->pollWindow_ == window) self->pollWindow_ = nullptr;
+        RemoveWindowSubclass(window, onMessage, kTimer);
     }
     return DefSubclassProc(window, msg, w, l);
 }
@@ -250,24 +325,41 @@ void Dictation::error(const wchar_t* text, bool closeWorkerPipes, voice::ErrorAc
 }
 
 void Dictation::poll() {
-    if (!focused()) {
+    if (active() && !focused()) {
         cancel();
+    }
+    if (!active() && !pendingSaveAlert_.empty()) {
+        flushSaveAlert();
+    }
+    if (!shouldKeepDictationPolling(active(), savingSession_, !pendingSaveAlert_.empty())) {
+        stopPolling();
         return;
     }
-    if (phase_ == Phase::error || !replies_) return;
+    const bool pollForeground = active() && phase_ != Phase::error && session_ != 0;
+    const bool pollBackground = savingSession_ != 0;
+    if (!pollForeground && !pollBackground) return;
+    if (!replies_) {
+        if (pollBackground) {
+            queueSaveAlert(L"文字已上屏，未收到本机保存回执", false);
+        }
+        return;
+    }
     DWORD available = 0;
     if (!PeekNamedPipe(replies_, nullptr, 0, nullptr, &available, nullptr)) {
-        if (phase_ == Phase::loading && reusedWorker_) {
-            reusedWorker_ = false;
-            closeWorker();
-            session_ = nextSession_++;
-            if (launch() && send("start " + std::to_string(session_) + "\n")) return;
-            error(voice::errorMessage(voice::ErrorCode::worker_launch_failed), true);
-            return;
+        if (pollBackground) {
+            queueSaveAlert(L"文字已上屏，未收到本机保存回执", true);
         }
-        const bool saving = phase_ == Phase::saving;
-        error(saving ? L"文字已上屏，未收到本机保存回执" : L"听写已中断，请重试", true,
-              saving ? voice::ErrorAction::dismiss : voice::ErrorAction::retry);
+        if (pollForeground) {
+            if (phase_ == Phase::loading && reusedWorker_) {
+                reusedWorker_ = false;
+                closeWorker();
+                session_ = nextSession_++;
+                if (launch() && send("start " + std::to_string(session_) + "\n")) return;
+                error(voice::errorMessage(voice::ErrorCode::worker_launch_failed), true);
+                return;
+            }
+            error(L"听写已中断，请重试", true, voice::ErrorAction::retry);
+        }
         return;
     }
     if (!available) return;
@@ -275,14 +367,18 @@ void Dictation::poll() {
     DWORD read = 0;
     if (!ReadFile(replies_, bytes, std::min<DWORD>(available, sizeof(bytes)), &read, nullptr) ||
         buffer_.size() + read > 65536) {
-        const bool saving = phase_ == Phase::saving;
-        error(saving ? L"文字已上屏，未收到本机保存回执" : L"无法读取听写结果", true,
-              saving ? voice::ErrorAction::dismiss : voice::ErrorAction::retry);
+        if (pollBackground) {
+            queueSaveAlert(L"文字已上屏，未收到本机保存回执", true);
+        }
+        if (pollForeground) {
+            error(L"无法读取听写结果", true, voice::ErrorAction::retry);
+        }
         return;
     }
     buffer_.append(bytes, read);
+    const uint64_t foregroundSession = pollForeground ? session_ : 0;
     const bool shouldDisplay = processDictationBuffer(
-        buffer_, phase_, session_, reusedWorker_,
+        buffer_, phase_, foregroundSession, savingSession_, reusedWorker_,
         [this](std::string_view payload, bool) {
             draft_ = wide(std::string(payload));
             if (draft_.size() > kMaxDraft) {
@@ -293,24 +389,27 @@ void Dictation::poll() {
             cursor_ = draft_.size();
             return true;
         },
-        [this]() { finishUtterance(false); },
+        [this]() { updatePolling(); },
         [this](DictationErrorKind kind, voice::ErrorCode code) {
-            const bool saving = phase_ == Phase::saving;
-            const auto action = dictationErrorAction(kind, code, saving);
+            const auto action = dictationErrorAction(kind, code, false);
             switch (kind) {
                 case DictationErrorKind::fatal:
-                    error(saving ? L"文字已上屏，听写记录保存失败" : voice::errorMessage(code), true, action);
+                    error(voice::errorMessage(code), true, action);
                     break;
                 case DictationErrorKind::saveFailed:
-                    error(L"文字已上屏，听写记录保存失败", false, action);
+                    error(L"文字已上屏，听写记录保存失败", false, voice::ErrorAction::dismiss);
                     break;
                 case DictationErrorKind::emptyRecognition:
                 case DictationErrorKind::workerFailed:
                     error(voice::errorMessage(code), false, action);
                     break;
             }
+        },
+        [this](DictationErrorKind kind, voice::ErrorCode) {
+            queueSaveAlert(L"文字已上屏，听写记录保存失败", kind == DictationErrorKind::fatal);
         });
     if (shouldDisplay) display();
+    updatePolling();
 }
 
 void Dictation::display() {
@@ -429,15 +528,21 @@ void Dictation::press(WPARAM key) {
 }
 
 void Dictation::inserted() {
-    committed_ = true;
-    const QuoteParity parity = applyQuoteParity(draft_, hostQuotes_);
+    const uint64_t committedSession = session_;
+    const std::wstring committedDraft = std::move(draft_);
+    const QuoteParity parity = applyQuoteParity(committedDraft, hostQuotes_);
+    clearForegroundState();
     editor_.setQuoteParity(parity.double_open, parity.single_open);
     editor_.reset(0, true);
-    if (!send("commit " + std::to_string(session_) + " " + utf8(draft_) + "\n")) {
-        error(L"文字已上屏，听写记录保存失败", true, voice::ErrorAction::dismiss);
+    if (committedSession == 0 ||
+        !send("commit " + std::to_string(committedSession) + " " + utf8(committedDraft) + "\n")) {
+        queueSaveAlert(L"文字已上屏，听写记录保存失败", true);
         return;
     }
-    phase_ = Phase::saving;
+    savingSession_ = committedSession;
+    if (!ensurePolling()) {
+        queueSaveAlert(L"文字已上屏，未收到本机保存回执", true);
+    }
 }
 
 void Dictation::failed() {

@@ -89,6 +89,7 @@ public:
     bool preediting() const { return !view_.input.empty(); }
     bool composing() const { return preediting() || !text_.empty(); }
     bool idle() const;
+    const std::wstring& status() const { return status_; }
     HWND popup() const { return popup_; }
     void display(const std::wstring& status = {}, const std::wstring& hint = {},
                  std::size_t caret = std::wstring::npos);

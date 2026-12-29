@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 将 Windows TSF 听写上屏后的后台保存回执轮询与前台听写输入态解耦：`Dictation::inserted()` 在发送 `commit` 并更新引号配对后立即释放前台输入焦点（`Dictation::active()` 立即返回 `false`），使轻按 `Shift` 切语、普通打字与 `editor->focused` 选区刷新立刻恢复而不中断 60 ms 管道轮询；`windows-tsf/src/dictation_state.h` 扩展 `processDictationBuffer` 重载以按会话 ID 独立匹配后台 `savingSession` 回执与并发新启动的前台听写会话，并新增 `shouldKeepDictationPolling`、`canShowBackgroundSaveAlert` 与 `shouldEatEscapeForSaveAlert` 判定辅助；后台保存成功时静默停表且不调用 `Editor::reset()`（保留组词、`after_digit_` 与引号配对），保存失败或管道断开时在不打断活跃组词的前提下于弹窗空闲后展示非阻塞失败提示并支持按 `Esc` 独立关闭；焦点切换仅取消前台听写而不中止后台保存轮询，同时在 `windows-tsf/test/dictation_state_test.cpp` 补充回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

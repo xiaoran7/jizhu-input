@@ -643,6 +643,150 @@ void testMapDictationEditKeyCapsLockAndFallback() {
     assert(mapDictationEditKey(kOem7, true, false, false, false).empty());
 }
 
+void testDecoupledBackgroundSaveReceiptsAndFailures() {
+    struct DecoupledHarness {
+        jizhu::DictationPhase phase = jizhu::DictationPhase::loading;
+        std::uint64_t session = 0;
+        std::uint64_t savingSession = 0;
+        bool reusedWorker = false;
+        std::string buffer;
+        std::wstring draft;
+        int savedCalls = 0;
+        int foregroundErrorCalls = 0;
+        int saveErrorCalls = 0;
+        std::optional<jizhu::DictationErrorKind> lastForegroundError;
+        std::optional<jizhu::DictationErrorKind> lastSaveError;
+        std::optional<jizhu::voice::ErrorCode> lastSaveErrorCode;
+
+        bool feed(std::string_view chunk) {
+            buffer.append(chunk.data(), chunk.size());
+            return jizhu::processDictationBuffer(
+                buffer, phase, session, savingSession, reusedWorker,
+                [this](std::string_view payload, bool) {
+                    draft = asciiToWide(payload);
+                    return true;
+                },
+                [this]() { ++savedCalls; },
+                [this](jizhu::DictationErrorKind kind, jizhu::voice::ErrorCode) {
+                    ++foregroundErrorCalls;
+                    lastForegroundError = kind;
+                    phase = jizhu::DictationPhase::error;
+                },
+                [this](jizhu::DictationErrorKind kind, jizhu::voice::ErrorCode code) {
+                    ++saveErrorCalls;
+                    lastSaveError = kind;
+                    lastSaveErrorCode = code;
+                });
+        }
+    };
+
+    // 1. Decoupled background save receipt completes silently without foreground redraws or errors.
+    {
+        DecoupledHarness h;
+        h.savingSession = 3;
+        assert(jizhu::shouldKeepDictationPolling(false, h.savingSession, false));
+
+        assert(!h.feed("LOG diagnostic line\npartial 2 stale\nsaved 2\nsaved 3"));
+        assert(h.savingSession == 3);
+        assert(h.savedCalls == 0 && h.saveErrorCalls == 0 && h.foregroundErrorCalls == 0);
+        assert(h.buffer == "saved 3");
+
+        assert(!h.feed("\n"));
+        assert(h.savingSession == 0);
+        assert(h.savedCalls == 1 && h.saveErrorCalls == 0 && h.foregroundErrorCalls == 0);
+        assert(!jizhu::shouldKeepDictationPolling(false, h.savingSession, false));
+    }
+
+    // 2. Background save storage_failed reports save failure without touching foreground state.
+    {
+        DecoupledHarness h;
+        h.savingSession = 4;
+        assert(!h.feed("error 4 storage_failed disk full\n"));
+        assert(h.savingSession == 0);
+        assert(h.savedCalls == 0 && h.foregroundErrorCalls == 0);
+        assert(h.saveErrorCalls == 1);
+        assert(h.lastSaveError == jizhu::DictationErrorKind::saveFailed);
+        assert(h.lastSaveErrorCode == jizhu::voice::ErrorCode::storage_failed);
+    }
+
+    // 3. Fatal worker line during background-only save reports fatal save error only.
+    {
+        DecoupledHarness h;
+        h.savingSession = 5;
+        assert(!h.feed("fatal storage_failed cannot write\n"));
+        assert(h.savingSession == 0);
+        assert(h.savedCalls == 0 && h.foregroundErrorCalls == 0);
+        assert(h.saveErrorCalls == 1);
+        assert(h.lastSaveError == jizhu::DictationErrorKind::fatal);
+        assert(h.lastSaveErrorCode == jizhu::voice::ErrorCode::storage_failed);
+    }
+
+    // 4. Concurrent new dictation session while prior save succeeds on reused worker.
+    {
+        DecoupledHarness h;
+        h.savingSession = 6;
+        h.session = 7;
+        h.phase = jizhu::DictationPhase::loading;
+        h.reusedWorker = true;
+
+        assert(h.feed("partial 5 stale\nsaved 6\nready 7\n"));
+        assert(h.savingSession == 0);
+        assert(h.savedCalls == 1 && h.saveErrorCalls == 0 && h.foregroundErrorCalls == 0);
+        assert(h.phase == jizhu::DictationPhase::recording);
+        assert(!h.reusedWorker);
+    }
+
+    // 5. Concurrent new dictation session survives prior save failure without losing ready reply.
+    {
+        DecoupledHarness h;
+        h.savingSession = 8;
+        h.session = 9;
+        h.phase = jizhu::DictationPhase::loading;
+        h.reusedWorker = true;
+
+        assert(h.feed("error 8 storage_failed disk full\nready 9\npartial 9 hello\n"));
+        assert(h.savingSession == 0);
+        assert(h.savedCalls == 0 && h.foregroundErrorCalls == 0);
+        assert(h.saveErrorCalls == 1);
+        assert(h.lastSaveError == jizhu::DictationErrorKind::saveFailed);
+        assert(h.lastSaveErrorCode == jizhu::voice::ErrorCode::storage_failed);
+        assert(h.phase == jizhu::DictationPhase::recording);
+        assert(!h.reusedWorker);
+        assert(h.draft == L"hello");
+    }
+
+    // 6. Fatal worker crash while both background save and foreground dictation are active notifies both.
+    {
+        DecoupledHarness h;
+        h.savingSession = 10;
+        h.session = 11;
+        h.phase = jizhu::DictationPhase::loading;
+
+        assert(!h.feed("jizhu-windows-voice: fatal crash\n"));
+        assert(h.savingSession == 0);
+        assert(h.saveErrorCalls == 1 && h.lastSaveError == jizhu::DictationErrorKind::fatal);
+        assert(h.foregroundErrorCalls == 1 && h.lastForegroundError == jizhu::DictationErrorKind::fatal);
+        assert(h.phase == jizhu::DictationPhase::error);
+    }
+
+    // 7. Background polling, deferred alert presentation, and non-blocking Escape dismissal policies.
+    assert(!jizhu::shouldKeepDictationPolling(false, 0, false));
+    assert(jizhu::shouldKeepDictationPolling(true, 0, false));
+    assert(jizhu::shouldKeepDictationPolling(false, 12, false));
+    assert(jizhu::shouldKeepDictationPolling(false, 0, true));
+
+    assert(jizhu::canShowBackgroundSaveAlert(false, true, true));
+    assert(!jizhu::canShowBackgroundSaveAlert(true, true, true));
+    assert(!jizhu::canShowBackgroundSaveAlert(false, false, true));
+    assert(!jizhu::canShowBackgroundSaveAlert(false, true, false));
+
+    assert(jizhu::shouldEatEscapeForSaveAlert(false, false, false, true));
+    assert(!jizhu::shouldEatEscapeForSaveAlert(false, false, true, true));
+    assert(!jizhu::shouldEatEscapeForSaveAlert(true, false, false, true));
+    assert(!jizhu::shouldEatEscapeForSaveAlert(false, true, false, true));
+    assert(!jizhu::shouldEatEscapeForSaveAlert(false, false, false, false));
+}
+
 }  // namespace
 
 int main() {
@@ -656,6 +800,7 @@ int main() {
     testModifierKeydownQuotePreservation();
     testSynchronousLockToleranceInDictationHandlers();
     testMapDictationEditKeyCapsLockAndFallback();
+    testDecoupledBackgroundSaveReceiptsAndFailures();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }
