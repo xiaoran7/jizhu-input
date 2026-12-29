@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Android 语音听写草稿编辑期间数字后小数点状态（`SelectionTracker.DecimalPeriodState`）与草稿光标失步的问题：在 `SelectionTracker` 新增纯 Java 静态辅助方法 `hasDigitBeforeCursor()` 与 `DecimalPeriodState.syncCursor()`（仅在中文模式且草稿为折叠光标、光标前为 ASCII 或 Unicode 数字时开启小数点模式，选区范围或非中文模式清零）；在 `JizhuInputMethodService` 新增 `syncDraftDecimalPeriod()`，于草稿替换（`replaceDraft`，覆盖软键盘输入/退格与外接键盘数字/退格）、打开草稿（`startVoice`）、切换 "常用改法"/"还原原文"、视图重建恢复（`applyDraftState`）、草稿内点击移动光标（`draft` `EditText` 覆写 `onSelectionChanged`）及草稿内重置（`reset`）时同步 `decimalPeriod` 与软键盘句号键，`commit()` 在 `transcript != null` 时跳过仅按提交文本覆盖的 `decimalPeriod.onCommit()`，`confirmVoice()` 在 `cancelVoice()` 后按已确认文本同步 `decimalPeriod.onCommit()` 以保留数字结尾草稿上屏后的小数点模式，并保持 `canReadIdleChineseContext()` 在草稿打开时返回 `false`；同步在 `SelectionTrackerTest` 与 `HardwareKeyRouterTest` 补充回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

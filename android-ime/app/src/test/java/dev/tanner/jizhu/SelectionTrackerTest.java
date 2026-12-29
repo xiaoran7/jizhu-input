@@ -352,4 +352,94 @@ public class SelectionTrackerTest {
         assertFalse(sensitive.isAfterDigit());
         assertEquals(0, reads[0]);
     }
+
+    @Test public void hasDigitBeforeCursorHandlesAsciiUnicodeRangesAndBoundaries() {
+        // Collapsed cursor immediately after ASCII or Unicode digits.
+        assertTrue(SelectionTracker.hasDigitBeforeCursor("价格3", 3, 3));
+        assertTrue(SelectionTracker.hasDigitBeforeCursor("价格3元", 3, 3));
+        assertTrue(SelectionTracker.hasDigitBeforeCursor("价格３元", 3, 3));
+        assertTrue(SelectionTracker.hasDigitBeforeCursor("数字\u0663", 3, 3));
+        // Supplementary Unicode mathematical bold digit one (U+1D7CF = 2 UTF-16 units).
+        String supplementaryDigit = "a\uD835\uDFCFb";
+        assertTrue(SelectionTracker.hasDigitBeforeCursor(supplementaryDigit, 3, 3));
+
+        // Collapsed cursor after non-digit or at start of text.
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("价格3元", 0, 0));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("价格3元", 2, 2));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("价格3元", 4, 4));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("3\uD83D\uDE00", 3, 3));
+        assertTrue(SelectionTracker.hasDigitBeforeCursor("3\uD83D\uDE00", 1, 1));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("3\u0301", 2, 2));
+
+        // Non-collapsed selection range always returns false even if adjacent to a digit.
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("价格3元", 2, 3));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("价格3元", 3, 4));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("价格3元", 3, 2));
+
+        // Null, empty, negative, and clamped out-of-range offsets.
+        assertFalse(SelectionTracker.hasDigitBeforeCursor(null, 1, 1));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("", 0, 0));
+        assertFalse(SelectionTracker.hasDigitBeforeCursor("3", -1, -1));
+        assertTrue(SelectionTracker.hasDigitBeforeCursor("价格3", 99, 99));
+    }
+
+    @Test public void decimalPeriodStateSyncCursorTracksDraftEditsTapsTogglesAndMode() {
+        var state = new SelectionTracker.DecimalPeriodState();
+
+        // Typing '3' into draft "价格" -> "价格3" activates decimal mode.
+        assertTrue(state.syncCursor(true, "价格3", 3, 3));
+        assertTrue(state.isAfterDigit());
+
+        // Deleting '3' -> "价格" clears decimal mode.
+        assertTrue(state.syncCursor(true, "价格", 2, 2));
+        assertFalse(state.isAfterDigit());
+
+        // Typing "3元" then deleting "元" restores decimal mode.
+        assertFalse(state.syncCursor(true, "3元", 2, 2));
+        assertTrue(state.syncCursor(true, "3", 1, 1));
+        assertTrue(state.isAfterDigit());
+
+        // Host digit leak cleared when opening a Chinese transcript "你好".
+        assertFalse(state.onCommit(true, "5", false));
+        assertTrue(state.isAfterDigit());
+        assertTrue(state.syncCursor(true, "你好", 2, 2));
+        assertFalse(state.isAfterDigit());
+
+        // Tapping between characters in "价格3元" updates decimal mode per cursor position.
+        assertTrue(state.syncCursor(true, "价格3元", 3, 3));
+        assertTrue(state.isAfterDigit());
+        assertTrue(state.syncCursor(true, "价格3元", 4, 4));
+        assertFalse(state.isAfterDigit());
+        assertTrue(state.syncCursor(true, "价格3元", 3, 3));
+        assertTrue(state.isAfterDigit());
+        assertTrue(state.syncCursor(true, "价格3元", 2, 2));
+        assertFalse(state.isAfterDigit());
+
+        // Selecting a range clears decimal mode.
+        assertTrue(state.syncCursor(true, "价格3元", 3, 3));
+        assertTrue(state.syncCursor(true, "价格3元", 3, 4));
+        assertFalse(state.isAfterDigit());
+
+        // Toggling between rewrite suggestion and original text updates decimal mode.
+        assertTrue(state.syncCursor(true, "版本2", 3, 3));
+        assertTrue(state.isAfterDigit());
+        assertTrue(state.syncCursor(true, "版本二", 3, 3));
+        assertFalse(state.isAfterDigit());
+
+        // Non-Chinese mode always clears decimal mode even after a digit.
+        assertTrue(state.syncCursor(true, "版本2", 3, 3));
+        assertTrue(state.syncCursor(false, "版本2", 3, 3));
+        assertFalse(state.isAfterDigit());
+
+        // syncCursor clears pendingBackspaceSync so later own selection callbacks do not read host context.
+        int[] reads = {0};
+        assertFalse(state.onCommit(true, "", true));
+        assertFalse(state.syncCursor(true, "你好", 2, 2));
+        assertFalse(state.onOwnSelectionUpdate(true, () -> {
+            reads[0]++;
+            return "1";
+        }, false));
+        assertEquals(0, reads[0]);
+        assertFalse(state.isAfterDigit());
+    }
 }
