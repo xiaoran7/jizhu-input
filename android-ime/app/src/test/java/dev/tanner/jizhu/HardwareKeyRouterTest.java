@@ -361,6 +361,63 @@ public class HardwareKeyRouterTest {
         assertEquals("h", engLetter.text());
     }
 
+    @Test public void dictationDraftRoutesCursorNavigationAndForwardDeleteWhileConsumingPageAndTab() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        int[] cursorKeys = {
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_MOVE_HOME,
+                KeyEvent.KEYCODE_MOVE_END
+        };
+        int[] consumedNavKeys = {
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.KEYCODE_TAB
+        };
+
+        for (boolean chinese : new boolean[]{true, false}) {
+            Context draft = dictationDraft(chinese);
+            for (int keyCode : cursorKeys) {
+                Action down = router.onKeyDown(draft, keyCode, 0, 0, 0);
+                assertEquals(ActionType.MOVE_DRAFT_CURSOR, down.type());
+                assertEquals(keyCode, down.key());
+                assertEquals(ActionType.CONSUME, router.onKeyUp(draft, keyCode, 0).type());
+                assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, keyCode, 0).type());
+            }
+
+            Action fwdDel = router.onKeyDown(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0, 0, 0);
+            assertEquals(ActionType.FORWARD_DELETE_DRAFT, fwdDel.type());
+            assertEquals(0, fwdDel.key());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
+
+            for (int keyCode : consumedNavKeys) {
+                int unicodeChar = keyCode == KeyEvent.KEYCODE_TAB ? '\t' : 0;
+                Action down = router.onKeyDown(draft, keyCode, unicodeChar, 0, 0);
+                assertEquals(ActionType.CONSUME, down.type());
+                assertEquals(ActionType.CONSUME, router.onKeyUp(draft, keyCode, 0).type());
+                assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, keyCode, 0).type());
+            }
+
+            // Shortcut chords still pass through in dictation drafts.
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(draft, KeyEvent.KEYCODE_DPAD_LEFT, 0, KeyEvent.META_CTRL_ON, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0, KeyEvent.META_CTRL_ON, 0).type());
+        }
+
+        // Recording mode continues to consume cursor navigation and forward delete keys.
+        Context recording = dictationRecording(true);
+        for (int keyCode : cursorKeys) {
+            assertEquals(ActionType.CONSUME, router.onKeyDown(recording, keyCode, 0, 0, 0).type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(recording, keyCode, 0).type());
+        }
+        assertEquals(ActionType.CONSUME, router.onKeyDown(recording, KeyEvent.KEYCODE_FORWARD_DEL, 0, 0, 0).type());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(recording, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
+    }
+
     @Test public void pendingRetryAndResetClearTrackedKeyUpState() {
         HardwareKeyRouter router = new HardwareKeyRouter();
         Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, false, true);
@@ -511,6 +568,8 @@ public class HardwareKeyRouterTest {
                 ActionType.CONFIRM_VOICE,
                 ActionType.CANCEL_VOICE,
                 ActionType.REPLACE_DRAFT,
+                ActionType.MOVE_DRAFT_CURSOR,
+                ActionType.FORWARD_DELETE_DRAFT,
                 null
         };
         for (ActionType type : neverReopenActions) {
@@ -767,7 +826,9 @@ public class HardwareKeyRouterTest {
                 ActionType.FINISH_RECORDING,
                 ActionType.CONFIRM_VOICE,
                 ActionType.CANCEL_VOICE,
-                ActionType.REPLACE_DRAFT
+                ActionType.REPLACE_DRAFT,
+                ActionType.MOVE_DRAFT_CURSOR,
+                ActionType.FORWARD_DELETE_DRAFT
         };
         for (ActionType type : dismissActions) {
             assertTrue("Expected shouldDismissPanel to be true for " + type,

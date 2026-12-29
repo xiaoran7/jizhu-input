@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Android 输入法外接物理键盘在语音听写草稿改稿期间无法使用方向键、Home/End 与前向删除键（Forward Delete）移动光标或删字的问题：在 `HardwareKeyRouter` 新增 `ActionType.MOVE_DRAFT_CURSOR` 与 `ActionType.FORWARD_DELETE_DRAFT`（`shouldRequestShowWindow()` 返回 `false`、`shouldDismissPanel()` 返回 `true`），于 `routeTranscriptKeyDown()` 将方向键与 Home/End 路由至 `MOVE_DRAFT_CURSOR`、`KEYCODE_FORWARD_DEL` 路由至 `FORWARD_DELETE_DRAFT`，同时保持 `PageUp`/`PageDown`/`Tab` 消费及录音、组词与空闲模式行为不变；在 `SelectionTracker` 新增基于 `BreakIterator.getCharacterInstance()` 的 `nextGraphemeEnd()`；在 `JizhuInputMethodService.dispatchHardwareAction()` 实现草稿选区折叠、按字素步进、行间上下移动（无布局或首末行时钳制到首尾）、前向删除与快照同步，并补充 `HardwareKeyRouterTest` 与 `SelectionTrackerTest` 单元测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
