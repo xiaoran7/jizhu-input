@@ -945,3 +945,294 @@ test('devices table displays custom names, platform icons with neutral fallback,
   assert.equal(harness.document.activeElement.dataset.deviceId, unknownId);
   assert.equal(harness.document.activeElement.dataset.deviceAction, 'remove');
 });
+
+test('devices rows emit data-label and ARIA roles, while empty state and habits omit data-label', async () => {
+  let devices = [
+    { device_id: 'windows-111111', last_seen_ms: 1_766_230_215_860, enabled: 1, display_name: 'Office PC', platform: 'windows' }
+  ];
+  let version = 1;
+
+  const harness = createManageHarness({
+    fetchImpl(url) {
+      if (url === '/v1/input/dream/devices/remove') {
+        devices = [];
+        version++;
+      }
+      return Promise.resolve(jsonResponse(makeSnapshot('labels', { version, devices: devices.map(d => ({ ...d })) })));
+    }
+  });
+
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+
+  const deviceRow = harness.elements.get('#devices').children[0];
+  assert.equal(deviceRow.getAttribute('role'), 'row');
+  assert.deepEqual(
+    deviceRow.cells.map(cell => cell.getAttribute('data-label')),
+    ['设备', '最近联系', '接收强化词', '操作']
+  );
+  assert.deepEqual(
+    deviceRow.cells.map(cell => cell.getAttribute('role')),
+    ['cell', 'cell', 'cell', 'cell']
+  );
+
+  // Habits rows keep their existing markup without data-label.
+  const habitRow = harness.elements.get('#habits').children[0];
+  assert.deepEqual(
+    habitRow.cells.map(cell => cell.getAttribute('data-label')),
+    [null, null, null, null]
+  );
+
+  // Remove the only device -> empty colspan cell has role="cell" and no data-label.
+  const removeBtn = harness.elements.get('#devices').querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceAction === 'remove');
+  removeBtn.onclick();
+  const confirmBtn = harness.elements.get('#devices').querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceAction === 'remove-confirm');
+  confirmBtn.onclick();
+  await flushMicrotasks();
+
+  const emptyRow = harness.elements.get('#devices').children[0];
+  assert.equal(emptyRow.getAttribute('role'), 'row');
+  assert.equal(emptyRow.cells[0].getAttribute('role'), 'cell');
+  assert.equal(emptyRow.cells[0].getAttribute('data-label'), null);
+  assert.equal(emptyRow.cells[0].colSpan, 4);
+});
+
+test('setFieldError links #token and .device-name-input to #message on HTTP/network errors, preserves rename focus, and clears on edit/cancel/logout', async () => {
+  const deviceId = 'windows-abcdef';
+  let renameMode = 'http-error';
+  let version = 1;
+  let devices = [
+    { device_id: deviceId, last_seen_ms: 1_766_230_215_860, enabled: 1, display_name: 'Desk PC', platform: 'windows' }
+  ];
+
+  const harness = createManageHarness({
+    fetchImpl(url, init) {
+      if (init.headers.authorization === 'Bearer bad-token') {
+        return Promise.resolve(jsonResponse({ error: 'unauthorized' }, { status: 401, ok: false }));
+      }
+      if (url === '/v1/input/dream/devices/rename') {
+        if (renameMode === 'http-error') {
+          return Promise.resolve(jsonResponse({ error: '设备名称包含不支持的控制字符。' }, { status: 400, ok: false }));
+        }
+        if (renameMode === 'network-error') {
+          return Promise.reject(new Error('network down'));
+        }
+        const body = JSON.parse(init.body);
+        devices[0].display_name = body.display_name;
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('renamed', { version, devices: devices.map(d => ({ ...d })) })));
+      }
+      return Promise.resolve(jsonResponse(makeSnapshot('ok', { version, devices: devices.map(d => ({ ...d })) })));
+    }
+  });
+
+  // 1. #token error uses shared setFieldError.
+  harness.submitLogin('bad-token');
+  await flushMicrotasks();
+  const tokenEl = harness.elements.get('#token');
+  assert.equal(tokenEl.getAttribute('aria-invalid'), 'true');
+  assert.equal(tokenEl.getAttribute('aria-describedby'), 'message');
+  tokenEl.oninput();
+  assert.equal(tokenEl.getAttribute('aria-invalid'), null);
+  assert.equal(tokenEl.getAttribute('aria-describedby'), null);
+
+  // 2. Connect and open inline rename.
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+  const devicesBody = harness.elements.get('#devices');
+  const renameBtn = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename');
+  renameBtn.onclick();
+
+  const input = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename-input');
+  const saveBtn = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename-save');
+  assert.equal(input.getAttribute('aria-invalid'), null);
+  assert.equal(input.getAttribute('aria-describedby'), null);
+
+  // 3. HTTP error when clicking Save -> sets aria-invalid & aria-describedby, writes #message, moves focus back to .device-name-input.
+  saveBtn.focus();
+  saveBtn.onclick();
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#message').textContent, '设备名称包含不支持的控制字符。');
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.equal(input.getAttribute('aria-describedby'), 'message');
+  assert.equal(harness.document.activeElement, input);
+  assert.equal(harness.elements.get('#status').textContent, '');
+
+  // 4. Editing input clears aria-invalid and aria-describedby.
+  input.value = 'New Name';
+  input.oninput();
+  assert.equal(input.getAttribute('aria-invalid'), null);
+  assert.equal(input.getAttribute('aria-describedby'), null);
+
+  // 5. Network error on rename -> sets aria-invalid & aria-describedby and keeps focus on .device-name-input.
+  renameMode = 'network-error';
+  saveBtn.focus();
+  saveBtn.onclick();
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#message').textContent, '连接失败，请刷新核对状态。');
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.equal(input.getAttribute('aria-describedby'), 'message');
+  assert.equal(harness.document.activeElement, input);
+
+  // 6. Cancel clears error state so re-opening rename starts clean.
+  const cancelBtn = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename-cancel');
+  cancelBtn.onclick();
+  const renameBtnAgain = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename');
+  renameBtnAgain.onclick();
+  const inputAgain = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename-input');
+  assert.equal(inputAgain.getAttribute('aria-invalid'), null);
+  assert.equal(inputAgain.getAttribute('aria-describedby'), null);
+
+  // 7. Trigger error again then logout -> re-login and open rename starts clean.
+  const saveBtnAgain = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename-save');
+  saveBtnAgain.onclick();
+  await flushMicrotasks();
+  assert.equal(inputAgain.getAttribute('aria-invalid'), 'true');
+
+  harness.clickLogout();
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+  const renameBtnAfterLogin = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename');
+  renameBtnAfterLogin.onclick();
+  const inputAfterLogin = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename-input');
+  assert.equal(inputAfterLogin.getAttribute('aria-invalid'), null);
+  assert.equal(inputAfterLogin.getAttribute('aria-describedby'), null);
+
+  // 8. Succeeding clears error state cleanly.
+  renameMode = 'ok';
+  inputAfterLogin.value = 'Studio PC';
+  inputAfterLogin.oninput();
+  const saveBtnFinal = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === deviceId && el.dataset.deviceAction === 'rename-save');
+  saveBtnFinal.onclick();
+  await flushMicrotasks();
+  assert.equal(devicesBody.children[0].cells[0].children[0].children[0].textContent, 'Studio PC');
+});
+
+test('#status announces completion for device rename and remove without moving focus and clears on next action, error, or logout', async () => {
+  const dev1 = 'windows-111111';
+  const dev2 = 'android-222222';
+  let devices = [
+    { device_id: dev1, last_seen_ms: 1_766_230_215_860, enabled: 1, display_name: 'Laptop', platform: 'windows' },
+    { device_id: dev2, last_seen_ms: 1_766_230_215_700, enabled: 1, display_name: 'Phone', platform: 'android' }
+  ];
+  let version = 1;
+  let running = false;
+  let failNextRefresh = false;
+
+  const harness = createManageHarness({
+    fetchImpl(url, init) {
+      if (url === '/v1/input/dream/devices/rename') {
+        const body = JSON.parse(init.body);
+        const target = devices.find(d => d.device_id === body.device_id);
+        if (target) target.display_name = body.display_name;
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('rename', { version, running, devices: devices.map(d => ({ ...d })) })));
+      }
+      if (url === '/v1/input/dream/devices/remove') {
+        const body = JSON.parse(init.body);
+        devices = devices.filter(d => d.device_id !== body.device_id);
+        version++;
+        return Promise.resolve(jsonResponse(makeSnapshot('remove', { version, running, devices: devices.map(d => ({ ...d })) })));
+      }
+      if (failNextRefresh) {
+        failNextRefresh = false;
+        return Promise.resolve(jsonResponse({ error: '服务暂时不可用' }, { status: 503, ok: false }));
+      }
+      return Promise.resolve(jsonResponse(makeSnapshot('get', { version, running, devices: devices.map(d => ({ ...d })) })));
+    }
+  });
+
+  const statusEl = harness.elements.get('#status');
+  const statusWrites = [];
+  let statusVal = statusEl.textContent;
+  Object.defineProperty(statusEl, 'textContent', {
+    get() { return statusVal; },
+    set(next) {
+      statusVal = String(next);
+      statusWrites.push(statusVal);
+    },
+    configurable: true
+  });
+
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+  assert.equal(statusEl.textContent, '');
+
+  // 1. Rename device -> #status announces completion and focus moves to rename button (not #status/#message).
+  const devicesBody = harness.elements.get('#devices');
+  const renameBtn = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === dev1 && el.dataset.deviceAction === 'rename');
+  renameBtn.onclick();
+  const input = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === dev1 && el.dataset.deviceAction === 'rename-input');
+  input.value = 'Main Laptop';
+  input.oninput();
+  const saveBtn = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === dev1 && el.dataset.deviceAction === 'rename-save');
+  statusWrites.length = 0;
+  saveBtn.onclick();
+  await flushMicrotasks();
+
+  assert.equal(statusEl.textContent, '已保存设备名称。');
+  assert.deepEqual(statusWrites, ['正在保存设备名称…', '已保存设备名称。']);
+  assert.notEqual(harness.document.activeElement, statusEl);
+  assert.notEqual(harness.document.activeElement, harness.elements.get('#message'));
+  assert.equal(harness.document.activeElement.dataset.deviceId, dev1);
+  assert.equal(harness.document.activeElement.dataset.deviceAction, 'rename');
+
+  // 2. Next non-silent action (refresh) clears completion status text.
+  harness.clickRefresh();
+  await flushMicrotasks();
+  assert.equal(statusEl.textContent, '');
+
+  // 3. Remove device -> #status announces completion and focus moves to remaining remove button.
+  const removeBtn = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === dev1 && el.dataset.deviceAction === 'remove');
+  removeBtn.onclick();
+  const confirmBtn = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === dev1 && el.dataset.deviceAction === 'remove-confirm');
+  statusWrites.length = 0;
+  confirmBtn.onclick();
+  await flushMicrotasks();
+
+  assert.equal(statusEl.textContent, '已移除设备。');
+  assert.deepEqual(statusWrites, ['正在移除设备…', '已移除设备。']);
+  assert.notEqual(harness.document.activeElement, statusEl);
+  assert.notEqual(harness.document.activeElement, harness.elements.get('#message'));
+  assert.equal(harness.document.activeElement.dataset.deviceId, dev2);
+  assert.equal(harness.document.activeElement.dataset.deviceAction, 'remove');
+
+  // 4. Subsequent error clears completion status text.
+  failNextRefresh = true;
+  harness.clickRefresh();
+  await flushMicrotasks();
+  assert.equal(statusEl.textContent, '');
+  assert.equal(harness.elements.get('#message').textContent, '服务暂时不可用');
+
+  // 5. Remove remaining device then logout -> logout clears completion status text.
+  const removeBtn2 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === dev2 && el.dataset.deviceAction === 'remove');
+  removeBtn2.onclick();
+  const confirmBtn2 = devicesBody.querySelectorAll('[data-device-id]')
+    .find(el => el.dataset.deviceId === dev2 && el.dataset.deviceAction === 'remove-confirm');
+  confirmBtn2.onclick();
+  await flushMicrotasks();
+  assert.equal(statusEl.textContent, '已移除设备。');
+
+  harness.clickLogout();
+  assert.equal(statusEl.textContent, '');
+});

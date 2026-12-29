@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 优化梦游管理页设备列表窄屏重排与无障碍反馈：`src/web/manage.css` 与 `src/web/index.html` 在 600px 以下将 `#devices-table` 重排为纵向堆叠卡片（保留 600px 及以上四列表格布局、显式表格 ARIA 角色及 `forced-colors: active` 边框），确保 320px 视口在默认、行内重命名与移除确认状态下均无横向溢出，完整保留 48px 开关、全宽重命名输入框与不小于 44px 的操作按钮；`src/web/manage.js` 为设备单元格注入 `data-label` 字段标签，将 `setTokenError` 泛化为共享的 `setFieldError(input, invalid, errorId = 'message')` 并在 `/devices/rename` 失败时为 `.device-name-input` 关联 `aria-invalid` 与 `aria-describedby="message"` 且保持焦点，同时在 `request()` 与 `updateStatus()` 中新增 `successStatusText`/`completedStatusText` 使 `#status` 在设备重命名与移除完成后礼貌播报结果而不抢占焦点，并在 `test/manage.test.js` 补充单元测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

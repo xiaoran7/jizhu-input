@@ -58,12 +58,14 @@ let pollTimer = null;
 let pollInFlight = false;
 let activeRequests = 0;
 let activeStatusText = '';
+let completedStatusText = '';
 let sessionEpoch = 0;
 let requestSeq = 0;
 let minReadSeq = 0;
 let activeMutations = 0;
 let editingDeviceId = null;
 let editingDeviceValue = '';
+let editingDeviceError = false;
 let confirmRemoveDeviceId = null;
 let sessionController = typeof AbortController === 'function' ? new AbortController() : null;
 let readController = typeof AbortController === 'function' ? new AbortController() : null;
@@ -108,13 +110,14 @@ function connected(ready) {
   for (const selector of ['nav', '#actions', '#dashboard']) find(selector).hidden = !ready;
 }
 
-function setTokenError(invalid) {
+function setFieldError(input, invalid, errorId = 'message') {
+  if (!input) return;
   if (invalid) {
-    tokenInput.setAttribute('aria-invalid', 'true');
-    tokenInput.setAttribute('aria-describedby', 'message');
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', errorId);
   } else {
-    tokenInput.removeAttribute('aria-invalid');
-    tokenInput.removeAttribute('aria-describedby');
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
   }
 }
 
@@ -199,7 +202,9 @@ function syncRunButton(data) {
 }
 
 function updateStatus() {
-  const text = activeStatusText || (lastData?.running ? '正在后台总结强化词，页面可继续浏览，完成后将自动更新…' : '');
+  const text = activeStatusText
+    || completedStatusText
+    || (lastData?.running ? '正在后台总结强化词，页面可继续浏览，完成后将自动更新…' : '');
   if (status.textContent !== text) status.textContent = text;
 }
 
@@ -255,14 +260,16 @@ function logout() {
   lastData = null;
   activeRequests = 0;
   activeStatusText = '';
+  completedStatusText = '';
   editingDeviceId = null;
   editingDeviceValue = '';
+  editingDeviceError = false;
   confirmRemoveDeviceId = null;
   removeSession(TOKEN_KEY);
   clearPendingUndo();
   resetPersistentControls();
   login.reset();
-  setTokenError(false);
+  setFieldError(tokenInput, false);
   message.textContent = '';
   updateStatus();
   syncRunButton(null);
@@ -330,8 +337,13 @@ function deviceLabel(device, isEditing, onSubmitRename, onCancelRename) {
     input.setAttribute('aria-label', '设备名称（' + displayName + '）');
     input.dataset.deviceId = device.device_id;
     input.dataset.deviceAction = 'rename-input';
+    setFieldError(input, editingDeviceError);
     input.oninput = () => {
       editingDeviceValue = input.value;
+      if (editingDeviceError) {
+        editingDeviceError = false;
+        setFieldError(input, false);
+      }
     };
     input.onkeydown = event => {
       if (event.key === 'Escape' && !event.isComposing) {
@@ -354,17 +366,31 @@ function deviceLabel(device, isEditing, onSubmitRename, onCancelRename) {
   return label;
 }
 
-function rows(selector, items, columns, empty, cells) {
+function rows(selector, items, columns, empty, cells, labels = null) {
   const body = find(selector);
   body.replaceChildren();
   if (!items.length) {
-    const cell = body.insertRow().insertCell();
+    const row = body.insertRow();
+    const cell = row.insertCell();
+    if (labels) {
+      row.setAttribute('role', 'row');
+      cell.setAttribute('role', 'cell');
+    }
     cell.colSpan = columns;
     cell.textContent = empty;
   }
   items.forEach((item, index) => {
     const row = body.insertRow();
-    for (const value of cells(item, index)) row.insertCell().append(value);
+    if (labels) row.setAttribute('role', 'row');
+    const values = cells(item, index);
+    for (let cellIndex = 0; cellIndex < values.length; cellIndex++) {
+      const cell = row.insertCell();
+      if (labels) {
+        cell.setAttribute('role', 'cell');
+        if (labels[cellIndex]) cell.setAttribute('data-label', labels[cellIndex]);
+      }
+      cell.append(values[cellIndex]);
+    }
   });
 }
 
@@ -395,6 +421,7 @@ function render(data) {
   if (editingDeviceId && !data.devices.some(device => device.device_id === editingDeviceId)) {
     editingDeviceId = null;
     editingDeviceValue = '';
+    editingDeviceError = false;
   }
   if (confirmRemoveDeviceId && !data.devices.some(device => device.device_id === confirmRemoveDeviceId)) {
     confirmRemoveDeviceId = null;
@@ -407,21 +434,32 @@ function render(data) {
     const submitRename = () => {
       const control = findDeviceControl(device.device_id, 'rename-save');
       if (control.disabled) return;
+      editingDeviceError = false;
+      setFieldError(findDeviceControl(device.device_id, 'rename-input'), false);
       const trimmed = editingDeviceValue.trim();
       request('/devices/rename', { device_id: device.device_id, display_name: trimmed || null }, {
         control,
         statusText: '正在保存设备名称…',
+        successStatusText: '已保存设备名称。',
         onSuccess() {
           editingDeviceId = null;
           editingDeviceValue = '';
+          editingDeviceError = false;
         },
-        focusAfterSuccess: { type: 'device', deviceId: device.device_id, action: 'rename' }
+        onError() {
+          if (editingDeviceId !== device.device_id) return;
+          editingDeviceError = true;
+          setFieldError(findDeviceControl(device.device_id, 'rename-input'), true);
+        },
+        focusAfterSuccess: { type: 'device', deviceId: device.device_id, action: 'rename' },
+        focusAfterError: { type: 'device', deviceId: device.device_id, action: 'rename-input' }
       });
     };
 
     const cancelRename = () => {
       editingDeviceId = null;
       editingDeviceValue = '';
+      editingDeviceError = false;
       render(lastData);
       restoreFocus({ type: 'device', deviceId: device.device_id, action: 'rename' }, true);
     };
@@ -471,6 +509,7 @@ function render(data) {
       confirmBtn.onclick = () => request('/devices/remove', { device_id: device.device_id }, {
         control: confirmBtn,
         statusText: '正在移除设备…',
+        successStatusText: '已移除设备。',
         onSuccess() {
           confirmRemoveDeviceId = null;
         }
@@ -500,6 +539,7 @@ function render(data) {
         confirmRemoveDeviceId = null;
         editingDeviceId = device.device_id;
         editingDeviceValue = typeof device.display_name === 'string' ? device.display_name : '';
+        editingDeviceError = false;
         render(lastData);
         restoreFocus({ type: 'device', deviceId: device.device_id, action: 'rename-input' }, true);
       };
@@ -513,6 +553,7 @@ function render(data) {
       removeBtn.onclick = () => {
         editingDeviceId = null;
         editingDeviceValue = '';
+        editingDeviceError = false;
         confirmRemoveDeviceId = device.device_id;
         render(lastData);
         restoreFocus({ type: 'device', deviceId: device.device_id, action: 'remove-confirm' }, true);
@@ -526,7 +567,7 @@ function render(data) {
       toggle,
       actions
     ];
-  });
+  }, ['设备', '最近联系', '接收强化词', '操作']);
   if (data.running) startPolling();
   else stopPolling();
   updateStatus();
@@ -549,11 +590,14 @@ async function request(path = '', body, options = {}) {
     control = null,
     toggle = null,
     statusText = '',
+    successStatusText = '',
     silent = false,
     removedWord = null,
     restored = false,
     onSuccess = null,
-    focusAfterSuccess = null
+    onError = null,
+    focusAfterSuccess = null,
+    focusAfterError = null
   } = options;
   const isMutation = body !== undefined;
   const epoch = sessionEpoch;
@@ -575,6 +619,7 @@ async function request(path = '', body, options = {}) {
   }
   if (!silent) {
     message.textContent = '';
+    completedStatusText = '';
     activeRequests++;
     if (statusText) activeStatusText = statusText;
     updateStatus();
@@ -591,7 +636,7 @@ async function request(path = '', body, options = {}) {
     if (epoch !== sessionEpoch) return;
     if (response.status === 401) {
       logout();
-      setTokenError(true);
+      setFieldError(tokenInput, true);
       tokenInput.focus();
       message.textContent = '令牌无效，请重新输入。';
       return;
@@ -616,6 +661,7 @@ async function request(path = '', body, options = {}) {
       return;
     }
     if (response.ok && data) {
+      if (!silent && successStatusText) completedStatusText = successStatusText;
       if (isMutation) {
         minReadSeq = ++requestSeq;
         if (removedWord) {
@@ -658,7 +704,13 @@ async function request(path = '', body, options = {}) {
         }
       }
     } else {
+      if (!silent) completedStatusText = '';
       if (toggle) toggle.checked = !toggle.checked;
+      if (onError) onError();
+      if (focusAfterError) {
+        nextFocus = focusAfterError;
+        forceFocus = true;
+      }
       nextMessage = formatError(response, data);
     }
   } catch {
@@ -667,7 +719,13 @@ async function request(path = '', body, options = {}) {
       ignoredRead = true;
       return;
     }
+    if (!silent) completedStatusText = '';
     if (toggle) toggle.checked = !toggle.checked;
+    if (onError) onError();
+    if (focusAfterError) {
+      nextFocus = focusAfterError;
+      forceFocus = true;
+    }
     nextMessage = '连接失败，请刷新核对状态。';
   } finally {
     if (epoch === sessionEpoch) {
@@ -690,15 +748,16 @@ async function request(path = '', body, options = {}) {
   }
 }
 
-tokenInput.oninput = () => setTokenError(false);
+tokenInput.oninput = () => setFieldError(tokenInput, false);
 login.onsubmit = event => {
   event.preventDefault();
-  setTokenError(false);
+  setFieldError(tokenInput, false);
   advanceSessionEpoch();
   stopPolling();
   lastData = null;
   activeRequests = 0;
   activeStatusText = '';
+  completedStatusText = '';
   resetPersistentControls();
   token = tokenInput.value.trim();
   login.reset();
