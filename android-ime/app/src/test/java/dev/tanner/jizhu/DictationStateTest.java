@@ -89,25 +89,29 @@ public class DictationStateTest {
         assertEquals(Visibility.GONE, idle.draftVisibility());
         assertFalse(idle.draftEnabled());
         assertEquals(Visibility.VISIBLE, idle.keysVisibility());
+        assertEquals(Visibility.GONE, idle.dictationPanelVisibility());
         assertFalse(DictationState.isActive(false, false));
 
         ViewState recording = DictationState.viewState(true, false);
         assertEquals(Visibility.VISIBLE, recording.draftVisibility());
         assertFalse(recording.draftEnabled());
-        assertEquals(Visibility.INVISIBLE, recording.keysVisibility());
+        assertEquals(Visibility.GONE, recording.keysVisibility());
+        assertEquals(Visibility.VISIBLE, recording.dictationPanelVisibility());
         assertTrue(DictationState.isActive(true, false));
 
         ViewState review = DictationState.viewState(false, true);
         assertEquals(Visibility.VISIBLE, review.draftVisibility());
         assertTrue(review.draftEnabled());
         assertEquals(Visibility.VISIBLE, review.keysVisibility());
+        assertEquals(Visibility.GONE, review.dictationPanelVisibility());
         assertTrue(DictationState.isActive(false, true));
 
         // Recording takes precedence if both flags are defensively set.
         ViewState both = DictationState.viewState(true, true);
         assertEquals(Visibility.VISIBLE, both.draftVisibility());
         assertFalse(both.draftEnabled());
-        assertEquals(Visibility.INVISIBLE, both.keysVisibility());
+        assertEquals(Visibility.GONE, both.keysVisibility());
+        assertEquals(Visibility.VISIBLE, both.dictationPanelVisibility());
         assertTrue(DictationState.isActive(true, true));
     }
 
@@ -397,5 +401,90 @@ public class DictationStateTest {
         assertFalse(DictationState.shouldPreserveOnUiModeConfigRestart(true, true, false, true));
         assertFalse(DictationState.shouldPreserveOnFinishInputView(false, false));
         assertFalse(DictationState.shouldPreserveOnFinishInputView(true, true));
+    }
+
+    @Test public void timerFormattingAndCountdownWarningTriggerAtEightySeconds() {
+        assertEquals("00:00 / 01:30", DictationState.formatTimer(0L));
+        assertEquals("00:05 / 01:30", DictationState.formatTimer(5_400L));
+        assertEquals("01:19 / 01:30", DictationState.formatTimer(79_900L));
+        assertFalse(DictationState.isCountdownWarning(79_900L));
+        assertEquals("", DictationState.countdownWarningText(79_900L));
+        assertEquals(11, DictationState.remainingSeconds(79_900L));
+
+        assertTrue(DictationState.isCountdownWarning(80_000L));
+        assertEquals(10, DictationState.remainingSeconds(80_000L));
+        assertEquals("还剩 10 秒", DictationState.countdownWarningText(80_000L));
+        assertEquals("01:20 / 01:30", DictationState.formatTimer(80_000L));
+        assertEquals("还剩 10 秒 · 01:20 / 01:30",
+                DictationState.recordingHeader(DictationState.RecordingPhase.LISTENING, 80_000L));
+
+        assertTrue(DictationState.isCountdownWarning(89_000L));
+        assertEquals(1, DictationState.remainingSeconds(89_000L));
+        assertEquals("还剩 1 秒", DictationState.countdownWarningText(89_000L));
+
+        // Clamps cleanly at or above 90 seconds.
+        assertEquals("01:30 / 01:30", DictationState.formatTimer(90_000L));
+        assertEquals("01:30 / 01:30", DictationState.formatTimer(95_000L));
+        assertEquals(0, DictationState.remainingSeconds(95_000L));
+    }
+
+    @Test public void recordingPhaseTransitionsSupportFinalizingAndBlockDuplicateStops() {
+        DictationState state = new DictationState();
+        assertEquals(DictationState.RecordingPhase.IDLE, state.phase());
+        assertFalse(state.isListening());
+        assertFalse(state.isFinalizing());
+        assertFalse(state.beginFinalizing());
+
+        state.beginLoading();
+        assertEquals(DictationState.RecordingPhase.LOADING, state.phase());
+        assertEquals("正在加载离线模型…", state.text());
+        assertEquals("离线听写 · 准备中", DictationState.recordingHeader(state.phase(), 0L));
+        assertFalse("Cannot finalize while model is still loading", state.beginFinalizing());
+
+        assertTrue(state.onListening());
+        assertFalse("Repeated onListening is a no-op", state.onListening());
+        assertTrue(state.isListening());
+
+        // Progress updates elapsed time and clamps audio level without regressing phase.
+        assertFalse(state.onProgress(0.75f, 5_100L));
+        assertEquals(5_100L, state.elapsedMs());
+        assertEquals(0.75f, state.audioLevel(), 0.0001f);
+        assertTrue(state.consumeDisplayedSecondChanged());
+        assertFalse(state.consumeDisplayedSecondChanged());
+
+        // Entering finalizing clears live audio level and blocks repeat stop taps.
+        assertTrue(state.beginFinalizing());
+        assertTrue(state.isFinalizing());
+        assertFalse(state.isListening());
+        assertEquals(0f, state.audioLevel(), 0.0001f);
+        assertEquals("正在识别…", DictationState.recordingStatusLabel(state.phase()));
+        assertEquals("正在识别…", DictationState.recordingHeader(state.phase(), state.elapsedMs()));
+        assertFalse("Duplicate finalize is ignored", state.beginFinalizing());
+
+        // Late progress or listening callbacks during finalizing do not revert to LISTENING.
+        assertFalse(state.onListening());
+        assertFalse(state.onProgress(0.9f, 6_000L));
+        assertTrue(state.isFinalizing());
+        assertEquals(0f, state.audioLevel(), 0.0001f);
+
+        state.endRecording();
+        assertEquals(DictationState.RecordingPhase.IDLE, state.phase());
+        assertEquals(0L, state.elapsedMs());
+    }
+
+    @Test public void stopReasonMapsReviewNoticesAndEmptyFailureReasons() {
+        assertEquals("", DictationState.stopNotice(Dictation.StopReason.USER_FINISHED));
+        assertEquals("", DictationState.stopNotice(null));
+        assertTrue(DictationState.stopNotice(Dictation.StopReason.TIME_LIMIT_REACHED).contains("90"));
+        assertTrue(DictationState.stopNotice(Dictation.StopReason.AUDIO_FOCUS_LOST).contains("打断"));
+
+        assertEquals(Dictation.FailureReason.EMPTY_SPEECH,
+                DictationState.emptyResultFailure(Dictation.StopReason.USER_FINISHED));
+        assertEquals(Dictation.FailureReason.EMPTY_SPEECH,
+                DictationState.emptyResultFailure(null));
+        assertEquals(Dictation.FailureReason.AUDIO_INTERRUPTED,
+                DictationState.emptyResultFailure(Dictation.StopReason.AUDIO_FOCUS_LOST));
+        assertEquals(Dictation.FailureReason.TIME_LIMIT_EMPTY,
+                DictationState.emptyResultFailure(Dictation.StopReason.TIME_LIMIT_REACHED));
     }
 }

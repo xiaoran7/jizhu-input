@@ -334,6 +334,11 @@ public class HardwareKeyRouterTest {
         assertEquals(ActionType.CANCEL_VOICE, router.onKeyDown(listening, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
         assertEquals(ActionType.CONSUME, router.onKeyDown(listening, KeyEvent.KEYCODE_A, 'a', 0, 0).type());
 
+        // Once finalizing (hasRecording=true, listening=false), repeat Enter is consumed while Escape still cancels.
+        Context finalizing = dictationRecording(false);
+        assertEquals(ActionType.CONSUME, router.onKeyDown(finalizing, KeyEvent.KEYCODE_ENTER, '\n', 0, 0).type());
+        assertEquals(ActionType.CANCEL_VOICE, router.onKeyDown(finalizing, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
+
         // While editing a dictation draft in Chinese mode: letters compose via Rime, punctuation maps,
         // digits/Backspace/Enter/Escape operate on draft and dictation actions.
         Context chineseDraft = dictationDraft(true);

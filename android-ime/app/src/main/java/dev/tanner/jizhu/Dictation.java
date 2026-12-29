@@ -38,7 +38,13 @@ final class Dictation {
     static final String VERSION = BuildConfig.VOICE_VERSION;
     static final long IDLE_RELEASE_MS = TimeUnit.MINUTES.toMillis(3);
     private static final int RATE = 16_000;
-    private static final int MAX_BYTES = RATE * 2 * 90;
+    static final int BYTES_PER_SECOND = RATE * 2;
+    static final int MAX_DURATION_SECONDS = 90;
+    static final int MAX_BYTES = BYTES_PER_SECOND * MAX_DURATION_SECONDS;
+    static final int FRAME_BYTES = 3200;
+    static final long PROGRESS_INTERVAL_MS = 100L;
+    private static final double RMS_FLOOR_DB = -50.0;
+    private static final double RMS_CEIL_DB = -6.0;
     private static final ScheduledExecutorService worker = newWorker();
     private static final ModelCache<Model> modelCache = new ModelCache<>(worker, IDLE_RELEASE_MS,
             error -> Log.e("Jizhu", "Failed to close cached dictation model", error));
@@ -46,6 +52,7 @@ final class Dictation {
     private volatile boolean stopping;
     private volatile boolean cancelled;
     private volatile boolean focusLost;
+    private volatile boolean userFinished;
 
     Dictation() {
         Handler main = new Handler(Looper.getMainLooper());
@@ -56,15 +63,33 @@ final class Dictation {
         this.uiDispatcher = uiDispatcher;
     }
 
-    record Result(String text, long started, long finished) {}
+    enum StopReason {
+        USER_FINISHED,
+        TIME_LIMIT_REACHED,
+        AUDIO_FOCUS_LOST
+    }
+
+    record Progress(float level, long elapsedMs) {}
+
+    record Result(String text, long started, long finished, StopReason stopReason) {
+        Result {
+            if (stopReason == null) stopReason = StopReason.USER_FINISHED;
+        }
+
+        Result(String text, long started, long finished) {
+            this(text, started, finished, StopReason.USER_FINISHED);
+        }
+    }
 
     enum FailureReason {
         PERMISSION_DENIED,
         MICROPHONE_UNAVAILABLE,
         AUDIO_READ_FAILED,
+        AUDIO_INTERRUPTED,
         MODEL_LOAD_FAILED,
         STORAGE_FAILED,
         EMPTY_SPEECH,
+        TIME_LIMIT_EMPTY,
         DECODING_FAILED,
         UNKNOWN
     }
@@ -106,6 +131,19 @@ final class Dictation {
     interface RecordingRunner {
         Result run() throws IOException, JSONException;
     }
+
+    interface PcmReader {
+        int read(byte[] buffer, int offset, int length);
+    }
+
+    interface SpeechDecoder {
+        boolean acceptWaveForm(byte[] data, int length);
+        String getResult();
+        String getPartialResult();
+        String getFinalResult();
+    }
+
+    record DecodedResult(String text, StopReason stopReason) {}
 
     interface AudioFocusClient {
         int request(AudioManager.OnAudioFocusChangeListener listener);
@@ -299,6 +337,11 @@ final class Dictation {
     }
 
     void start(Context context, Consumer<String> preview, Consumer<Result> complete, Consumer<FailureReason> failed) {
+        start(context, preview, null, complete, failed);
+    }
+
+    void start(Context context, Consumer<String> preview, Consumer<Progress> progress,
+               Consumer<Result> complete, Consumer<FailureReason> failed) {
         worker.execute(() -> {
             if (stopBeforeRecording(complete, failed)) return;
             try {
@@ -354,8 +397,12 @@ final class Dictation {
                                     }
                                     long started = System.currentTimeMillis();
                                     post(() -> preview.accept("正在听…"));
-                                    String text = decode(recognizer, mic, partial -> post(() -> preview.accept(partial)));
-                                    return new Result(text, started, System.currentTimeMillis());
+                                    DecodedResult decoded = decode(
+                                            recognizer,
+                                            mic,
+                                            partial -> post(() -> preview.accept(partial)),
+                                            progress == null ? null : update -> post(() -> progress.accept(update)));
+                                    return new Result(decoded.text(), started, System.currentTimeMillis(), decoded.stopReason());
                                 },
                                 mic::release,
                                 complete,
@@ -387,7 +434,11 @@ final class Dictation {
             focus = AudioFocusSession.acquire(focusClient, this::onFocusLost, onWarning);
             if (stopBeforeRecording(complete, failed)) return;
             Result result = record.run();
-            post(() -> complete.accept(result));
+            if (focusLost && result.stopReason() != StopReason.AUDIO_FOCUS_LOST) {
+                result = new Result(result.text(), result.started(), result.finished(), StopReason.AUDIO_FOCUS_LOST);
+            }
+            Result finalResult = result;
+            post(() -> complete.accept(finalResult));
         } finally {
             try {
                 releaseMic.run();
@@ -404,18 +455,21 @@ final class Dictation {
                 post(() -> failed.accept(FailureReason.MICROPHONE_UNAVAILABLE));
             } else {
                 long now = System.currentTimeMillis();
-                post(() -> complete.accept(new Result("", now, now)));
+                post(() -> complete.accept(new Result("", now, now, StopReason.USER_FINISHED)));
             }
         }
         return true;
     }
 
-    private void onFocusLost() {
+    void onFocusLost() {
         focusLost = true;
         stopping = true;
     }
 
-    void finish() { stopping = true; }
+    void finish() {
+        userFinished = true;
+        stopping = true;
+    }
 
     void cancel() {
         cancelled = true;
@@ -428,26 +482,92 @@ final class Dictation {
         });
     }
 
-    private String decode(Recognizer recognizer, AudioRecord mic, Consumer<String> onPartial)
+    private DecodedResult decode(Recognizer recognizer, AudioRecord mic,
+                                 Consumer<String> onPartial, Consumer<Progress> onProgress)
             throws IOException, JSONException {
-        byte[] frame = new byte[3200];
+        return decodeFrames(
+                mic::read,
+                new SpeechDecoder() {
+                    @Override public boolean acceptWaveForm(byte[] data, int length) {
+                        return recognizer.acceptWaveForm(data, length);
+                    }
+
+                    @Override public String getResult() {
+                        return recognizer.getResult();
+                    }
+
+                    @Override public String getPartialResult() {
+                        return recognizer.getPartialResult();
+                    }
+
+                    @Override public String getFinalResult() {
+                        return recognizer.getFinalResult();
+                    }
+                },
+                onPartial,
+                onProgress);
+    }
+
+    DecodedResult decodeFrames(PcmReader reader, SpeechDecoder decoder,
+                               Consumer<String> onPartial, Consumer<Progress> onProgress)
+            throws IOException, JSONException {
+        byte[] frame = new byte[FRAME_BYTES];
         StringBuilder confirmed = new StringBuilder();
         String last = "";
-        for (int total = 0; !stopping && total < MAX_BYTES;) {
-            int count = mic.read(frame, 0, frame.length);
+        int total = 0;
+        long lastProgressMs = -PROGRESS_INTERVAL_MS;
+        while (!stopping && total < MAX_BYTES) {
+            int count = reader.read(frame, 0, frame.length);
             if (count <= 0) throw new FailureException(FailureReason.AUDIO_READ_FAILED, "Failed to read PCM");
             total += count;
+            long elapsedMs = elapsedMillisForBytes(total);
+            if (onProgress != null && (elapsedMs - lastProgressMs >= PROGRESS_INTERVAL_MS || total >= MAX_BYTES)) {
+                lastProgressMs = elapsedMs;
+                onProgress.accept(new Progress(normalizedRms(frame, count), elapsedMs));
+            }
             String partial;
-            if (recognizer.acceptWaveForm(frame, count)) {
-                confirmed.append(transcript(recognizer.getResult(), "text"));
+            if (decoder.acceptWaveForm(frame, count)) {
+                confirmed.append(transcript(decoder.getResult(), "text"));
                 partial = confirmed.toString();
             } else {
-                partial = confirmed + transcript(recognizer.getPartialResult(), "partial");
+                partial = confirmed + transcript(decoder.getPartialResult(), "partial");
             }
-            if (!partial.isEmpty() && !partial.equals(last)) onPartial.accept(partial);
+            if (!partial.isEmpty() && !partial.equals(last) && onPartial != null) onPartial.accept(partial);
             last = partial;
         }
-        return confirmed + transcript(recognizer.getFinalResult(), "text");
+        StopReason stopReason;
+        if (focusLost) {
+            stopReason = StopReason.AUDIO_FOCUS_LOST;
+        } else if (!userFinished && total >= MAX_BYTES) {
+            stopReason = StopReason.TIME_LIMIT_REACHED;
+        } else {
+            stopReason = StopReason.USER_FINISHED;
+        }
+        String text = confirmed + transcript(decoder.getFinalResult(), "text");
+        return new DecodedResult(text, stopReason);
+    }
+
+    static float normalizedRms(byte[] pcm16le, int byteCount) {
+        if (pcm16le == null || byteCount <= 1) return 0f;
+        int limit = Math.min(pcm16le.length, byteCount) & ~1;
+        int samples = limit / 2;
+        if (samples <= 0) return 0f;
+        double sumSquares = 0.0;
+        for (int i = 0; i < limit; i += 2) {
+            int sample = (pcm16le[i] & 0xff) | (pcm16le[i + 1] << 8);
+            sumSquares += (double) sample * sample;
+        }
+        double rms = Math.sqrt(sumSquares / samples) / 32768.0;
+        if (rms <= 0.0) return 0f;
+        double db = 20.0 * Math.log10(rms);
+        if (db <= RMS_FLOOR_DB) return 0f;
+        if (db >= RMS_CEIL_DB) return 1f;
+        return (float) ((db - RMS_FLOOR_DB) / (RMS_CEIL_DB - RMS_FLOOR_DB));
+    }
+
+    static long elapsedMillisForBytes(long totalBytes) {
+        if (totalBytes <= 0L) return 0L;
+        return (totalBytes * 1000L) / BYTES_PER_SECOND;
     }
 
     private static String transcript(String json, String key) throws JSONException {

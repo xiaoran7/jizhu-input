@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Android 离线听写新增专用听写面板（`DictationPanel`）、实时音频电平与收尾/中断提示：在 `Dictation` 扩展 `StopReason`（`USER_FINISHED`、`TIME_LIMIT_REACHED`、`AUDIO_FOCUS_LOST`）、`Progress` 及零分配 `normalizedRms()`/`elapsedMillisForBytes()`，在 `decodeFrames()` 既有 3200 字节 PCM 读取循环内节流上报音量与已录时长并在 `runWithAudioFocus()` 录音结束后核对 `focusLost`；在 `DictationState` 新增 `RecordingPhase`（含 "正在识别…" 收尾态并阻止重复点停，同时保持 "取消" 可用）、80 秒起 10 秒倒计时预警、90 秒上限与音频焦点中断提示，并将空焦点中断与空超时结果分别映射至 `AUDIO_INTERRUPTED` 与 `TIME_LIMIT_EMPTY` 而非 `EMPTY_SPEECH`；`JizhuInputMethodService` 以等高主题化 `DictationPanel` 替代录音期 `View.INVISIBLE` 空白键区（兼容日夜间配色、横竖屏、系统边距与外接物理键盘折叠态），同步扩展 `DictationTest`、`DictationStateTest` 与 `HardwareKeyRouterTest` 单元测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
