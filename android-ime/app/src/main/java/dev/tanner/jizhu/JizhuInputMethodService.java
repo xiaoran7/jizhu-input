@@ -1,5 +1,7 @@
 package dev.tanner.jizhu;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.Manifest;
@@ -437,6 +439,12 @@ public final class JizhuInputMethodService extends InputMethodService {
                 case CONFIRM_VOICE -> confirmVoice();
                 case CANCEL_VOICE -> cancelVoice();
                 case REPLACE_DRAFT -> replaceDraft(action.text());
+                case DRAFT_SELECT_ALL -> draftSelectAll();
+                case DRAFT_COPY -> draftCopy();
+                case DRAFT_CUT -> draftCut();
+                case DRAFT_PASTE -> draftPaste();
+                case DRAFT_DELETE_WORD_BACKWARD -> draftDeleteWord(false);
+                case DRAFT_DELETE_WORD_FORWARD -> draftDeleteWord(true);
             }
             if (panelDismissed && panel != null && panel.root.getVisibility() == View.VISIBLE) {
                 refresh();
@@ -1227,6 +1235,90 @@ public final class JizhuInputMethodService extends InputMethodService {
         draft.setSelection(from + text.length());
         snapshotDraft();
         refresh();
+    }
+
+    private void draftSelectAll() {
+        if (draft == null || transcript == null) return;
+        draft.setSelection(0, draft.length());
+        snapshotDraft();
+    }
+
+    private void draftCopy() {
+        if (draft == null || transcript == null) return;
+        CharSequence text = draft.getText();
+        if (text == null) return;
+        int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
+        int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
+        if (from < 0 || to <= from || to > text.length()) return;
+        copyToClipboard(text.subSequence(from, to).toString());
+    }
+
+    private void draftCut() {
+        if (draft == null || transcript == null) return;
+        CharSequence text = draft.getText();
+        if (text == null) return;
+        int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
+        int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
+        if (from < 0 || to <= from || to > text.length()) return;
+        copyToClipboard(text.subSequence(from, to).toString());
+        suggestion = null;
+        draft.getText().delete(from, to);
+        draft.setSelection(from);
+        snapshotDraft();
+        refresh();
+    }
+
+    private void draftPaste() {
+        if (draft == null || transcript == null) return;
+        String text = readClipboardPlainText();
+        if (text == null || text.isEmpty()) return;
+        replaceDraft(text);
+    }
+
+    private void draftDeleteWord(boolean forward) {
+        if (draft == null || transcript == null) return;
+        CharSequence text = draft.getText();
+        if (text == null) return;
+        int length = text.length();
+        int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
+        int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
+        if (from < 0) from = to = length;
+        from = Math.min(from, length);
+        to = Math.min(to, length);
+        if (from == to) {
+            if (forward) to = DictationState.nextWordEnd(text, to);
+            else from = DictationState.previousWordStart(text, from);
+        }
+        if (from >= to) return;
+        suggestion = null;
+        draft.getText().delete(from, to);
+        draft.setSelection(from);
+        snapshotDraft();
+        refresh();
+    }
+
+    private void copyToClipboard(String text) {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null) return;
+        try {
+            clipboard.setPrimaryClip(ClipData.newPlainText("jizhu_draft", text));
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private String readClipboardPlainText() {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null) return null;
+        try {
+            if (!clipboard.hasPrimaryClip()) return null;
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return null;
+            ClipData.Item item = clip.getItemAt(0);
+            CharSequence text = item == null ? null : item.getText();
+            return text == null || text.length() == 0 ? null : text.toString();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private void snapshotDraft() {

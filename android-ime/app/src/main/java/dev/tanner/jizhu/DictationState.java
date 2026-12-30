@@ -104,10 +104,60 @@ final class DictationState {
         };
     }
 
+    private static final int WORD_KIND_WHITESPACE = 0;
+    private static final int WORD_KIND_CJK = 1;
+    private static final int WORD_KIND_WORD = 2;
+    private static final int WORD_KIND_OTHER = 3;
+
     static int clampSelection(int index, int length) {
         int max = Math.max(0, length);
         if (index < 0) return max;
         return Math.min(index, max);
+    }
+
+    static int previousWordStart(CharSequence text, int offset) {
+        if (text == null || text.length() == 0 || offset <= 0) return 0;
+        int pos = Math.min(offset, text.length());
+        while (pos > 0) {
+            int cp = Character.codePointBefore(text, pos);
+            if (!Character.isWhitespace(cp)) break;
+            pos -= Character.charCount(cp);
+        }
+        if (pos <= 0) return 0;
+        int targetKind = wordCharKind(Character.codePointBefore(text, pos));
+        while (pos > 0) {
+            int cp = Character.codePointBefore(text, pos);
+            if (wordCharKind(cp) != targetKind) break;
+            pos -= Character.charCount(cp);
+        }
+        return pos;
+    }
+
+    static int nextWordEnd(CharSequence text, int offset) {
+        if (text == null || text.length() == 0) return 0;
+        int len = text.length();
+        int pos = Math.max(0, Math.min(offset, len));
+        if (pos >= len) return len;
+        while (pos < len) {
+            int cp = Character.codePointAt(text, pos);
+            if (!Character.isWhitespace(cp)) break;
+            pos += Character.charCount(cp);
+        }
+        if (pos >= len) return len;
+        int targetKind = wordCharKind(Character.codePointAt(text, pos));
+        while (pos < len) {
+            int cp = Character.codePointAt(text, pos);
+            if (wordCharKind(cp) != targetKind) break;
+            pos += Character.charCount(cp);
+        }
+        return pos;
+    }
+
+    private static int wordCharKind(int codePoint) {
+        if (Character.isWhitespace(codePoint)) return WORD_KIND_WHITESPACE;
+        if (Character.isIdeographic(codePoint)) return WORD_KIND_CJK;
+        if (Character.isLetterOrDigit(codePoint) || codePoint == '_') return WORD_KIND_WORD;
+        return WORD_KIND_OTHER;
     }
 
     static boolean isActive(boolean hasRecording, boolean hasTranscript) {

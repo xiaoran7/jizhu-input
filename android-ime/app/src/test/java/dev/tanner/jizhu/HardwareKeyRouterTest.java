@@ -280,18 +280,30 @@ public class HardwareKeyRouterTest {
         HardwareKeyRouter router = new HardwareKeyRouter();
         Context composing = chineseComposing(4);
         Context draft = dictationDraft(true);
+        Context recording = dictationRecording(true);
+        Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, false, true);
 
-        // Ctrl+C, Ctrl+V, Alt+Tab, Meta+L pass through even during composition and dictation.
+        // Alt and Meta chords (including Ctrl+Alt and Ctrl+Meta) always pass through in all states.
+        for (Context ctx : new Context[]{composing, draft, recording, pending, chineseIdle(), englishIdle()}) {
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(ctx, KeyEvent.KEYCODE_TAB, '\t', KeyEvent.META_ALT_ON, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(ctx, KeyEvent.KEYCODE_L, 'l', KeyEvent.META_META_ON, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(ctx, KeyEvent.KEYCODE_A, 'a', KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(ctx, KeyEvent.KEYCODE_V, 'v', KeyEvent.META_CTRL_ON | KeyEvent.META_META_ON, 0).type());
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyUp(ctx, KeyEvent.KEYCODE_TAB, KeyEvent.META_ALT_ON).type());
+        }
+
+        // Idle Ctrl shortcuts still pass through to the host editor.
         assertEquals(ActionType.PASS_THROUGH,
-                router.onKeyDown(composing, KeyEvent.KEYCODE_C, 'c', KeyEvent.META_CTRL_ON, 0).type());
+                router.onKeyDown(chineseIdle(), KeyEvent.KEYCODE_C, 'c', KeyEvent.META_CTRL_ON, 0).type());
         assertEquals(ActionType.PASS_THROUGH,
-                router.onKeyDown(composing, KeyEvent.KEYCODE_V, 'v', KeyEvent.META_CTRL_ON, 0).type());
+                router.onKeyDown(chineseIdle(), KeyEvent.KEYCODE_V, 'v', KeyEvent.META_CTRL_ON, 0).type());
         assertEquals(ActionType.PASS_THROUGH,
-                router.onKeyDown(composing, KeyEvent.KEYCODE_TAB, '\t', KeyEvent.META_ALT_ON, 0).type());
-        assertEquals(ActionType.PASS_THROUGH,
-                router.onKeyDown(draft, KeyEvent.KEYCODE_L, 'l', KeyEvent.META_META_ON, 0).type());
-        assertEquals(ActionType.PASS_THROUGH,
-                router.onKeyUp(composing, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON).type());
+                router.onKeyUp(chineseIdle(), KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON).type());
 
         // System/media keys pass through without intercepting.
         assertEquals(ActionType.PASS_THROUGH,
@@ -303,6 +315,125 @@ public class HardwareKeyRouterTest {
 
         // Combining dead keys are not treated as printable characters.
         assertFalse(HardwareKeyRouter.isPrintableChar(KeyCharacterMap.COMBINING_ACCENT | '^'));
+    }
+
+    @Test public void ctrlEditingShortcutsRouteToDraftAndConsumeInActiveStates() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        int[] ctrlEditingKeys = {
+                KeyEvent.KEYCODE_A,
+                KeyEvent.KEYCODE_C,
+                KeyEvent.KEYCODE_X,
+                KeyEvent.KEYCODE_V,
+                KeyEvent.KEYCODE_Z,
+                KeyEvent.KEYCODE_Y,
+                KeyEvent.KEYCODE_DEL,
+                KeyEvent.KEYCODE_FORWARD_DEL
+        };
+        ActionType[] expectedDraftActions = {
+                ActionType.DRAFT_SELECT_ALL,
+                ActionType.DRAFT_COPY,
+                ActionType.DRAFT_CUT,
+                ActionType.DRAFT_PASTE,
+                ActionType.CONSUME,
+                ActionType.CONSUME,
+                ActionType.DRAFT_DELETE_WORD_BACKWARD,
+                ActionType.DRAFT_DELETE_WORD_FORWARD
+        };
+
+        // Dictation draft (Chinese and English modes): routes editing chords to draft actions and consumes Z/Y/Ctrl+Shift+Z.
+        for (Context draft : new Context[]{dictationDraft(true), dictationDraft(false)}) {
+            for (int i = 0; i < ctrlEditingKeys.length; i++) {
+                int keyCode = ctrlEditingKeys[i];
+                Action down = router.onKeyDown(draft, keyCode, 0, KeyEvent.META_CTRL_ON, 0);
+                assertEquals("Unexpected draft action for keyCode " + keyCode, expectedDraftActions[i], down.type());
+                assertEquals(ActionType.CONSUME, router.onKeyUp(draft, keyCode, KeyEvent.META_CTRL_ON).type());
+                assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, keyCode, KeyEvent.META_CTRL_ON).type());
+            }
+            assertEquals(ActionType.CONSUME, router.onKeyDown(
+                    draft, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON, 0).type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(
+                    draft, KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON).type());
+            // Non-editing Ctrl shortcuts still pass through.
+            assertEquals(ActionType.PASS_THROUGH,
+                    router.onKeyDown(draft, KeyEvent.KEYCODE_F, 'f', KeyEvent.META_CTRL_ON, 0).type());
+        }
+
+        // Recording, Rime composition, pending retry, and composing-inside-draft consume all Ctrl editing shortcuts.
+        Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, false, true);
+        Context composingInDraft = new Context(CHINESE_POLICY, true, false, true, false, 3, true, false, false, true, false, false, true);
+        Context[] consumeContexts = {
+                dictationRecording(false),
+                dictationRecording(true),
+                chineseComposing(4),
+                chineseComposing(0, false, false),
+                pending,
+                composingInDraft
+        };
+        for (Context ctx : consumeContexts) {
+            for (int keyCode : ctrlEditingKeys) {
+                Action down = router.onKeyDown(ctx, keyCode, 0, KeyEvent.META_CTRL_ON, 0);
+                assertEquals("Expected CONSUME for keyCode " + keyCode, ActionType.CONSUME, down.type());
+                assertEquals(ActionType.CONSUME, router.onKeyUp(ctx, keyCode, KeyEvent.META_CTRL_ON).type());
+                assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(ctx, keyCode, KeyEvent.META_CTRL_ON).type());
+            }
+            assertEquals(ActionType.CONSUME, router.onKeyDown(
+                    ctx, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON, 0).type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(
+                    ctx, KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON).type());
+        }
+
+        // Idle, directOnly, and rimeBlocked states pass all Ctrl shortcuts through unchanged.
+        Context direct = new Context(DIRECT_POLICY, false, false, false, false, 0, false, false, false, true, false, false, true);
+        Context blocked = new Context(CHINESE_POLICY, false, true, false, false, 0, false, false, false, true, false, false, true);
+        for (Context ctx : new Context[]{chineseIdle(), englishIdle(), direct, blocked}) {
+            for (int keyCode : ctrlEditingKeys) {
+                assertEquals(ActionType.PASS_THROUGH,
+                        router.onKeyDown(ctx, keyCode, 0, KeyEvent.META_CTRL_ON, 0).type());
+                assertEquals(ActionType.PASS_THROUGH,
+                        router.onKeyUp(ctx, keyCode, KeyEvent.META_CTRL_ON).type());
+            }
+        }
+    }
+
+    @Test public void ctrlShiftChordsClearPendingShiftAndNeverSwitchLanguage() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        Context draft = dictationDraft(true);
+        Context idle = chineseIdle();
+        int ctrlShift = KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON;
+
+        // Shift pressed first, then Ctrl+Shift+Z in draft: Shift release must not switch language.
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(draft, KeyEvent.KEYCODE_SHIFT_LEFT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyDown(draft, KeyEvent.KEYCODE_Z, 0, ctrlShift, 0).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyUp(draft, KeyEvent.KEYCODE_Z, ctrlShift).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(draft, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.META_CTRL_ON).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(draft, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+
+        // Ctrl pressed first, then Shift, then Ctrl+Shift+A in draft: Shift release must not switch language.
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(draft, KeyEvent.KEYCODE_CTRL_LEFT, 0, KeyEvent.META_CTRL_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(draft, KeyEvent.KEYCODE_SHIFT_LEFT, 0, ctrlShift, 0).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyDown(draft, KeyEvent.KEYCODE_A, 0, ctrlShift, 0).type());
+        assertEquals(ActionType.CONSUME,
+                router.onKeyUp(draft, KeyEvent.KEYCODE_A, ctrlShift).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(draft, KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.META_SHIFT_ON).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(draft, KeyEvent.KEYCODE_SHIFT_LEFT, 0).type());
+
+        // Shift pressed first, then Ctrl+Shift+Z in idle mode: still clears pendingShiftKeyCode.
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_SHIFT_RIGHT, 0, KeyEvent.META_SHIFT_ON, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(idle, KeyEvent.KEYCODE_Z, 0, ctrlShift, 0).type());
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyUp(idle, KeyEvent.KEYCODE_SHIFT_RIGHT, 0).type());
     }
 
     @Test public void directOnlyAndRimeBlockedPassThroughAllKeys() {
@@ -511,6 +642,12 @@ public class HardwareKeyRouterTest {
                 ActionType.CONFIRM_VOICE,
                 ActionType.CANCEL_VOICE,
                 ActionType.REPLACE_DRAFT,
+                ActionType.DRAFT_SELECT_ALL,
+                ActionType.DRAFT_COPY,
+                ActionType.DRAFT_CUT,
+                ActionType.DRAFT_PASTE,
+                ActionType.DRAFT_DELETE_WORD_BACKWARD,
+                ActionType.DRAFT_DELETE_WORD_FORWARD,
                 null
         };
         for (ActionType type : neverReopenActions) {
@@ -767,7 +904,13 @@ public class HardwareKeyRouterTest {
                 ActionType.FINISH_RECORDING,
                 ActionType.CONFIRM_VOICE,
                 ActionType.CANCEL_VOICE,
-                ActionType.REPLACE_DRAFT
+                ActionType.REPLACE_DRAFT,
+                ActionType.DRAFT_SELECT_ALL,
+                ActionType.DRAFT_COPY,
+                ActionType.DRAFT_CUT,
+                ActionType.DRAFT_PASTE,
+                ActionType.DRAFT_DELETE_WORD_BACKWARD,
+                ActionType.DRAFT_DELETE_WORD_FORWARD
         };
         for (ActionType type : dismissActions) {
             assertTrue("Expected shouldDismissPanel to be true for " + type,

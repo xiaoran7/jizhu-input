@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Android 物理键盘在听写录音、听写改稿、Rime 组词或失败待重试期间按下 Ctrl 编辑快捷键（`Ctrl+A`、`Ctrl+C`、`Ctrl+X`、`Ctrl+V`、`Ctrl+Z`、`Ctrl+Y`、`Ctrl+Shift+Z`、`Ctrl+Backspace`、`Ctrl+Delete`）直接透传至宿主输入框并触发 `onUpdateSelection()` 误取消语音或清空状态的问题：在 `HardwareKeyRouter` 拆分 `Alt`/`Meta` 系统快捷键与 `Ctrl` 修饰键路由（任意快捷键修饰键均清理 `pendingShiftKeyCode` 以防 `Ctrl+Shift` 抬键误切语，且保留 `Alt+*`/`Meta+*`、空闲态、`directOnly` 与 `rimeBlocked` 放行），新增 `routeCtrlShortcutKeyDown()` 与 6 个听写草稿动作（`DRAFT_SELECT_ALL`、`DRAFT_COPY`、`DRAFT_CUT`、`DRAFT_PASTE`、`DRAFT_DELETE_WORD_BACKWARD`、`DRAFT_DELETE_WORD_FORWARD`，同步纳入 `shouldDismissPanel()` 与 `shouldRequestShowWindow()`），在录音、组词和待重试态消费对应按下与抬键事件；在 `DictationState` 新增兼容代理对、CJK 与 ASCII 词边界的 `previousWordStart()`/`nextWordEnd()` 纯 Java 辅助函数；在 `JizhuInputMethodService` 实现听写草稿全选、复制、剪切、纯文本粘贴与按词删除处理器并同步 `DictationState` 快照，同时更新并补充 `HardwareKeyRouterTest` 与 `DictationStateTest` 单元测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
