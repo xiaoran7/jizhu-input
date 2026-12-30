@@ -472,10 +472,12 @@ private:
                 size_t offset = front ? 0 : lower.size() - n;
                 auto token = lower.substr(offset, n);
                 if (!english(token)) continue;
-                auto other = front ? lower.substr(n) : lower.substr(0, offset);
-                if (english(other)) continue;
                 auto word = std::string_view(raw_).substr(offset, n);
                 const bool plain = word == token || (front && word.substr(1) == token.substr(1));
+                auto other = front ? lower.substr(n) : lower.substr(0, offset);
+                auto otherRaw = front ? std::string_view(raw_).substr(n)
+                                      : std::string_view(raw_).substr(0, offset);
+                if (plain ? english(other) : strictEnglish(other, otherRaw)) continue;
                 // Guard lowercase and TitleCase prefix matches against full-syllable pinyin,
                 // short affixes, adaptiveWords, and consonant-doubled -ing suffixes.
                 if (plain) {
@@ -504,7 +506,8 @@ private:
             const auto end = std::min(raw_.find_first_not_of(capitals, pos), raw_.size());
             const auto length = end - pos;
             if (length >= 2 && length < raw_.size()) {
-                if (english(lower.substr(0, pos)) || english(lower.substr(end))) return {};
+                if (strictEnglish(lower.substr(0, pos), std::string_view(raw_).substr(0, pos)) ||
+                    strictEnglish(lower.substr(end), std::string_view(raw_).substr(end))) return {};
                 auto result = join(pos, length);
                 if (!result.empty()) return result;
             }
@@ -589,10 +592,6 @@ private:
         const bool fullPinyin = fullSyllables(preedit_);
         bool shortWord = containsSorted(contextWords, lower);
         bool upper = lower != raw_;
-        bool word = english(lower) || (shortWord && englishContext_) ||
-                    ((upper || !fullPinyin) && englishCompound(lower));
-        auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_, fullPinyin);
-        bool englishTypo = extra.kind == "english";
         bool hasLower = false;
         bool hasInnerUpper = false;
         for (size_t i = 0; i < raw_.size(); ++i) {
@@ -600,6 +599,11 @@ private:
             else if (i > 0 && raw_[i] >= 'A' && raw_[i] <= 'Z') hasInnerUpper = true;
         }
         const bool explicitMixedCase = hasLower && hasInnerUpper;
+        bool word = english(lower) || (shortWord && englishContext_) ||
+                    ((upper || !fullPinyin) &&
+                     englishCompound(lower, explicitMixedCase ? std::string_view(raw_) : std::string_view{}));
+        auto extra = word || upper ? Suggestion{} : spellings_.correction(lower, preedit_, fullPinyin);
+        bool englishTypo = extra.kind == "english";
         auto combination = (englishContext_ && !explicitMixedCase) || word || englishTypo || lower.size() > 64
                                ? ""
                                : mixed(lower, fullPinyin);

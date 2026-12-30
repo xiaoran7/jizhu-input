@@ -33,6 +33,7 @@ struct FakeRimeState {
     size_t iteratorSteps = 0;
     std::vector<size_t> selectedNativeIndices;
     std::string probeInput;
+    size_t probeCalls = 0;
     std::unordered_map<std::string, ProbeTranslation> probeTranslations;
     RimeCandidate probeCandidate{};
 
@@ -173,6 +174,7 @@ void fakeCandidateListEnd(RimeCandidateListIterator* it) {
 Bool fakeSetInput(RimeSessionId session, const char* input) {
     if (!g_state || !input || session == g_state->mainSession) return False;
     g_state->probeInput = input;
+    ++g_state->probeCalls;
     return True;
 }
 
@@ -782,6 +784,137 @@ void testMixedCuratedBrandWords() {
     }
 }
 
+void testMixedAdaptiveWordsAndEnglishControls() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"you", {"you", "有"}},
+        {"can", {"can", "参"}},
+        {"yong", {"yong", "用"}},
+        {"he", {"he", "和"}},
+        {"to", {"to", "妥"}},
+        {"open", {"o pen", "偶喷"}},
+        {"for", {"fo r", "假"}},
+        {"thank", {"t han k", "假"}},
+        {"are", {"a re", "假"}},
+        {"not", {"no t", "假"}},
+        {"test", {"te si", "特"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    struct Case {
+        const char* input;
+        const char* expected;
+    };
+    const Case adaptiveCases[] = {
+        {"youPR", "有PR"},
+        {"youAPI", "有API"},
+        {"youBUG", "有BUG"},
+        {"youAI", "有AI"},
+        {"youGitHub", "有GitHub"},
+        {"PRyou", "PR有"},
+        {"AIyou", "AI有"},
+        {"canPR", "参PR"},
+        {"canAPI", "参API"},
+        // Additional control syllables continue to compose.
+        {"yongPR", "用PR"},
+        {"heAPI", "和API"},
+        {"heGitHub", "和GitHub"},
+        {"PRyong", "PR用"},
+    };
+
+    for (const auto& tc : adaptiveCases) {
+        composer.clear();
+        typeString(composer, tc.input);
+        auto view = composer.view();
+        assert(view.preedit == tc.input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == tc.expected);
+        assert(view.candidates[1] == tc.input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == tc.expected);
+        assert(composer.selection().kind == "mixed");
+
+        // Slot 2 preserves literal English fallback.
+        typeString(composer, tc.input);
+        assert(composer.select(1));
+        assert(composer.takeCommit() == tc.input);
+        assert(composer.selection().kind == "english");
+    }
+
+    // Pure English words, lowercase compounds, and CamelCase English compounds stay literal
+    // English in slot 1 without triggering any Rime probe_ lookups.
+    const char* zeroProbeControls[] = {
+        "ThankYou",
+        "YouAre",
+        "CanNot",
+        "ForYou",
+        "OpenAI",
+        "you",
+        "can",
+        "cannot",
+        "youapi",
+        "YouAPI",
+    };
+    for (const char* input : zeroProbeControls) {
+        composer.clear();
+        state.probeCalls = 0;
+        typeString(composer, input);
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+        assert(state.probeCalls == 0);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+
+    // Uppercase controls and sentence-initial capitalized adaptiveWords stay literal English.
+    const char* literalControls[] = {
+        "ToPDF",
+        "ToAPI",
+        "APITo",
+        "PDFTest",
+        "YouPR",
+    };
+    for (const char* input : literalControls) {
+        composer.clear();
+        typeString(composer, input);
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+
+    // When Rime probe_ cannot translate the adaptive syllable, mixed() returns empty and
+    // slot 1 falls back to literal English.
+    state.probeTranslations.erase("you");
+    for (const char* input : {"youPR", "youAPI", "youGitHub", "PRyou"}) {
+        composer.clear();
+        typeString(composer, input);
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+}
+
 void testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect() {
     struct Case {
         std::string lower;
@@ -870,6 +1003,7 @@ int main() {
     testMixedCapitalizedPinyinAcronyms();
     testMixedUppercaseControlsRemainLiteral();
     testMixedCuratedBrandWords();
+    testMixedAdaptiveWordsAndEnglishControls();
     testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
     std::cout << "All input-core composer tests passed!\n";
     return 0;

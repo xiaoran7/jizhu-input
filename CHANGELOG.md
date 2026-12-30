@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复共享核心在中文模式下将小写 `adaptiveWords` 音节（`you`、`can`）与大写缩写或混输品牌词组合（如 `youPR`、`youAPI`、`youBUG`、`youAI`、`youGitHub`、`PRyou`、`AIyou`、`canPR`、`canAPI`）误回退为纯拉丁原文的问题：在 `input-core/prediction.h` 新增大小写敏感的 `lowercaseAdaptiveWord` 与 `strictEnglish` 辅助判定，并扩展 `englishCompound` 接收可选原始输入切片以在显式大小写混输中放行小写 `adaptiveWords` 与非普通英文词的组合；在 `input-core/composer.h` 的 `Composer::rankChinese` 与 `Composer::mixed` 的前后缀及大写缩写扫描循环中接入上述判定，保持纯英文单词（`you`、`can`）、小写复合词（`cannot`、`youapi`）与 CamelCase 英文复合词（`ThankYou`、`YouAre`、`CanNot`、`ForYou`、`OpenAI`、`ToPDF`、`ToAPI`、`APITo`、`PDFTest`）原文直出且不增加 Rime `probe_` 探测开销；同步在 `input-core/test/composer_test.cpp` 与 `input-core/test/prediction_test.cpp` 补充回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。
