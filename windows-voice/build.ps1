@@ -25,6 +25,11 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Microphone consent test build failed' }
     & $consentTest
     if ($LASTEXITCODE -ne 0) { throw "Microphone consent test failed: $LASTEXITCODE" }
+    $stallTest = Join-Path $OutputDirectory 'microphone_stall_test.exe'
+    & g++ -std=c++20 -Wall -Wextra -Werror -static (Join-Path $repository 'windows-tsf\test\microphone_stall_test.cpp') -o $stallTest
+    if ($LASTEXITCODE -ne 0) { throw 'Microphone stall test build failed' }
+    & $stallTest
+    if ($LASTEXITCODE -ne 0) { throw "Microphone stall test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $PSScriptRoot 'test\make-wav.ps1') $OutputDirectory
     }

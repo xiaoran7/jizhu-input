@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复 Windows 语音听写（WinMM）在 USB 或蓝牙麦克风中途断流或持续返回零字节缓冲时卡在 "正在听…" 长达 90 秒并误报 `empty_speech` 的问题：新增可移植 C++20 策略头 `windows-voice/microphone_stall.h`（`MicrophoneStallWatchdog`，默认 4 秒首帧宽限、3 秒录音中停流阈值与 90 秒总时长上限），在 `windows-voice/microphone.cpp` 的 `captureMicrophone()` 中仅于收到 `WHDR_DONE` 且 `header.dwBytesRecorded > 0` 时刷新活跃时间，超时或达到 90 秒上限仍为零字节时抛出 `VoiceError(ErrorCode::audio_read_failed, ...)`，复用既有工作进程错误回包与 TSF 弹窗 "录音读取中断，请重试" / "Enter 重试    Esc 关闭" 恢复流程且保持常驻工作进程热态，同时保持静音有效缓冲、提前取消/停止与 `Microphone::~Microphone()` 资源清理语义不变；同步新增 `windows-tsf/test/microphone_stall_test.cpp` 并接入 `windows-voice/build.ps1 -Test` 与 `windows-tsf/build.ps1 -Test`。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

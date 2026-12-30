@@ -68,6 +68,11 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Microphone consent test build failed' }
     & $microphoneConsentTest
     if ($LASTEXITCODE -ne 0) { throw "Microphone consent test failed: $LASTEXITCODE" }
+    $microphoneStallTest = Join-Path $OutputDirectory 'microphone_stall_test.exe'
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\microphone_stall_test.cpp') -o $microphoneStallTest
+    if ($LASTEXITCODE -ne 0) { throw 'Microphone stall test build failed' }
+    & $microphoneStallTest
+    if ($LASTEXITCODE -ne 0) { throw "Microphone stall test failed: $LASTEXITCODE" }
     $popupThemeTest = Join-Path $OutputDirectory 'popup_theme_test.exe'
     & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\popup_theme_test.cpp') -o $popupThemeTest
     if ($LASTEXITCODE -ne 0) { throw 'Popup theme test build failed' }
