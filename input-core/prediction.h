@@ -248,7 +248,7 @@ public:
                 for (size_t i = 1; i < code.size(); ++i) {
                     std::swap(code[i - 1], code[i]);
                     auto it = weights_.find(code);
-                    if (it != weights_.end() && it->second > weight) {
+                    if (it != weights_.end() && (it->second > weight || best.spelling.empty())) {
                         best = {"", "correction", code};
                         weight = it->second;
                     }

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 修复共享核心 `Spellings::correction()` 在相邻键换位纠错循环中忽略权重为 `0` 的单音节与单词条自定义词典项（如 `zhagn` → `zhang`、`zhogn` → `zhong`、`osamt` → `osmat`）的问题：将 `input-core/prediction.h` 的换位命中条件放宽为 `it != weights_.end() && (it->second > weight || best.spelling.empty())`，在无更高权重候选时允许回退匹配权重为 `0` 的词典词条并保持 `preferred = false`，同时维持 `Spellings::load`、多音节权重优先排序及 `hhao` 等单音节缩写删字守卫不变，并在 `input-core/test/prediction_test.cpp` 补充单音节换位、单词条自定义词、多音节权重优先及删字守卫回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

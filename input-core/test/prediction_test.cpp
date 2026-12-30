@@ -247,11 +247,17 @@ void testSpellingsCorrection() {
         f << "图层\ttu ceng\t500\n";
         f << "机杼\tji zhu\t800\n";
         f << "方案\tfang an\t600\n";
+        f << "方法\tfang fa\t400\n";
         f << "今天天气\tjin tian tian qi\t900\n";
+        f << "张\tzhang\t1000\n";
+        f << "中\tzhong\t1000\n";
+        f << "好\thao\t1000\n";
+        f << "占位\tafngaf\t1000\n";
     }
     {
         std::ofstream f(tmp.path / "jizhu.dict.yaml");
         f << "小红书\txiao hong shu\t700\n";
+        f << "Osmat\tosmat\t1000\n";
     }
 
     jizhu::Spellings spellings;
@@ -270,6 +276,33 @@ void testSpellingsCorrection() {
     assert(trans.kind == "correction");
     assert(trans.spelling == "tuceng");
     assert(!trans.preferred);
+
+    // Weight-zero single-syllable and single-token custom word transpositions.
+    for (const auto& [typo, preedit, expected] :
+         std::initializer_list<std::tuple<const char*, const char*, const char*>>{
+             {"zhagn", "z h a g n", "zhang"},
+             {"zhogn", "z h o g n", "zhong"},
+             {"osamt", "o s a m t", "osmat"},
+         }) {
+        auto single = spellings.correction(typo, preedit, false);
+        assert(single.kind == "correction");
+        assert(single.spelling == expected);
+        assert(!single.preferred);
+    }
+
+    // Weighted multi-syllable transposition outranks weight-zero matches regardless of swap order.
+    auto zeroBeforeWeighted = spellings.correction("fangaf", "fang a f", false);
+    assert(zeroBeforeWeighted.kind == "correction");
+    assert(zeroBeforeWeighted.spelling == "fangfa");
+    assert(!zeroBeforeWeighted.preferred);
+    auto weightedBeforeZero = spellings.correction("afngfa", "a f n g fa", false);
+    assert(weightedBeforeZero.kind == "correction");
+    assert(weightedBeforeZero.spelling == "fangfa");
+    assert(!weightedBeforeZero.preferred);
+
+    // Single-syllable weight-zero deletion guard still skips abbreviations like hhao.
+    auto abbrev = spellings.correction("hhao", "h hao", false);
+    assert(abbrev.spelling.empty() && !abbrev.preferred);
 
     // Repeated letter pinyin correction.
     auto dup = spellings.correction("jizhhhu", "ji z h h h u", false);
