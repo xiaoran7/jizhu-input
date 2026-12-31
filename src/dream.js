@@ -30,6 +30,59 @@ function evidence(database, now) {
     .map(({ spelling, text, kind, count }) => ({ spelling, text, kind, count }));
 }
 
+function modelError(dreamErrorKind, message, extra = {}) {
+  return Object.assign(new Error(message), { dreamErrorKind, ...extra });
+}
+
+const TIMEOUT_CODES = new Set([
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT'
+]);
+
+const NETWORK_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'ECONNRESET',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EPIPE',
+  'ECONNABORTED',
+  'UND_ERR_CONNECT',
+  'UND_ERR_SOCKET'
+]);
+
+function classifyDreamError(error) {
+  const httpStatus = Number.isInteger(error?.httpStatus) ? error.httpStatus : null;
+  if (error?.dreamErrorKind === 'http' || httpStatus !== null) {
+    if (httpStatus === 401 || httpStatus === 403) {
+      return `模型调用失败：鉴权失败（HTTP ${httpStatus}），请检查模型 API 密钥或权限`;
+    }
+    if (httpStatus === 429) {
+      return '模型调用失败：请求触发限流（HTTP 429），请稍后重试';
+    }
+    if (httpStatus !== null && httpStatus >= 500 && httpStatus <= 599) {
+      return `模型调用失败：上游服务异常（HTTP ${httpStatus}），请稍后重试`;
+    }
+    if (httpStatus !== null) {
+      return `模型调用失败：请求被拒绝（HTTP ${httpStatus}），请检查模型地址与模型名称配置`;
+    }
+  }
+  if (error?.dreamErrorKind === 'invalid_output' || error instanceof SyntaxError) {
+    return '模型调用失败：模型返回结果格式无效，请检查模型配置或稍后重试';
+  }
+  const codes = [error?.code, error?.cause?.code].filter(code => typeof code === 'string');
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || codes.some(code => TIMEOUT_CODES.has(code))) {
+    return '模型调用失败：请求超时，请稍后重试或检查模型服务响应速度';
+  }
+  if (error instanceof TypeError || codes.some(code => NETWORK_CODES.has(code) || code.startsWith('ERR_TLS_'))) {
+    return '模型调用失败：网络连接异常，请检查模型服务地址与网络连通性';
+  }
+  return '模型调用失败：发生未知异常，请检查梦游模型配置后重试';
+}
+
 export function configuredModel(env) {
   const { JIZHU_DREAM_URL: url, JIZHU_DREAM_MODEL: model, JIZHU_DREAM_KEY: key } = env;
   if (!url && !model && !key) return null;
@@ -52,8 +105,26 @@ export function configuredModel(env) {
         ]
       })
     });
-    if (!response.ok) throw new Error('model request failed');
-    return JSON.parse((await response.json()).choices[0].message.content);
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      throw modelError('http', 'model request failed', { httpStatus: response.status });
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
+      throw modelError('invalid_output', 'invalid model response');
+    }
+    const content = payload?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string') {
+      throw modelError('invalid_output', 'invalid model response');
+    }
+    try {
+      return JSON.parse(content);
+    } catch {
+      throw modelError('invalid_output', 'invalid model json');
+    }
   };
 }
 
@@ -61,7 +132,7 @@ function selectedWords(words, result) {
   if (typeof result?.summary !== 'string' || !result.summary.trim() || result.summary.length > 500 ||
       !Array.isArray(result.ids) || result.ids.length > 32 ||
       result.ids.some(id => !Number.isInteger(id) || !words[id])) {
-    throw new Error('invalid summary');
+    throw modelError('invalid_output', 'invalid summary');
   }
   const selected = new Map();
   for (const id of result.ids) {
@@ -116,6 +187,9 @@ export function createDream(database, summarize) {
     return {
       automatic: !!automatic, configured: !!summarize, running, attempted_ms, generated_ms, summary,
       version, habits: JSON.parse(habits), error,
+      removed_habits: database.prepare(
+        'SELECT spelling, candidate AS text, removed_ms FROM removed_habits ORDER BY removed_ms DESC, spelling ASC, candidate ASC'
+      ).all(),
       devices: database.prepare('SELECT device_id, last_seen_ms, enabled, display_name, platform FROM habit_devices ORDER BY last_seen_ms DESC').all()
     };
   }
@@ -148,7 +222,7 @@ export function createDream(database, summarize) {
     } else {
       const update = database.prepare('UPDATE habit_devices SET enabled = ? WHERE device_id = ?');
       if (!update.run(Number(input.enabled), input.device_id).changes) fail(404, '找不到设备');
-      database.exec('UPDATE dream SET version = version + 1');
+      if (!running) database.exec('UPDATE dream SET version = version + 1');
     }
     return overview();
   }
@@ -248,7 +322,7 @@ export function createDream(database, summarize) {
       }
     } catch (error) {
       if (error.statusCode === 409) throw error;
-      const message = '模型调用失败或结果无效，请检查梦游模型配置';
+      const message = classifyDreamError(error);
       try {
         database.prepare('UPDATE dream SET error = ?').run(message);
       } catch {

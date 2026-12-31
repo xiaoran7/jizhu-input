@@ -11,6 +11,16 @@ const undoLive = find('#undo-live');
 const undoBanner = find('#undo-banner');
 const undoText = find('#undo-text');
 const undoBtn = find('#undo-btn');
+const errorBanner = find('#error-banner');
+const errorBannerText = find('#error-banner-text');
+const errorBannerTime = find('#error-banner-time');
+const retryRun = find('#retry-run');
+const attemptDate = find('#attempt-date');
+const removedSection = find('#removed-section');
+const removedToggle = find('#removed-toggle');
+const removedArrow = find('#removed-arrow');
+const removedHeadingText = find('#removed-heading-text');
+const removedPanel = find('#removed-panel');
 
 const TOKEN_KEY = 'jizhu.dream.token';
 const UNDO_KEY = 'jizhu.dream.undo';
@@ -65,6 +75,7 @@ let activeMutations = 0;
 let editingDeviceId = null;
 let editingDeviceValue = '';
 let confirmRemoveDeviceId = null;
+let removedExpanded = false;
 let sessionController = typeof AbortController === 'function' ? new AbortController() : null;
 let readController = typeof AbortController === 'function' ? new AbortController() : null;
 
@@ -97,7 +108,7 @@ function isStaleVersion(data) {
 }
 
 function resetPersistentControls() {
-  for (const control of [connect, refresh, auto, undoBtn]) {
+  for (const control of [connect, refresh, auto, undoBtn, retryRun]) {
     control.disabled = false;
     control.removeAttribute('aria-busy');
   }
@@ -136,6 +147,7 @@ function captureFocus() {
     };
   }
   if (active.dataset?.habitIndex !== undefined) return { type: 'habit', index: Number(active.dataset.habitIndex) };
+  if (active.dataset?.removedIndex !== undefined) return { type: 'removed', index: Number(active.dataset.removedIndex) };
   if (active.id) return { type: 'id', id: active.id };
   return null;
 }
@@ -174,9 +186,20 @@ function restoreFocus(target, force = false) {
     const buttons = [...find('#habits').querySelectorAll('button[data-habit-index]')];
     candidate = buttons.length ? buttons[Math.min(target.index, buttons.length - 1)] : find('#habits-heading');
     if (!canFocus(candidate)) candidate = find('#habits-heading');
+  } else if (target?.type === 'removed') {
+    const buttons = [...find('#removed-habits').querySelectorAll('button[data-removed-index]')];
+    if (buttons.length) {
+      candidate = buttons[Math.min(target.index, buttons.length - 1)];
+    } else {
+      const habitButtons = [...find('#habits').querySelectorAll('button[data-habit-index]')];
+      candidate = habitButtons.length ? habitButtons[0] : find('#habits-heading');
+    }
+    if (!canFocus(candidate)) {
+      candidate = canFocus(removedToggle) ? removedToggle : find('#habits-heading');
+    }
   } else if (target?.type === 'id') {
     candidate = find('#' + target.id);
-    if (target.id === 'run' && !canFocus(candidate)) {
+    if ((target.id === 'run' || target.id === 'retry-run') && !canFocus(candidate)) {
       candidate = canFocus(auto) ? auto : refresh;
     } else if (target.id === 'undo-btn' && !canFocus(candidate)) {
       const buttons = [...find('#habits').querySelectorAll('button[data-habit-index]')];
@@ -196,6 +219,14 @@ function syncRunButton(data) {
   run.disabled = !configured || running;
   run.textContent = running ? '正在总结…' : '立即总结';
   run.setAttribute('aria-busy', running ? 'true' : 'false');
+  retryRun.disabled = !configured || running;
+  retryRun.setAttribute('aria-busy', running ? 'true' : 'false');
+}
+
+function syncRemovedToggle() {
+  removedToggle.setAttribute('aria-expanded', String(removedExpanded));
+  removedPanel.hidden = !removedExpanded;
+  removedArrow.textContent = removedExpanded ? '▾' : '▸';
 }
 
 function updateStatus() {
@@ -258,16 +289,25 @@ function logout() {
   editingDeviceId = null;
   editingDeviceValue = '';
   confirmRemoveDeviceId = null;
+  removedExpanded = false;
   removeSession(TOKEN_KEY);
   clearPendingUndo();
   resetPersistentControls();
   login.reset();
   setTokenError(false);
   message.textContent = '';
+  errorBanner.hidden = true;
+  errorBannerText.textContent = '';
+  errorBannerTime.textContent = '';
+  errorBannerTime.hidden = true;
+  attemptDate.textContent = '';
+  attemptDate.hidden = true;
+  removedSection.hidden = true;
+  syncRemovedToggle();
   updateStatus();
   syncRunButton(null);
   connected(false);
-  for (const selector of ['#summary', '#date', '#devices', '#habits']) find(selector).replaceChildren();
+  for (const selector of ['#summary', '#date', '#devices', '#habits', '#removed-habits']) find(selector).replaceChildren();
   tokenInput.focus();
 }
 
@@ -375,8 +415,21 @@ function render(data) {
   auto.checked = data.automatic;
   auto.disabled = !data.configured && !data.automatic;
   syncRunButton(data);
+  const hasError = typeof data.error === 'string' && data.error.trim().length > 0;
+  errorBanner.hidden = !hasError;
+  errorBannerText.textContent = hasError ? data.error : '';
+  if (hasError && data.attempted_ms) {
+    errorBannerTime.textContent = '最近尝试：' + date(data.attempted_ms);
+    errorBannerTime.hidden = false;
+  } else {
+    errorBannerTime.textContent = '';
+    errorBannerTime.hidden = true;
+  }
   find('#summary').textContent = data.summary || 'AI 会从近 30 天重复确认的中英文词中挑选强化词。';
-  find('#date').textContent = data.generated_ms ? date(data.generated_ms) : '';
+  find('#date').textContent = data.generated_ms ? '上次成功：' + date(data.generated_ms) : '';
+  const showAttemptInSummary = !hasError && Boolean(data.attempted_ms) && (!data.generated_ms || data.attempted_ms > data.generated_ms);
+  attemptDate.hidden = !showAttemptInSummary;
+  attemptDate.textContent = showAttemptInSummary ? '最近尝试：' + date(data.attempted_ms) : '';
   rows('#habits', data.habits, 4, '总结后，强化词会在设备下次同步时生效。', (word, index) => {
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -390,6 +443,23 @@ function render(data) {
       removedWord: word
     });
     return [word.spelling, word.text, word.count ?? '—', remove];
+  });
+  const removedHabits = Array.isArray(data.removed_habits) ? data.removed_habits : [];
+  removedSection.hidden = removedHabits.length === 0;
+  removedHeadingText.textContent = `已移除的强化词 (${removedHabits.length})`;
+  syncRemovedToggle();
+  rows('#removed-habits', removedHabits, 4, '暂无已移除的强化词。', (word, index) => {
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.textContent = '恢复';
+    restoreBtn.dataset.removedIndex = String(index);
+    restoreBtn.disabled = Boolean(data.running);
+    restoreBtn.setAttribute('aria-label', '恢复 ' + word.text);
+    restoreBtn.onclick = () => request('/restore', { spelling: word.spelling, text: word.text }, {
+      control: restoreBtn,
+      statusText: '正在恢复强化词…'
+    });
+    return [word.spelling, word.text, word.removed_ms ? date(word.removed_ms) : '—', restoreBtn];
   });
   renderUndoBanner(data);
   if (editingDeviceId && !data.devices.some(device => device.device_id === editingDeviceId)) {
@@ -531,7 +601,7 @@ function render(data) {
   else stopPolling();
   updateStatus();
   return data.configured
-    ? (data.error || '')
+    ? ''
     : '服务端尚未配置梦游模型，请在服务端完成模型地址与模型名称配置后重启服务。';
 }
 
@@ -674,10 +744,12 @@ async function request(path = '', body, options = {}) {
       if (isMutation) activeMutations = Math.max(0, activeMutations - 1);
       if (control) {
         control.removeAttribute('aria-busy');
-        if (control === run) syncRunButton(lastData);
+        if (control === run || control === retryRun) syncRunButton(lastData);
         else if (control === auto) auto.disabled = lastData ? (!lastData.configured && !lastData.automatic) : false;
         else if (control === undoBtn) undoBtn.disabled = Boolean(lastData?.running);
-        else if (control.isConnected) control.disabled = control.closest('#habits') ? Boolean(lastData?.running) : false;
+        else if (control.isConnected) {
+          control.disabled = (control.closest('#habits') || control.closest('#removed-habits')) ? Boolean(lastData?.running) : false;
+        }
       }
       if (!silent) {
         activeRequests = Math.max(0, activeRequests - 1);
@@ -710,6 +782,11 @@ auto.onchange = () => request('/settings', { enabled: auto.checked }, {
   statusText: '正在保存自动总结设置…'
 });
 run.onclick = () => request('/run', {}, { control: run, statusText: '正在启动总结…' });
+retryRun.onclick = () => request('/run', {}, { control: retryRun, statusText: '正在启动总结…' });
+removedToggle.onclick = () => {
+  removedExpanded = !removedExpanded;
+  syncRemovedToggle();
+};
 refresh.onclick = () => request('', undefined, { control: refresh, statusText: '正在刷新…' });
 undoBtn.onclick = () => {
   if (!pendingUndo) return;

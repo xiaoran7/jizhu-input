@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 增强梦游控制台错误诊断、已移除强化词恢复与并发设备开关保护：`src/dream.js` 在 `configuredModel()`、`selectedWords()` 与 `finishRun()` 中将模型与结果异常细分为鉴权失败（HTTP 401/403）、限流（HTTP 429）、上游服务异常（HTTP 5xx）、请求超时、网络连接异常与返回格式无效等中文诊断信息（保留 `模型调用失败` 前缀，不泄露上游原始响应体、API 密钥或堆栈），在 `overview()`（`GET /v1/input/dream`）中返回按 `removed_ms DESC` 排序的 `removed_habits`（`spelling`、`text`、`removed_ms`），并在 `configure()` 设备开关分支补充 `if (!running)` 版本守卫避免总结运行期间切换设备触发 HTTP 409；梦游管理页（`src/web/index.html`、`src/web/manage.js`、`src/web/manage.css`）在摘要栏上方新增带失败原因、`最近尝试` 时间与 `重新总结` 按钮的诊断横幅（保留上次成功摘要与 `上次成功` 时间，无错误但存在更新尝试时间时于摘要栏展示 `最近尝试`），在强化词表下方新增可折叠 `已移除的强化词` 抽屉支持跨刷新与退出登录恢复任意已移除词、总结运行期间禁用恢复与撤销按钮并保持键盘焦点恢复，同步在 `test/server.test.js` 与 `test/manage.test.js` 补充回归测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

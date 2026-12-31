@@ -115,6 +115,8 @@ function createElement(tag, id = '', docRef = null) {
             matches.push(child);
           } else if (selector === 'button[data-habit-index]' && child.tagName === 'BUTTON' && child.dataset.habitIndex !== undefined) {
             matches.push(child);
+          } else if (selector === 'button[data-removed-index]' && child.tagName === 'BUTTON' && child.dataset.removedIndex !== undefined) {
+            matches.push(child);
           } else if (selector === '[data-device-id]' && child.dataset.deviceId !== undefined) {
             matches.push(child);
           }
@@ -182,14 +184,25 @@ function createManageHarness({ initialStorage = {}, fetchImpl }) {
     ['#status', createElement('p', 'status', document)],
     ['#undo-live', createElement('p', 'undo-live', document)],
     ['#dashboard', createElement('div', 'dashboard', document)],
+    ['#error-banner', createElement('section', 'error-banner', document)],
+    ['#error-banner-text', createElement('p', 'error-banner-text', document)],
+    ['#error-banner-time', createElement('time', 'error-banner-time', document)],
+    ['#retry-run', createElement('button', 'retry-run', document)],
     ['#summary', createElement('span', 'summary', document)],
     ['#date', createElement('time', 'date', document)],
+    ['#attempt-date', createElement('time', 'attempt-date', document)],
     ['#habits-heading', createElement('h2', 'habits-heading', document)],
     ['#devices-heading', createElement('h2', 'devices-heading', document)],
     ['#undo-banner', createElement('div', 'undo-banner', document)],
     ['#undo-text', createElement('span', 'undo-text', document)],
     ['#undo-btn', createElement('button', 'undo-btn', document)],
     ['#habits', createElement('tbody', 'habits', document)],
+    ['#removed-section', createElement('section', 'removed-section', document)],
+    ['#removed-toggle', createElement('button', 'removed-toggle', document)],
+    ['#removed-arrow', createElement('span', 'removed-arrow', document)],
+    ['#removed-heading-text', createElement('span', 'removed-heading-text', document)],
+    ['#removed-panel', createElement('div', 'removed-panel', document)],
+    ['#removed-habits', createElement('tbody', 'removed-habits', document)],
     ['#devices', createElement('tbody', 'devices', document)]
   ]);
 
@@ -200,20 +213,35 @@ function createManageHarness({ initialStorage = {}, fetchImpl }) {
   elements.get('#logout').parentNode = elements.get('nav');
   elements.get('#auto').parentNode = elements.get('#actions');
   elements.get('#run').parentNode = elements.get('#actions');
+  elements.get('#error-banner').parentNode = elements.get('#dashboard');
+  elements.get('#error-banner-text').parentNode = elements.get('#error-banner');
+  elements.get('#error-banner-time').parentNode = elements.get('#error-banner');
+  elements.get('#retry-run').parentNode = elements.get('#error-banner');
   elements.get('#summary').parentNode = elements.get('#dashboard');
   elements.get('#date').parentNode = elements.get('#dashboard');
+  elements.get('#attempt-date').parentNode = elements.get('#dashboard');
   elements.get('#habits-heading').parentNode = elements.get('#dashboard');
   elements.get('#devices-heading').parentNode = elements.get('#dashboard');
   elements.get('#undo-banner').parentNode = elements.get('#dashboard');
   elements.get('#undo-text').parentNode = elements.get('#undo-banner');
   elements.get('#undo-btn').parentNode = elements.get('#undo-banner');
   elements.get('#habits').parentNode = elements.get('#dashboard');
+  elements.get('#removed-section').parentNode = elements.get('#dashboard');
+  elements.get('#removed-toggle').parentNode = elements.get('#removed-section');
+  elements.get('#removed-arrow').parentNode = elements.get('#removed-toggle');
+  elements.get('#removed-heading-text').parentNode = elements.get('#removed-toggle');
+  elements.get('#removed-panel').parentNode = elements.get('#removed-section');
+  elements.get('#removed-habits').parentNode = elements.get('#removed-panel');
   elements.get('#devices').parentNode = elements.get('#dashboard');
 
   elements.get('nav').hidden = true;
   elements.get('#actions').hidden = true;
   elements.get('#dashboard').hidden = true;
+  elements.get('#error-banner').hidden = true;
+  elements.get('#attempt-date').hidden = true;
   elements.get('#undo-banner').hidden = true;
+  elements.get('#removed-section').hidden = true;
+  elements.get('#removed-panel').hidden = true;
   document.activeElement = elements.get('#token');
 
   const timers = new Set();
@@ -944,4 +972,172 @@ test('devices table displays custom names, platform icons with neutral fallback,
   assert.equal(devicesBody.children.length, 2);
   assert.equal(harness.document.activeElement.dataset.deviceId, unknownId);
   assert.equal(harness.document.activeElement.dataset.deviceAction, 'remove');
+});
+
+test('failure banner displays diagnostic error, attempted_ms, and retry button while preserving last successful summary', async () => {
+  const generatedMs = Date.parse('2026-12-29T15:58:00.000Z');
+  const attemptedMs = Date.parse('2026-12-30T15:48:00.000Z');
+  const retryAttemptMs = Date.parse('2026-12-30T16:00:00.000Z');
+  let callIndex = 0;
+
+  const harness = createManageHarness({
+    fetchImpl(url) {
+      callIndex++;
+      if (callIndex === 1) {
+        return Promise.resolve(jsonResponse(makeSnapshot('err', {
+          version: 1,
+          error: '模型调用失败：请求触发限流（HTTP 429），请稍后重试',
+          summary: '近期频繁确认机杼、梦游。',
+          generated_ms: generatedMs,
+          attempted_ms: attemptedMs
+        })));
+      }
+      if (url === '/v1/input/dream/run') {
+        return Promise.resolve(jsonResponse(makeSnapshot('running', {
+          version: 1,
+          running: true,
+          error: null,
+          summary: '近期频繁确认机杼、梦游。',
+          generated_ms: generatedMs,
+          attempted_ms: retryAttemptMs
+        }), { status: 202 }));
+      }
+      throw new Error('Unexpected fetch: ' + url);
+    }
+  });
+
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#error-banner').hidden, false);
+  assert.equal(harness.elements.get('#error-banner-text').textContent, '模型调用失败：请求触发限流（HTTP 429），请稍后重试');
+  assert.match(harness.elements.get('#error-banner-time').textContent, /^最近尝试：/);
+  assert.equal(harness.elements.get('#error-banner-time').hidden, false);
+  assert.equal(harness.elements.get('#message').textContent, '');
+  assert.equal(harness.elements.get('#summary').textContent, '近期频繁确认机杼、梦游。');
+  assert.match(harness.elements.get('#date').textContent, /^上次成功：/);
+  assert.equal(harness.elements.get('#attempt-date').hidden, true);
+
+  // Clicking retry triggers POST /v1/input/dream/run, hides error banner, shows attempted_ms in summary, and moves focus.
+  const retryBtn = harness.elements.get('#retry-run');
+  retryBtn.focus();
+  retryBtn.onclick();
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#error-banner').hidden, true);
+  assert.equal(retryBtn.disabled, true);
+  assert.equal(harness.elements.get('#attempt-date').hidden, false);
+  assert.match(harness.elements.get('#attempt-date').textContent, /^最近尝试：/);
+  assert.equal(harness.document.activeElement, harness.elements.get('#auto'));
+});
+
+test('collapsible removed_habits drawer persists across multiple removals and logout, disables restore while running, and restores keyboard focus', async () => {
+  let habits = [
+    { spelling: 'jizhu', text: '机杼', kind: 'pinyin', count: 14 },
+    { spelling: 'ceshi', text: '测试', kind: 'pinyin', count: 6 },
+    { spelling: 'debug', text: 'debug', kind: 'english', count: 4 }
+  ];
+  let removedHabits = [];
+  let running = false;
+  let version = 1;
+  let clock = 1_767_100_000_000;
+
+  const snapshot = label => makeSnapshot(label, {
+    version,
+    running,
+    habits: habits.map(item => ({ ...item })),
+    removed_habits: removedHabits.map(item => ({ ...item }))
+  });
+
+  const harness = createManageHarness({
+    fetchImpl(url, init) {
+      if (url === '/v1/input/dream/remove') {
+        const body = JSON.parse(init.body);
+        habits = habits.filter(item => item.spelling !== body.spelling || item.text !== body.text);
+        clock += 60_000;
+        removedHabits.unshift({ spelling: body.spelling, text: body.text, removed_ms: clock });
+        version++;
+        return Promise.resolve(jsonResponse(snapshot('remove')));
+      }
+      if (url === '/v1/input/dream/restore') {
+        const body = JSON.parse(init.body);
+        removedHabits = removedHabits.filter(item => item.spelling !== body.spelling || item.text !== body.text);
+        habits.push({ spelling: body.spelling, text: body.text, kind: 'pinyin' });
+        version++;
+        return Promise.resolve(jsonResponse(snapshot('restore')));
+      }
+      if (url === '/v1/input/dream/run') {
+        running = true;
+        return Promise.resolve(jsonResponse(snapshot('run'), { status: 202 }));
+      }
+      return Promise.resolve(jsonResponse(snapshot('get')));
+    }
+  });
+
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+
+  // Initially empty removed_habits hides the disclosure section.
+  assert.equal(harness.elements.get('#removed-section').hidden, true);
+
+  // Remove two words sequentially (overwriting single-item sessionStorage undo).
+  harness.elements.get('#habits').querySelectorAll('button[data-habit-index]')[1].onclick();
+  await flushMicrotasks();
+  harness.elements.get('#habits').querySelectorAll('button[data-habit-index]')[1].onclick();
+  await flushMicrotasks();
+
+  assert.equal(harness.elements.get('#removed-section').hidden, false);
+  assert.equal(harness.elements.get('#removed-heading-text').textContent, '已移除的强化词 (2)');
+  assert.equal(harness.elements.get('#removed-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(harness.elements.get('#removed-panel').hidden, true);
+
+  // Logout clears sessionStorage undo, then re-login still shows both removed words.
+  harness.clickLogout();
+  assert.equal(harness.elements.get('#removed-section').hidden, true);
+  assert.equal(harness.storageMap.has('jizhu.dream.undo'), false);
+
+  harness.submitLogin('good-token');
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#undo-banner').hidden, true);
+  assert.equal(harness.elements.get('#removed-section').hidden, false);
+  assert.equal(harness.elements.get('#removed-heading-text').textContent, '已移除的强化词 (2)');
+
+  // Expand disclosure drawer.
+  harness.elements.get('#removed-toggle').onclick();
+  assert.equal(harness.elements.get('#removed-toggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(harness.elements.get('#removed-panel').hidden, false);
+  assert.equal(harness.elements.get('#removed-arrow').textContent, '▾');
+  assert.equal(harness.elements.get('#removed-habits').children.length, 2);
+  assert.equal(harness.elements.get('#removed-habits').children[0].cells[1].children[0], 'debug');
+  assert.equal(harness.elements.get('#removed-habits').children[1].cells[1].children[0], '测试');
+
+  // While running, restore buttons in blocklist are disabled.
+  harness.elements.get('#run').onclick();
+  await flushMicrotasks();
+  for (const btn of harness.elements.get('#removed-habits').querySelectorAll('button[data-removed-index]')) {
+    assert.equal(btn.disabled, true);
+  }
+
+  // Finish running and refresh -> restore buttons re-enabled.
+  running = false;
+  harness.clickRefresh();
+  await flushMicrotasks();
+  const restoreButtons = harness.elements.get('#removed-habits').querySelectorAll('button[data-removed-index]');
+  assert.equal(restoreButtons.length, 2);
+  assert.equal(restoreButtons[0].disabled, false);
+
+  // Restore first removed word -> focus moves to the next remaining restore button.
+  restoreButtons[0].focus();
+  restoreButtons[0].onclick();
+  await flushMicrotasks();
+  const remainingRestoreButtons = harness.elements.get('#removed-habits').querySelectorAll('button[data-removed-index]');
+  assert.equal(remainingRestoreButtons.length, 1);
+  assert.equal(harness.document.activeElement, remainingRestoreButtons[0]);
+  assert.equal(remainingRestoreButtons[0].getAttribute('aria-label'), '恢复 测试');
+
+  // Restore last removed word -> blocklist hides and focus moves to active habits button.
+  remainingRestoreButtons[0].onclick();
+  await flushMicrotasks();
+  assert.equal(harness.elements.get('#removed-section').hidden, true);
+  assert.equal(harness.document.activeElement, harness.elements.get('#habits').querySelectorAll('button[data-habit-index]')[0]);
 });

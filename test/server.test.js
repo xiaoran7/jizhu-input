@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { closeDatabase, insertInputEvent, openDatabase } from '../src/db.js';
-import { createDream } from '../src/dream.js';
+import { configuredModel, createDream } from '../src/dream.js';
 import { createInputServer } from '../src/server.js';
 
 async function createTestServer(token, summarize) {
@@ -1399,4 +1399,219 @@ test('manage.css keeps .device svg visible below 480px', async t => {
   const svgRule = narrowRules.find(entry => entry.selector === '.device svg');
   assert.ok(svgRule, 'expected compact .device svg sizing under @media (max-width: 480px)');
   assert.notEqual(svgRule.declarations.get('display'), 'none');
+});
+
+test('dream classifies HTTP 401/403, 429, 5xx, timeout, network, and invalid JSON/schema errors without leaking secrets or raw bodies', async t => {
+  let mockHandler = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: '{"summary":"ok","ids":[0]}' } }] }));
+  };
+  const upstream = http.createServer((req, res) => mockHandler(req, res));
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}/v1/chat/completions`;
+
+  const database = openDatabase(fs.mkdtempSync(path.join(os.tmpdir(), 'jizhu-dream-err-')));
+  t.after(() => closeDatabase(database));
+  const now = Date.now() - 1000;
+  for (let i = 0; i < 2; i++) {
+    insertInputEvent(database, {
+      event_type: 'candidate_accepted',
+      device_id: 'dev-err',
+      occurred_at_ms: now + i,
+      payload: { input: 'jizhu', spelling: 'jizhu', candidate: '机杼' }
+    });
+  }
+
+  const secretKey = 'sk-secret-token-xyz';
+  const rawLeak = 'RAW_UPSTREAM_BODY_LEAK';
+  const httpModel = configuredModel({
+    JIZHU_DREAM_URL: upstreamUrl,
+    JIZHU_DREAM_MODEL: 'gpt-test',
+    JIZHU_DREAM_KEY: secretKey
+  });
+  const dream = createDream(database, httpModel);
+
+  const runAndReadError = async (dreamInstance) => {
+    await assert.rejects(() => dreamInstance.run(), err => err.statusCode === 502);
+    const errText = dreamInstance.overview().error;
+    assert.match(errText, /^模型调用失败/);
+    assert.doesNotMatch(errText, new RegExp(secretKey));
+    assert.doesNotMatch(errText, new RegExp(rawLeak));
+    assert.doesNotMatch(errText, /\bat\s+/);
+    return errText;
+  };
+
+  mockHandler = (_req, res) => {
+    res.writeHead(401, { 'content-type': 'text/plain' });
+    res.end(`${rawLeak} ${secretKey}`);
+  };
+  const err401 = await runAndReadError(dream);
+  assert.match(err401, /鉴权失败/);
+  assert.match(err401, /HTTP 401/);
+
+  mockHandler = (_req, res) => {
+    res.writeHead(403, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: rawLeak }));
+  };
+  const err403 = await runAndReadError(dream);
+  assert.match(err403, /鉴权失败/);
+  assert.match(err403, /HTTP 403/);
+
+  mockHandler = (_req, res) => {
+    res.writeHead(429, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: rawLeak }));
+  };
+  const err429 = await runAndReadError(dream);
+  assert.match(err429, /限流/);
+  assert.match(err429, /HTTP 429/);
+
+  mockHandler = (_req, res) => {
+    res.writeHead(503, { 'content-type': 'text/plain' });
+    res.end(rawLeak);
+  };
+  const err503 = await runAndReadError(dream);
+  assert.match(err503, /上游服务异常/);
+  assert.match(err503, /HTTP 503/);
+
+  mockHandler = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('not-json ' + rawLeak);
+  };
+  const errBadJson = await runAndReadError(dream);
+  assert.match(errBadJson, /格式无效/);
+
+  mockHandler = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: '{"summary":"ok","ids":[99]}' } }] }));
+  };
+  const errBadSchema = await runAndReadError(dream);
+  assert.match(errBadSchema, /格式无效/);
+
+  const timeoutDream = createDream(database, async () => {
+    throw Object.assign(new Error(rawLeak), { name: 'TimeoutError' });
+  });
+  const errTimeout = await runAndReadError(timeoutDream);
+  assert.match(errTimeout, /超时/);
+
+  const closedServer = http.createServer();
+  await new Promise(resolve => closedServer.listen(0, '127.0.0.1', resolve));
+  const closedPort = closedServer.address().port;
+  await new Promise(resolve => closedServer.close(resolve));
+  const networkDream = createDream(database, configuredModel({
+    JIZHU_DREAM_URL: `http://127.0.0.1:${closedPort}/v1/chat/completions`,
+    JIZHU_DREAM_MODEL: 'gpt-test',
+    JIZHU_DREAM_KEY: secretKey
+  }));
+  const errNetwork = await runAndReadError(networkDream);
+  assert.match(errNetwork, /网络连接异常/);
+
+  const distinct = new Set([err401, err429, err503, errTimeout, errNetwork, errBadJson]);
+  assert.equal(distinct.size, 6);
+});
+
+test('dream overview exposes removed_habits ordered newest first and supports restoring any suppressed word', async t => {
+  const token = crypto.randomUUID();
+  const server = await createTestServer(token, async () => ({ summary: '常用机杼与梦游', ids: [0, 1] }));
+  t.after(server.close);
+  const call = (pathname, data) => requestJson(server.baseUrl, '/v1/input/' + pathname, {
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    method: data !== undefined ? 'POST' : 'GET',
+    body: data !== undefined ? JSON.stringify(data) : undefined
+  });
+
+  const now = Date.now() - 2000;
+  for (const [spelling, candidate] of [['jizhu', '机杼'], ['jizhu', '机杼'], ['mengyou', '梦游'], ['mengyou', '梦游']]) {
+    assert.equal((await call('events', {
+      event_type: 'candidate_accepted',
+      device_id: 'dev-1',
+      occurred_at_ms: now,
+      payload: { input: spelling, spelling, candidate }
+    })).status, 201);
+  }
+
+  assert.equal((await call('dream/run', {})).status, 202);
+  const done = await waitForDreamIdle(call);
+  assert.deepEqual(done.removed_habits, []);
+
+  // Remove first word, wait briefly, then remove second word so timestamps differ.
+  const rm1 = await call('dream/remove', { spelling: 'jizhu', text: '机杼' });
+  assert.equal(rm1.status, 200);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  const rm2 = await call('dream/remove', { spelling: 'mengyou', text: '梦游' });
+  assert.equal(rm2.status, 200);
+
+  const overview = await call('dream');
+  assert.equal(overview.status, 200);
+  assert.equal(overview.body.removed_habits.length, 2);
+  assert.equal(overview.body.removed_habits[0].text, '梦游');
+  assert.equal(overview.body.removed_habits[1].text, '机杼');
+  assert.ok(overview.body.removed_habits[0].removed_ms >= overview.body.removed_habits[1].removed_ms);
+
+  // Restore the older removed word ('机杼') while leaving '梦游' suppressed.
+  const restoredFirst = await call('dream/restore', { spelling: 'jizhu', text: '机杼' });
+  assert.equal(restoredFirst.status, 200);
+  assert.deepEqual(restoredFirst.body.removed_habits.map(item => item.text), ['梦游']);
+  assert.deepEqual(restoredFirst.body.habits.map(item => item.text), ['机杼']);
+
+  // Restore the remaining removed word ('梦游').
+  const restoredSecond = await call('dream/restore', { spelling: 'mengyou', text: '梦游' });
+  assert.equal(restoredSecond.status, 200);
+  assert.deepEqual(restoredSecond.body.removed_habits, []);
+  assert.deepEqual(restoredSecond.body.habits.map(item => item.text).sort(), ['机杼', '梦游'].sort());
+});
+
+test('toggling a device switch while dream summary is running succeeds without causing HTTP 409 in finishRun', async t => {
+  const token = crypto.randomUUID();
+  let releaseModel;
+  const server = await createTestServer(token, async () => {
+    await new Promise(resolve => { releaseModel = resolve; });
+    return { summary: '常用机杼', ids: [0] };
+  });
+  t.after(server.close);
+  const call = (pathname, data) => requestJson(server.baseUrl, '/v1/input/' + pathname, {
+    headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+    method: data !== undefined ? 'POST' : 'GET',
+    body: data !== undefined ? JSON.stringify(data) : undefined
+  });
+
+  const now = Date.now() - 1000;
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await call('events', {
+      event_type: 'candidate_accepted',
+      device_id: 'windows-concurrent',
+      occurred_at_ms: now + i,
+      payload: { input: 'jizhu', spelling: 'jizhu', candidate: '机杼' }
+    })).status, 201);
+  }
+
+  const started = await call('dream/run', {});
+  assert.equal(started.status, 202);
+  assert.equal(started.body.running, true);
+  assert.equal(started.body.version, 0);
+
+  // Toggle device switch while running -> succeeds immediately without bumping version.
+  const toggled = await call('dream/settings', { device_id: 'windows-concurrent', enabled: false });
+  assert.equal(toggled.status, 200);
+  assert.equal(toggled.body.version, 0);
+  assert.equal(toggled.body.devices[0].enabled, 0);
+
+  // Disabled device immediately downloads empty habits.
+  const dlDisabled = await call('habits?device_id=windows-concurrent');
+  assert.equal(dlDisabled.status, 200);
+  assert.deepEqual(dlDisabled.body.habits, []);
+
+  // Release model -> finishRun commits cleanly without 409 error.
+  releaseModel();
+  const completed = await waitForDreamIdle(call);
+  assert.equal(completed.error, null);
+  assert.equal(completed.version, 1);
+  assert.equal(completed.habits.length, 1);
+  assert.equal(completed.habits[0].text, '机杼');
+
+  // Toggling device switch when idle increments version normally.
+  const reenabled = await call('dream/settings', { device_id: 'windows-concurrent', enabled: true });
+  assert.equal(reenabled.status, 200);
+  assert.equal(reenabled.body.version, 2);
+  assert.equal(reenabled.body.devices[0].enabled, 1);
 });
