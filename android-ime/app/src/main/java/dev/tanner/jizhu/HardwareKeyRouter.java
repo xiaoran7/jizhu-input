@@ -11,8 +11,10 @@ import java.util.function.BooleanSupplier;
 
 /** Pure-Java hardware key router and collapsed-view policy for physical keyboards. */
 final class HardwareKeyRouter {
+    private static final int SYSTEM_SHORTCUT_META_MASK =
+            KeyEvent.META_ALT_ON | KeyEvent.META_META_ON;
     private static final int SHORTCUT_META_MASK =
-            KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON;
+            KeyEvent.META_CTRL_ON | SYSTEM_SHORTCUT_META_MASK;
 
     enum ActionType {
         PASS_THROUGH,
@@ -31,7 +33,13 @@ final class HardwareKeyRouter {
         CANCEL_VOICE,
         REPLACE_DRAFT,
         MOVE_DRAFT_CURSOR,
-        FORWARD_DELETE_DRAFT
+        FORWARD_DELETE_DRAFT,
+        DRAFT_SELECT_ALL,
+        DRAFT_COPY,
+        DRAFT_CUT,
+        DRAFT_PASTE,
+        DRAFT_DELETE_WORD_BACKWARD,
+        DRAFT_DELETE_WORD_FORWARD
     }
 
     record Action(ActionType type, int key, int index, String text) {
@@ -52,6 +60,12 @@ final class HardwareKeyRouter {
         static Action replaceDraft(String text) { return new Action(ActionType.REPLACE_DRAFT, 0, -1, text); }
         static Action moveDraftCursor(int keyCode) { return new Action(ActionType.MOVE_DRAFT_CURSOR, keyCode, -1, ""); }
         static Action forwardDeleteDraft() { return new Action(ActionType.FORWARD_DELETE_DRAFT, 0, -1, ""); }
+        static Action draftSelectAll() { return new Action(ActionType.DRAFT_SELECT_ALL, 0, -1, ""); }
+        static Action draftCopy() { return new Action(ActionType.DRAFT_COPY, 0, -1, ""); }
+        static Action draftCut() { return new Action(ActionType.DRAFT_CUT, 0, -1, ""); }
+        static Action draftPaste() { return new Action(ActionType.DRAFT_PASTE, 0, -1, ""); }
+        static Action draftDeleteWordBackward() { return new Action(ActionType.DRAFT_DELETE_WORD_BACKWARD, 0, -1, ""); }
+        static Action draftDeleteWordForward() { return new Action(ActionType.DRAFT_DELETE_WORD_FORWARD, 0, -1, ""); }
     }
 
     record Context(
@@ -182,7 +196,9 @@ final class HardwareKeyRouter {
             case SWITCH_LANGUAGE -> true;
             case STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER -> composing || hasPending;
             case PASS_THROUGH, CONSUME, DISMISS_PANEL, RESET, FINISH_RECORDING, CONFIRM_VOICE,
-                    CANCEL_VOICE, REPLACE_DRAFT, MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT -> false;
+                    CANCEL_VOICE, REPLACE_DRAFT, MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT,
+                    DRAFT_SELECT_ALL, DRAFT_COPY, DRAFT_CUT,
+                    DRAFT_PASTE, DRAFT_DELETE_WORD_BACKWARD, DRAFT_DELETE_WORD_FORWARD -> false;
         };
     }
 
@@ -192,7 +208,9 @@ final class HardwareKeyRouter {
             case PASS_THROUGH, CONSUME -> false;
             case DISMISS_PANEL, STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER, RESET,
                     SWITCH_LANGUAGE, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT,
-                    MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT -> true;
+                    MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT,
+                    DRAFT_SELECT_ALL, DRAFT_COPY, DRAFT_CUT, DRAFT_PASTE,
+                    DRAFT_DELETE_WORD_BACKWARD, DRAFT_DELETE_WORD_FORWARD -> true;
         };
     }
 
@@ -219,10 +237,18 @@ final class HardwareKeyRouter {
 
     Action onKeyDown(Context ctx, int keyCode, int unicodeChar, int metaState, int repeatCount) {
         if (ctx == null) return Action.passThrough();
-        boolean shortcut = hasShortcutModifier(metaState);
-        if (shortcut) {
+        if (hasShortcutModifier(metaState)) {
             pendingShiftKeyCode = 0;
-            return Action.passThrough();
+            if ((metaState & SYSTEM_SHORTCUT_META_MASK) != 0) {
+                return Action.passThrough();
+            }
+            if (isShiftKey(keyCode) || isNonShiftModifierKey(keyCode)) {
+                return Action.passThrough();
+            }
+            if (ctx.directOnly() || ctx.rimeBlocked()) {
+                return Action.passThrough();
+            }
+            return routeCtrlShortcutKeyDown(ctx, keyCode, (metaState & KeyEvent.META_SHIFT_ON) != 0);
         }
         if (isShiftKey(keyCode)) {
             if (!ctx.directOnly() && !ctx.rimeBlocked() && !ctx.hasRecording() && repeatCount == 0) {
@@ -276,6 +302,42 @@ final class HardwareKeyRouter {
             }
         }
         return Action.passThrough();
+    }
+
+    private Action routeCtrlShortcutKeyDown(Context ctx, int keyCode, boolean shiftPressed) {
+        if (!isCtrlEditingShortcutKey(keyCode)) {
+            return Action.passThrough();
+        }
+        if (ctx.hasRecording() || ctx.hasPending() || ctx.composing()) {
+            return intercept(keyCode, Action.consume());
+        }
+        if (ctx.hasTranscript()) {
+            if (shiftPressed) {
+                return intercept(keyCode, Action.consume());
+            }
+            return switch (keyCode) {
+                case KeyEvent.KEYCODE_A -> intercept(keyCode, Action.draftSelectAll());
+                case KeyEvent.KEYCODE_C -> intercept(keyCode, Action.draftCopy());
+                case KeyEvent.KEYCODE_X -> intercept(keyCode, Action.draftCut());
+                case KeyEvent.KEYCODE_V -> intercept(keyCode, Action.draftPaste());
+                case KeyEvent.KEYCODE_DEL -> intercept(keyCode, Action.draftDeleteWordBackward());
+                case KeyEvent.KEYCODE_FORWARD_DEL -> intercept(keyCode, Action.draftDeleteWordForward());
+                case KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_Y -> intercept(keyCode, Action.consume());
+                default -> Action.passThrough();
+            };
+        }
+        return Action.passThrough();
+    }
+
+    private static boolean isCtrlEditingShortcutKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_A
+                || keyCode == KeyEvent.KEYCODE_C
+                || keyCode == KeyEvent.KEYCODE_X
+                || keyCode == KeyEvent.KEYCODE_V
+                || keyCode == KeyEvent.KEYCODE_Z
+                || keyCode == KeyEvent.KEYCODE_Y
+                || keyCode == KeyEvent.KEYCODE_DEL
+                || keyCode == KeyEvent.KEYCODE_FORWARD_DEL;
     }
 
     private Action routeRecordingKeyDown(Context ctx, int keyCode, int unicodeChar) {

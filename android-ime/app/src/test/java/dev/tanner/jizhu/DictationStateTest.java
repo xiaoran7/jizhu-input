@@ -84,6 +84,56 @@ public class DictationStateTest {
         assertEquals(5, DictationState.clampSelection(8, 5));
     }
 
+    @Test public void wordBoundaryHelpersHandleAsciiCjkPunctuationAndSurrogatePairs() {
+        // Null, empty, and boundary offsets.
+        assertEquals(0, DictationState.previousWordStart(null, 5));
+        assertEquals(0, DictationState.previousWordStart("", 0));
+        assertEquals(0, DictationState.previousWordStart("hello", 0));
+        assertEquals(0, DictationState.previousWordStart("hello", -3));
+        assertEquals(0, DictationState.nextWordEnd(null, 0));
+        assertEquals(0, DictationState.nextWordEnd("", 0));
+        assertEquals(5, DictationState.nextWordEnd("hello", 5));
+        assertEquals(5, DictationState.nextWordEnd("hello", 99));
+
+        // ASCII words, underscores, digits, and repeated whitespace.
+        assertEquals(6, DictationState.previousWordStart("hello world", 11));
+        assertEquals(0, DictationState.previousWordStart("hello   ", 8));
+        assertEquals(0, DictationState.previousWordStart("   ", 3));
+        assertEquals(0, DictationState.previousWordStart("foo_bar123", 10));
+        assertEquals(5, DictationState.nextWordEnd("hello world", 0));
+        assertEquals(13, DictationState.nextWordEnd("hello   world", 5));
+        assertEquals(3, DictationState.nextWordEnd("   ", 0));
+
+        // CJK runs, Chinese punctuation, and mixed CJK/ASCII boundaries.
+        assertEquals(3, DictationState.previousWordStart("你好，世界", 5));
+        assertEquals(2, DictationState.previousWordStart("你好，世界", 3));
+        assertEquals(0, DictationState.previousWordStart("你好，世界", 2));
+        assertEquals(2, DictationState.nextWordEnd("你好，世界", 0));
+        assertEquals(3, DictationState.nextWordEnd("你好，世界", 2));
+        assertEquals(5, DictationState.nextWordEnd("你好，世界", 3));
+
+        assertEquals(2, DictationState.previousWordStart("你好world", 7));
+        assertEquals(0, DictationState.previousWordStart("你好world", 2));
+        assertEquals(5, DictationState.previousWordStart("hello你好", 7));
+        assertEquals(2, DictationState.nextWordEnd("你好world", 0));
+        assertEquals(7, DictationState.nextWordEnd("你好world", 2));
+        assertEquals(5, DictationState.nextWordEnd("hello你好", 0));
+
+        // Surrogate pairs (Emoji and CJK Extension B) are never split.
+        String emoji = "hello \uD83D\uDE00 world";
+        int afterEmoji = 6 + 2;
+        assertEquals(afterEmoji + 1, DictationState.previousWordStart(emoji, emoji.length()));
+        assertEquals(6, DictationState.previousWordStart(emoji, afterEmoji));
+        assertEquals(0, DictationState.previousWordStart(emoji, 6));
+        assertEquals(afterEmoji, DictationState.nextWordEnd(emoji, 5));
+        assertEquals(emoji.length(), DictationState.nextWordEnd(emoji, afterEmoji));
+
+        String extB = "test \uD840\uDC00\uD840\uDC01 end";
+        int afterExtB = 5 + 4;
+        assertEquals(5, DictationState.previousWordStart(extB, afterExtB));
+        assertEquals(afterExtB, DictationState.nextWordEnd(extB, 4));
+    }
+
     @Test public void viewStateMatchesIdleRecordingAndReviewModes() {
         ViewState idle = DictationState.viewState(false, false);
         assertEquals(Visibility.GONE, idle.draftVisibility());
