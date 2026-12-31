@@ -350,41 +350,6 @@ private:
                 [](std::uint16_t id, std::string_view key) { return englishWord(id) < key; });
             return it != end && englishWord(*it) == target && *it < englishTailTop90Cutoff[firstIndex];
         };
-        // A single edit of a word of at least three letters preserves its first
-        // or last letter and changes length by at most one. Merge the active length
-        // slices in frequency order to preserve exact ranking.
-        auto scanByLength = [&](const std::uint16_t* index,
-                                const EnglishIndexSlice (&slices)[englishLengthBucketCount],
-                                bool changedInitial) {
-            if (choices_.size() >= pageSize || lower.size() > englishMaxWordLength + 1) return;
-            const size_t lo = std::max(englishMinWordLength, lower.size() - 1);
-            const size_t hi = std::min(englishMaxWordLength, lower.size() + 1);
-            if (lo > hi) return;
-            const std::uint16_t* ptr[3]{};
-            const std::uint16_t* end[3]{};
-            size_t active = 0;
-            for (size_t len = lo; len <= hi; ++len) {
-                const auto& slice = slices[len - englishMinWordLength];
-                if (slice.count == 0) continue;
-                ptr[active] = index + slice.offset;
-                end[active] = ptr[active] + slice.count;
-                ++active;
-            }
-            while (choices_.size() < pageSize && active > 0) {
-                size_t best = 0;
-                for (size_t i = 1; i < active; ++i) {
-                    if (*ptr[i] < *ptr[best]) best = i;
-                }
-                const auto word = englishWord(*ptr[best]++);
-                if (ptr[best] == end[best]) {
-                    --active;
-                    ptr[best] = ptr[active];
-                    end[best] = end[active];
-                }
-                if (!changedInitial || word.front() != lower.front()) offer(word, word, true);
-            }
-        };
-
         // 1. Exact prefix matches from personal habits and priority completions.
         offerPriority(false);
         if (choices_.size() == pageSize) return;
@@ -411,11 +376,48 @@ private:
         if (hasApostrophe) return;
         // 4. Exact prefix matches from the remaining tail slice of the first-letter bucket.
         scanPrefix(englishTailPrefixIndex, englishTailPrefixSlices[firstIndex]);
-        if (exactKnown || lower.size() < 3 || choices_.size() == pageSize) return;
+        if (exactKnown || lower.size() < 3 || choices_.size() == pageSize ||
+            lower.size() > englishMaxWordLength + 1) return;
         // 5. Single-edit typo corrections from length-bounded first-letter and last-letter buckets.
-        scanByLength(englishFirstByLengthIndex, englishFirstByLengthSlices[firstIndex], false);
+        // A single edit of a word of at least three letters preserves its first or last letter
+        // and changes length by at most one. Merge all active length slices from both buckets in
+        // ascending word-ID (frequency) order to preserve exact corpus ranking.
+        const size_t lo = std::max(englishMinWordLength, lower.size() - 1);
+        const size_t hi = std::min(englishMaxWordLength, lower.size() + 1);
+        if (lo > hi) return;
+        struct Stream {
+            const std::uint16_t* ptr;
+            const std::uint16_t* end;
+            bool changedInitial;
+        };
+        Stream streams[6]{};
+        size_t active = 0;
+        auto addBucket = [&](const std::uint16_t* index,
+                             const EnglishIndexSlice (&slices)[englishLengthBucketCount],
+                             bool changedInitial) {
+            for (size_t len = lo; len <= hi; ++len) {
+                const auto& slice = slices[len - englishMinWordLength];
+                if (slice.count == 0) continue;
+                const auto* begin = index + slice.offset;
+                streams[active++] = {begin, begin + slice.count, changedInitial};
+            }
+        };
+        addBucket(englishFirstByLengthIndex, englishFirstByLengthSlices[firstIndex], false);
         const size_t lastIndex = static_cast<size_t>(lower.back() - 'a');
-        scanByLength(englishLastByLengthIndex, englishLastByLengthSlices[lastIndex], true);
+        addBucket(englishLastByLengthIndex, englishLastByLengthSlices[lastIndex], true);
+        while (choices_.size() < pageSize && active > 0) {
+            size_t best = 0;
+            for (size_t i = 1; i < active; ++i) {
+                if (*streams[i].ptr < *streams[best].ptr) best = i;
+            }
+            const auto id = *streams[best].ptr++;
+            const bool changedInitial = streams[best].changedInitial;
+            if (streams[best].ptr == streams[best].end) {
+                streams[best] = streams[--active];
+            }
+            const auto word = englishWord(id);
+            if (!changedInitial || word.front() != lower.front()) offer(word, word, true);
+        }
     }
 
     // Lazily resolve deep promoted candidates on select without expanding keystroke refresh.

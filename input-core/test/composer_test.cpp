@@ -1232,6 +1232,103 @@ void testMixedGuardsAndEmbeddedPrefilterParity() {
     }
 }
 
+void testEnglishTypoFrequencyMergeAndHint() {
+    FakeRimeState state;
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(composer.setEnglishMode(true));
+
+    auto typeWord = [&](const std::string& word) {
+        composer.clear();
+        typeString(composer, word);
+        auto view = composer.view();
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == word);
+        // Candidates on page 1 must never contain duplicates.
+        for (size_t i = 0; i < view.candidates.size(); ++i) {
+            for (size_t j = i + 1; j < view.candidates.size(); ++j) {
+                assert(view.candidates[i] != view.candidates[j]);
+            }
+        }
+        return view;
+    };
+    auto rankOf = [](const std::vector<std::string>& candidates, const std::string& target) -> size_t {
+        auto it = std::find(candidates.begin(), candidates.end(), target);
+        assert(it != candidates.end());
+        return static_cast<size_t>(it - candidates.begin());
+    };
+
+    // High-frequency changed-initial corrections must outrank rarer same-initial words
+    // and surface as the "2 纠错" hint.
+    {
+        auto view = typeWord("knto");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[1] == "into");
+        assert(view.hint == "2 纠错 into");
+        assert(rankOf(view.candidates, "into") < rankOf(view.candidates, "knot"));
+    }
+    {
+        auto view = typeWord("kff");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[1] == "off");
+        assert(view.hint == "2 纠错 off");
+        assert(rankOf(view.candidates, "off") < rankOf(view.candidates, "kfc"));
+    }
+    {
+        auto view = typeWord("kittle");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[1] == "little");
+        assert(view.hint == "2 纠错 little");
+        assert(rankOf(view.candidates, "little") < rankOf(view.candidates, "kettle"));
+    }
+    {
+        auto view = typeWord("cown");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[1] == "down");
+        assert(view.hint == "2 纠错 down");
+        assert(rankOf(view.candidates, "down") < rankOf(view.candidates, "crown"));
+    }
+    {
+        // Capitalization is preserved when surfacing the higher-frequency correction.
+        auto view = typeWord("Knto");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[1] == "Into");
+        assert(view.hint == "2 纠错 Into");
+    }
+
+    // Same-initial / same-final tie cases (including lower.front() == lower.back()) must not
+    // duplicate candidates while still interleaving changed-initial corrections by frequency.
+    {
+        auto view = typeWord("telt");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[1] == "text");
+        assert(view.hint == "2 纠错 text");
+        assert(rankOf(view.candidates, "test") < rankOf(view.candidates, "felt"));
+        assert(rankOf(view.candidates, "felt") < rankOf(view.candidates, "tent"));
+    }
+    {
+        auto view = typeWord("dodo");
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[1] == "doo");
+        assert(view.hint == "2 纠错 doo");
+    }
+
+    // Existing length-bound guards remain intact.
+    {
+        auto maxPlusOne = typeWord("telecommunicationsx");
+        assert(maxPlusOne.candidates == (std::vector<std::string>{"telecommunicationsx", "telecommunications"}));
+        assert(maxPlusOne.hint == "2 纠错 telecommunications");
+
+        auto tooLong = typeWord("internationalization");
+        assert(tooLong.candidates == (std::vector<std::string>{"internationalization"}));
+        assert(tooLong.hint.empty());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1254,6 +1351,7 @@ int main() {
     testProbeCacheInvalidationLifecycle();
     testProbeErrorsAndBlockedSessionNotCached();
     testMixedGuardsAndEmbeddedPrefilterParity();
+    testEnglishTypoFrequencyMergeAndHint();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }
