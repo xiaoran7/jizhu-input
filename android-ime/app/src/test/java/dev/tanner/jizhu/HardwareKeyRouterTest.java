@@ -1051,6 +1051,61 @@ public class HardwareKeyRouterTest {
         assertFalse(direct.selection.hasPending());
     }
 
+    @Test public void hardwareBackspaceOnSelectionPreservesOwnEditQuotesAndDecimalPeriod() {
+        // Deleting selected "abc" after "1" preserves ownEdit and immediately restores decimal '.' state.
+        PassthroughSession afterDigit = new PassthroughSession();
+        afterDigit.keyDown(KeyEvent.KEYCODE_1, '1', 0);
+        afterDigit.commitWord("abc");
+        afterDigit.select(1, 4);
+        assertFalse(afterDigit.lastOwnEdit);
+        assertFalse(afterDigit.decimalPeriod.isAfterDigit());
+
+        assertEquals(ActionType.PASS_THROUGH, afterDigit.keyDownNoSelectionCallback(KeyEvent.KEYCODE_DEL, 0, 0));
+        // Even before onUpdateSelection arrives, replacingSelection predicts afterDigit from "1".
+        assertTrue(afterDigit.decimalPeriod.isAfterDigit());
+        afterDigit.applyEditorDeleteAndNotify();
+        assertTrue(afterDigit.lastOwnEdit);
+        assertTrue(afterDigit.decimalPeriod.isAfterDigit());
+        assertEquals(ActionType.PASS_THROUGH, afterDigit.keyDown(KeyEvent.KEYCODE_PERIOD, '.', 0));
+        assertTrue(afterDigit.lastOwnEdit);
+        assertEquals("1.", afterDigit.text());
+
+        // Fast retype after hardware KEYCODE_DEL on selection [0, 5]: delayed callback preserves quote parity.
+        PassthroughSession atZero = new PassthroughSession();
+        atZero.commitWord("hello");
+        atZero.select(0, 5);
+        assertFalse(atZero.lastOwnEdit);
+        assertEquals(ActionType.PASS_THROUGH, atZero.keyDownNoSelectionCallback(KeyEvent.KEYCODE_DEL, 0, 0));
+        assertFalse(atZero.decimalPeriod.isAfterDigit());
+        // User immediately types opening quote before the delayed DEL selection callback arrives.
+        assertEquals(ActionType.PUNCTUATION,
+                atZero.keyDownNoSelectionCallback(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+        assertEquals("“", atZero.lastActionText);
+        atZero.selection.onCommit(1);
+        atZero.decimalPeriod.onCommit(true, "“", false);
+        // Host editor processes DEL (0,5 -> 0,0) then commit "“" (0,0 -> 1,1).
+        atZero.applyEditorDeleteAndNotify();
+        assertTrue(atZero.lastOwnEdit);
+        atZero.applyEditorInsertAndNotify("“");
+        assertTrue(atZero.lastOwnEdit);
+        // Quote parity was NOT reset by the delayed DEL callback, so the next '"' closes with '”'.
+        assertEquals(ActionType.PUNCTUATION, atZero.keyDown(KeyEvent.KEYCODE_APOSTROPHE, '"', KeyEvent.META_SHIFT_ON));
+        assertEquals("”", atZero.lastActionText);
+        assertEquals("“”", atZero.text());
+
+        // Restricted/noLearning field deletes selection with ownEdit == true without reading editor context.
+        PassthroughSession restricted = new PassthroughSession();
+        restricted.allowContextRead = false;
+        restricted.keyDown(KeyEvent.KEYCODE_1, '1', 0);
+        restricted.commitWord("abc");
+        restricted.select(1, 4);
+        assertEquals(ActionType.PASS_THROUGH, restricted.keyDown(KeyEvent.KEYCODE_DEL, 0, 0));
+        assertTrue(restricted.lastOwnEdit);
+        assertFalse(restricted.decimalPeriod.isAfterDigit());
+        assertEquals(0, restricted.contextReads);
+        assertEquals("1", restricted.text());
+    }
+
     /** Simulates JizhuInputMethodService idle hardware key handling + host editor onUpdateSelection callbacks. */
     private static final class PassthroughSession {
         final HardwareKeyRouter router = new HardwareKeyRouter();
@@ -1061,6 +1116,7 @@ public class HardwareKeyRouterTest {
         boolean chinese = true;
         boolean allowContextRead = true;
         int cursor = 0;
+        int selectionEnd = 0;
         int contextReads = 0;
         boolean lastOwnEdit;
         String lastActionText = "";
@@ -1074,12 +1130,16 @@ public class HardwareKeyRouterTest {
         }
 
         void commitWord(String word) {
-            int oldCursor = cursor;
-            editor.insert(cursor, word);
-            cursor += word.length();
+            int oldStart = cursor;
+            int oldEnd = selectionEnd;
+            int lo = Math.min(cursor, selectionEnd);
+            int hi = Math.max(cursor, selectionEnd);
+            editor.replace(lo, hi, word);
+            cursor = lo + word.length();
+            selectionEnd = cursor;
             selection.onCommit(word.length());
             decimalPeriod.onCommit(chinese, word, false);
-            notifySelection(oldCursor, oldCursor, cursor, cursor);
+            notifySelection(oldStart, oldEnd, cursor, selectionEnd);
         }
 
         ActionType keyDownNoSelectionCallback(int keyCode, int unicodeChar, int metaState) {
@@ -1122,25 +1182,46 @@ public class HardwareKeyRouterTest {
         }
 
         void applyEditorInsertAndNotify(String text) {
-            int oldCursor = cursor;
-            editor.insert(cursor, text);
-            cursor += text.length();
-            notifySelection(oldCursor, oldCursor, cursor, cursor);
+            int oldStart = cursor;
+            int oldEnd = selectionEnd;
+            int lo = Math.min(cursor, selectionEnd);
+            int hi = Math.max(cursor, selectionEnd);
+            editor.replace(lo, hi, text);
+            cursor = lo + text.length();
+            selectionEnd = cursor;
+            notifySelection(oldStart, oldEnd, cursor, selectionEnd);
         }
 
         void applyEditorDeleteAndNotify() {
+            int oldStart = cursor;
+            int oldEnd = selectionEnd;
+            if (cursor != selectionEnd) {
+                int lo = Math.min(cursor, selectionEnd);
+                int hi = Math.max(cursor, selectionEnd);
+                editor.delete(lo, hi);
+                cursor = lo;
+                selectionEnd = lo;
+                notifySelection(oldStart, oldEnd, cursor, selectionEnd);
+                return;
+            }
             if (cursor <= 0) return;
-            int oldCursor = cursor;
             int start = SelectionTracker.previousGraphemeStart(editor, cursor);
             editor.delete(start, cursor);
             cursor = start;
-            notifySelection(oldCursor, oldCursor, cursor, cursor);
+            selectionEnd = start;
+            notifySelection(oldStart, oldEnd, cursor, selectionEnd);
+        }
+
+        void select(int start, int end) {
+            int oldStart = cursor;
+            int oldEnd = selectionEnd;
+            cursor = start;
+            selectionEnd = end;
+            notifySelection(oldStart, oldEnd, cursor, selectionEnd);
         }
 
         void externalMoveCursor(int newCursor) {
-            int oldCursor = cursor;
-            cursor = newCursor;
-            notifySelection(oldCursor, oldCursor, newCursor, newCursor);
+            select(newCursor, newCursor);
         }
 
         private void notifySelection(int oldStart, int oldEnd, int start, int end) {
@@ -1160,14 +1241,16 @@ public class HardwareKeyRouterTest {
 
         private CharSequence readBeforeCursorForBackspace() {
             contextReads++;
-            int from = Math.max(0, cursor - SelectionTracker.KEY_BACKSPACE_MAX);
-            return editor.subSequence(from, cursor);
+            int pos = Math.min(cursor, selectionEnd);
+            int from = Math.max(0, pos - SelectionTracker.KEY_BACKSPACE_MAX);
+            return editor.subSequence(from, pos);
         }
 
         private CharSequence readOneCharBeforeCursor() {
             contextReads++;
-            int from = Math.max(0, cursor - 1);
-            return editor.subSequence(from, cursor);
+            int pos = Math.min(cursor, selectionEnd);
+            int from = Math.max(0, pos - 1);
+            return editor.subSequence(from, pos);
         }
     }
 
