@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import project from '../package.json' with { type: 'json' };
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertVoiceEvent, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from './db.js';
+import { closeDatabase, createVoiceSession, generateTrainingSamples, getOsmatOverview, getStatistics, getVoiceSession, insertInputEvent, insertInputEventsBatch, insertVoiceEvent, insertVoiceSessionsBatch, listInputEvents, listTrainingSamples, listVoiceEvents, openDatabase, selectionSamples } from './db.js';
 import { parseTimestamp } from './time-weight.js';
 import { readFileSync } from 'node:fs';
 import { configuredModel, createDream } from './dream.js';
@@ -235,6 +235,20 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
         return;
       }
 
+      if (request.method === 'POST' && url.pathname === '/v1/input/events/batch') {
+        const input = await readJson(request);
+        const result = insertInputEventsBatch(database, input?.events, {
+          onDeviceContact: (deviceId, metadata) => dream.contact(deviceId, metadata)
+        });
+        sendJson(response, result.created ? 201 : 200, {
+          event_ids: result.event_ids,
+          events: result.events,
+          created: result.created_count,
+          deduplicated: result.deduplicated_count
+        });
+        return;
+      }
+
       if (request.method === 'POST' && url.pathname === '/v1/input/events') {
         const input = await readJson(request);
         let result;
@@ -253,6 +267,19 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
           throw error;
         }
         sendCreated(response, result);
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/v1/input/voice-sessions/batch') {
+        const input = await readJson(request);
+        const result = insertVoiceSessionsBatch(database, input?.sessions, {
+          onDeviceContact: (deviceId, metadata) => dream.contact(deviceId, metadata)
+        });
+        sendJson(response, result.created ? 201 : 200, {
+          session_ids: result.session_ids,
+          sessions: result.sessions,
+          results: result.results
+        });
         return;
       }
 
@@ -352,7 +379,10 @@ export function createInputServer({ database, token = '', listenHost = '127.0.0.
 
       sendJson(response, 404, { error: 'route_not_found' });
     } catch (error) {
-      sendJson(response, errorStatus(error), { error: error.message ?? 'internal_error' });
+      const status = errorStatus(error);
+      const body = { error: error.message ?? 'internal_error' };
+      if (status === 409 && error?.conflictId) body.conflict_id = error.conflictId;
+      sendJson(response, status, body);
     }
   });
   if (expected && summarize) {

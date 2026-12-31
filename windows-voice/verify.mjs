@@ -31,12 +31,19 @@ let onFirstUpload;
 let onInputEventUpload;
 let habitDevice;
 let inputPosts = 0;
+let force404Batch = false;
 
 // Exercise real WinHTTP and the production handlers. Lose the connection
 // after accepting the transcript, before acknowledging the correction.
 const endpoint = createServer((request, response) => {
   const url = new URL(request.url, 'http://localhost');
-  if (url.pathname === '/v1/input/habits' || url.pathname === '/v1/input/events') {
+  if (force404Batch && (url.pathname === '/v1/input/events/batch' || url.pathname === '/v1/input/voice-sessions/batch')) {
+    request.resume();
+    response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    response.end('{"error":"route_not_found"}');
+    return;
+  }
+  if (url.pathname === '/v1/input/habits' || url.pathname === '/v1/input/events' || url.pathname === '/v1/input/events/batch') {
     if (request.method === 'GET') habitDevice = url.searchParams.get('device_id');
     else {
       inputPosts++;
@@ -212,14 +219,14 @@ try {
   assert.equal(onlyHere.sync_server, undefined);
   assert.deepEqual(onlyHere.events.map(e => e.event_type), ['final_transcript', 'session_completed']);
 
-  disconnectAt = 3;
+  disconnectAt = 1;
   await voice(edit, server + '/');
   const interrupted = bundles()[1];
   assert.match(onlyHere.session.device_id, /^\{[0-9a-f-]{36}\}$/i);
   assert.equal(interrupted.session.device_id, onlyHere.session.device_id);
   assert.equal(interrupted.sync_server, server);
   assert.equal(interrupted.events[1].corrected_text, edit.at(-1));
-  assert.equal(calls, 7);
+  assert.equal(calls, 2);
   assertDelivered(interrupted);
   assert.equal(getVoiceSession(database, onlyHere.session.session_id), null);
   const afterInterruptedSize = statSync(ledger).size;
@@ -228,10 +235,10 @@ try {
   await assert.rejects(voice(edit, server, 'invalid'), /denied access/);
   const failed = bundles()[2];
   assert.equal(getVoiceSession(database, failed.session.session_id), null);
-  assert.equal(calls, 8);
+  assert.equal(calls, 3);
   assert.equal(readOffsets()[server], afterInterruptedSize);
   await voice(['--sync'], server + '/different-installation');
-  assert.equal(calls, 8);
+  assert.equal(calls, 3);
   assert.equal(readOffsets()[server + '/different-installation'], statSync(ledger).size);
   assert.equal(readOffsets()[server], afterInterruptedSize);
   await assert.rejects(voice(['--sync', '--server', server], server + '/different-installation'), /denied access/);
@@ -262,7 +269,7 @@ try {
   await Promise.race([started.promise, first]);
   assert.equal(onFirstUpload, undefined);
   await Promise.all([first, voice(['--sync'])]);
-  assert.equal(calls - before, 1 + pending.events.length);
+  assert.equal(calls - before, 1);
   assertDelivered(pending);
   const receipts = readFileSync(path.join(path.dirname(ledger), 'voice-uploaded.ids'), 'utf8');
   assert.equal(receipts.split(/\r?\n/).filter(id => id === pending.session.session_id).length, 1);
@@ -296,7 +303,7 @@ try {
   writeFileSync(truncOffsets, JSON.stringify({ [server]: 999999 }) + '\n', 'utf8');
   let beforeCalls = calls;
   await voiceIn(truncDir, ['--sync']);
-  assert.equal(calls - beforeCalls, 1 + b2.events.length);
+  assert.equal(calls - beforeCalls, 1);
   assertDelivered(b2);
   assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
 
@@ -306,7 +313,7 @@ try {
   writeFileSync(truncOffsets, JSON.stringify({ [server]: 5 }) + '\n', 'utf8');
   beforeCalls = calls;
   await voiceIn(truncDir, ['--sync']);
-  assert.equal(calls - beforeCalls, 1 + b3.events.length);
+  assert.equal(calls - beforeCalls, 1);
   assertDelivered(b3);
   assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
 
@@ -316,7 +323,7 @@ try {
   writeFileSync(truncOffsets, '{corrupt', 'utf8');
   beforeCalls = calls;
   await voiceIn(truncDir, ['--sync']);
-  assert.equal(calls - beforeCalls, 1 + b4.events.length);
+  assert.equal(calls - beforeCalls, 1);
   assertDelivered(b4);
   assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
 
@@ -325,7 +332,7 @@ try {
   writeFileSync(truncLedger, JSON.stringify(b5) + '\n', 'utf8');
   beforeCalls = calls;
   await voiceIn(truncDir, ['--sync']);
-  assert.equal(calls - beforeCalls, 1 + b5.events.length);
+  assert.equal(calls - beforeCalls, 1);
   assertDelivered(b5);
   assert.equal(readOffsets(truncOffsets)[server], statSync(truncLedger).size);
 
@@ -343,7 +350,7 @@ try {
   writeFileSync(pinLedger, p1Line + '{broken-json-line\n' + JSON.stringify(p2) + '\n', 'utf8');
   beforeCalls = calls;
   await assert.rejects(voiceIn(pinDir, ['--sync']), /upload pending/);
-  assert.equal(calls - beforeCalls, (1 + p1.events.length) + (1 + p2.events.length));
+  assert.equal(calls - beforeCalls, 2);
   assertDelivered(p1);
   assertDelivered(p2);
   assert.equal(readOffsets(pinOffsets)[server], pinOffset);
@@ -352,7 +359,7 @@ try {
   appendFileSync(pinLedger, JSON.stringify(p3) + '\n', 'utf8');
   beforeCalls = calls;
   await assert.rejects(voiceIn(pinDir, ['--sync']), /upload pending/);
-  assert.equal(calls - beforeCalls, 1 + p3.events.length);
+  assert.equal(calls - beforeCalls, 1);
   assertDelivered(p3);
   assert.equal(readOffsets(pinOffsets)[server], pinOffset);
 
@@ -380,7 +387,7 @@ try {
   const coldStart = performance.now();
   await voiceIn(benchDir, ['--sync']);
   const coldMs = performance.now() - coldStart;
-  assert.equal(calls - beforeCalls, 1 + coldPending.events.length);
+  assert.equal(calls - beforeCalls, 1);
   assertDelivered(coldPending);
   assert.equal(readOffsets(benchOffsets)[server], statSync(benchLedger).size);
 
@@ -390,7 +397,7 @@ try {
   const warmStart = performance.now();
   await voiceIn(benchDir, ['--sync']);
   const warmMs = performance.now() - warmStart;
-  assert.equal(calls - beforeCalls, 1 + warmPending.events.length);
+  assert.equal(calls - beforeCalls, 1);
   assertDelivered(warmPending);
   assert.equal(readOffsets(benchOffsets)[server], statSync(benchLedger).size);
   console.log(
@@ -517,14 +524,15 @@ try {
     ]));
     // The editor must be usable and the DLL unloadable during a retry.
     const start = calls;
-    disconnectAt = start + 3;
+    disconnectAt = start + 1;
     const result = await run(path.resolve(tsfHost), [path.resolve(wav), server], {
       cwd: path.dirname(path.resolve(tsfHost)), windowsHide: true, timeout: 60000,
       env: { ...process.env, JIZHU_API_TOKEN: token, JIZHU_INPUT_TOKEN: inputToken }
     });
-    assert.equal(calls, start + 7);
+    assert.equal(calls, start + 2);
     assert.match(habitDevice, /^windows-[a-f0-9-]{36}$/i);
-    assert.equal(inputPosts, 2);
+    const postsAfterTsf = inputPosts;
+    assert.ok(postsAfterTsf >= 1 && postsAfterTsf <= 2);
     const choices = database.prepare('SELECT * FROM input_events ORDER BY occurred_at_ms').all();
     assert.deepEqual(choices.map(row => [row.device_id, row.language, JSON.parse(row.payload_json).candidate]),
       [[habitDevice, 'zh-CN', '机杼云'], [habitDevice, 'en-US', 'hello']]);
@@ -550,7 +558,7 @@ try {
     });
     disabled.child.stdout.once('data', () => disabled.child.stdin.end());
     assert.deepEqual(JSON.parse((await disabled).stdout), []);
-    assert.equal(inputPosts, 2);
+    assert.equal(inputPosts, postsAfterTsf);
     console.log('English sync, independent credentials, site isolation, device ID, version-zero and disabled habits passed');
     const rows = database.prepare('SELECT * FROM voice_sessions WHERE app_id = ?').all('composer_test.exe');
     assert.equal(rows.length, 1);
@@ -707,7 +715,7 @@ try {
     assert.ok(statSync(typingLedger).size > cpAfterPy7.offset);
     beforePosts = inputPosts;
     await runTypingWorker(typingDir, { pinyin: true, english: true });
-    assert.equal(inputPosts - beforePosts, 2);
+    assert.equal(inputPosts - beforePosts, 1);
     const cpAfterGrow = assertTypingCheckpoint(typingOffsets, keyBoth, statSync(typingLedger).size);
 
     // File identity mismatch (e.g. backup restore with different file_index) falls back to byte 0 and deduplicates.
@@ -815,6 +823,50 @@ try {
       assert.equal(row?.event_id, ev.event_id);
     }
     console.log('Typing checkpoint persistence, setting toggle rescan, identity/boundary fallback, in-flight overwrite and bad-line pinning passed');
+
+    // Verify 200-event 4x50 batch drain and HTTP 404 fallback to single-event routes.
+    const batch200Dir = path.join(sandbox, 'typing-batch-200');
+    const batch200Input = path.join(batch200Dir, 'Jizhu', 'Input');
+    const batch200Ledger = path.join(batch200Input, 'input-events.ndjson');
+    const batch200Receipts = path.join(batch200Input, 'input-uploaded.ids');
+    mkdirSync(batch200Input, { recursive: true });
+    const batch200Events = Array.from({ length: 200 }, (_, i) => makeTypingEvent({ candidate: '批量词' + i }));
+    writeFileSync(batch200Ledger, batch200Events.map(ev => JSON.stringify(ev) + '\n').join(''), 'utf8');
+    beforePosts = inputPosts;
+    await runTypingWorker(batch200Dir, { pinyin: true, english: false });
+    assert.equal(inputPosts - beforePosts, 4);
+    const batch200ReceiptLines = readFileSync(batch200Receipts, 'utf8').trimEnd().split(/\r?\n/);
+    assert.equal(batch200ReceiptLines.length, 200);
+    for (const ev of [batch200Events[0], batch200Events[199]]) {
+      const row = database.prepare('SELECT event_id FROM input_events WHERE event_id = ?').get(ev.event_id);
+      assert.equal(row?.event_id, ev.event_id);
+    }
+
+    // Verify HTTP 404 from batch routes falls back cleanly to single-event endpoints.
+    force404Batch = true;
+    try {
+      const fbDir = path.join(sandbox, 'batch-404-fallback');
+      const fbInput = path.join(fbDir, 'Jizhu', 'Input');
+      const fbTypingLedger = path.join(fbInput, 'input-events.ndjson');
+      const fbVoiceLedger = path.join(fbInput, 'voice-events.ndjson');
+      mkdirSync(fbInput, { recursive: true });
+      const fbTyping = [makeTypingEvent({ candidate: '回退一' }), makeTypingEvent({ candidate: '回退二' })];
+      writeFileSync(fbTypingLedger, fbTyping.map(ev => JSON.stringify(ev) + '\n').join(''), 'utf8');
+      beforePosts = inputPosts;
+      await runTypingWorker(fbDir, { pinyin: true, english: false });
+      assert.equal(inputPosts - beforePosts, 2);
+      for (const ev of fbTyping) {
+        assert.equal(database.prepare('SELECT event_id FROM input_events WHERE event_id = ?').get(ev.event_id)?.event_id, ev.event_id);
+      }
+
+      const fbVoice = makeBundle(server, '语音回退记录', deviceId);
+      writeFileSync(fbVoiceLedger, JSON.stringify(fbVoice) + '\n', 'utf8');
+      await voiceIn(fbDir, ['--sync']);
+      assertDelivered(fbVoice);
+    } finally {
+      force404Batch = false;
+    }
+    console.log('Windows 200-event 4x50 batch drain and HTTP 404 single-event fallback passed');
   }
 } finally {
   await new Promise(resolve => endpoint.close(resolve));

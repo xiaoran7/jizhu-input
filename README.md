@@ -159,6 +159,8 @@ Content-Type: application/json
 
 客户端应为每个事件生成稳定的 `event_id`。相同 `event_id` 和相同内容重复提交时，服务端返回 `200` 并复用原事件。相同 `event_id` 提交不同内容时返回 `409`。
 
+批量写入支持 `POST /v1/input/events/batch`（请求体 `{"events":[...]}`，单批 1–50 条、总请求体不超过 1 MiB），在单个 SQLite 事务内提交全部事件并按去重后的设备标识更新一次联系时间，返回已确认的 `event_ids`；重复提交幂等返回 `200`，冲突时回滚整批并返回 `409` 及 `conflict_id`。
+
 ### 查询输入事件
 
 ```http
@@ -198,6 +200,8 @@ Content-Type: application/json
 ```
 
 ### 查询语音会话
+
+批量提交完整语音会话与子事件支持 `POST /v1/input/voice-sessions/batch`（请求体 `{"sessions":[{"session":{...},"events":[...]}]}`，单批 1–50 个会话），在单个事务内落盘并在包含 `session_completed` 时自动将 `status` 标记为 `completed`，返回已确认的 `session_ids`。
 
 ```http
 GET /v1/input/voice-sessions/voice-01

@@ -958,4 +958,358 @@ public class SyncHealthTest {
         assertEquals(JizhuEventReporter.SyncStatus.State.DISABLED, disabled.state());
         assertFalse(disabled.manualRetrying());
     }
+
+    @Test public void selectBatchCapsByItemCountByteSizeAndEventTypeBoundary() {
+        List<JizhuEventReporter.PendingEvent> mixed = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            mixed.add(new JizhuEventReporter.PendingEvent("ev-" + i, "{\"event_id\":\"ev-" + i + "\"}", false));
+        }
+        // Caps at 50 items.
+        var capped50 = JizhuEventReporter.selectBatch(mixed, 50, 512 * 1024);
+        assertEquals(50, capped50.size());
+        assertEquals("ev-0", capped50.get(0).id());
+        assertEquals("ev-49", capped50.get(49).id());
+
+        // Caps at voice/typing boundary.
+        List<JizhuEventReporter.PendingEvent> typeBoundary = List.of(
+                new JizhuEventReporter.PendingEvent("t-1", "{\"event_id\":\"t-1\"}", false),
+                new JizhuEventReporter.PendingEvent("t-2", "{\"event_id\":\"t-2\"}", false),
+                new JizhuEventReporter.PendingEvent("v-1", "{\"session\":{},\"events\":[]}", true),
+                new JizhuEventReporter.PendingEvent("t-3", "{\"event_id\":\"t-3\"}", false)
+        );
+        var beforeVoice = JizhuEventReporter.selectBatch(typeBoundary, 50, 512 * 1024);
+        assertEquals(2, beforeVoice.size());
+        assertEquals("t-2", beforeVoice.get(1).id());
+
+        // Caps by byte size, always including at least the first oversized item.
+        String bigBody = "{\"event_id\":\"big\",\"pad\":\"" + "x".repeat(300) + "\"}";
+        List<JizhuEventReporter.PendingEvent> byteBound = List.of(
+                new JizhuEventReporter.PendingEvent("b-1", bigBody, false),
+                new JizhuEventReporter.PendingEvent("b-2", bigBody, false)
+        );
+        assertEquals(1, JizhuEventReporter.selectBatch(byteBound, 50, 400).size());
+        assertEquals(1, JizhuEventReporter.selectBatch(byteBound, 50, 100).size());
+    }
+
+    private static final class LocalBatchHttpServer implements AutoCloseable {
+        final ServerSocket server;
+        final AtomicInteger acceptedConnections = new AtomicInteger();
+        final AtomicInteger batchEventRequests = new AtomicInteger();
+        final AtomicInteger batchVoiceRequests = new AtomicInteger();
+        final AtomicInteger singleEventRequests = new AtomicInteger();
+        final AtomicInteger singleVoiceSessionRequests = new AtomicInteger();
+        final AtomicInteger singleVoiceEventRequests = new AtomicInteger();
+        final List<String> deliveredEventIds = java.util.Collections.synchronizedList(new ArrayList<>());
+        final List<String> deliveredVoiceSessionIds = java.util.Collections.synchronizedList(new ArrayList<>());
+        volatile boolean return404ForBatch;
+        volatile boolean closed;
+        final Thread acceptThread;
+
+        LocalBatchHttpServer(boolean return404ForBatch) throws Exception {
+            this.return404ForBatch = return404ForBatch;
+            this.server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+            this.acceptThread = new Thread(this::acceptLoop, "test-batch-http");
+            this.acceptThread.setDaemon(true);
+            this.acceptThread.start();
+        }
+
+        int port() { return server.getLocalPort(); }
+
+        private void acceptLoop() {
+            while (!closed) {
+                try {
+                    var socket = server.accept();
+                    acceptedConnections.incrementAndGet();
+                    Thread worker = new Thread(() -> handleConnection(socket), "test-batch-conn");
+                    worker.setDaemon(true);
+                    worker.start();
+                } catch (Exception ignored) {
+                    if (closed) break;
+                }
+            }
+        }
+
+        private void handleConnection(java.net.Socket socket) {
+            try (socket) {
+                socket.setSoTimeout(5000);
+                var in = socket.getInputStream();
+                var out = socket.getOutputStream();
+                while (!closed) {
+                    String requestLine = readLineAscii(in);
+                    if (requestLine == null || requestLine.isEmpty()) break;
+                    String[] parts = requestLine.split(" ");
+                    String path = parts.length >= 2 ? parts[1] : "";
+                    int contentLength = 0;
+                    String header;
+                    while ((header = readLineAscii(in)) != null && !header.isEmpty()) {
+                        int colon = header.indexOf(':');
+                        if (colon > 0 && header.substring(0, colon).trim().equalsIgnoreCase("Content-Length")) {
+                            contentLength = Integer.parseInt(header.substring(colon + 1).trim());
+                        }
+                    }
+                    byte[] bodyBytes = in.readNBytes(contentLength);
+                    String body = new String(bodyBytes, StandardCharsets.UTF_8);
+
+                    int status = 201;
+                    String respBody;
+                    if (path.equals("/v1/input/events/batch")) {
+                        batchEventRequests.incrementAndGet();
+                        if (return404ForBatch) {
+                            status = 404;
+                            respBody = "{\"error\":\"route_not_found\"}";
+                        } else {
+                            var json = new org.json.JSONObject(body);
+                            var events = json.getJSONArray("events");
+                            var ids = new org.json.JSONArray();
+                            for (int i = 0; i < events.length(); i++) {
+                                String id = events.getJSONObject(i).getString("event_id");
+                                ids.put(id);
+                                deliveredEventIds.add(id);
+                            }
+                            respBody = new org.json.JSONObject().put("event_ids", ids).toString();
+                        }
+                    } else if (path.equals("/v1/input/voice-sessions/batch")) {
+                        batchVoiceRequests.incrementAndGet();
+                        if (return404ForBatch) {
+                            status = 404;
+                            respBody = "{\"error\":\"route_not_found\"}";
+                        } else {
+                            var json = new org.json.JSONObject(body);
+                            var sessions = json.getJSONArray("sessions");
+                            var ids = new org.json.JSONArray();
+                            for (int i = 0; i < sessions.length(); i++) {
+                                String id = sessions.getJSONObject(i).getJSONObject("session").getString("session_id");
+                                ids.put(id);
+                                deliveredVoiceSessionIds.add(id);
+                            }
+                            respBody = new org.json.JSONObject().put("session_ids", ids).toString();
+                        }
+                    } else if (path.equals("/v1/input/events")) {
+                        singleEventRequests.incrementAndGet();
+                        String id = new org.json.JSONObject(body).getString("event_id");
+                        deliveredEventIds.add(id);
+                        respBody = new org.json.JSONObject().put("event_id", id).toString();
+                    } else if (path.equals("/v1/input/voice-sessions")) {
+                        singleVoiceSessionRequests.incrementAndGet();
+                        String id = new org.json.JSONObject(body).getString("session_id");
+                        deliveredVoiceSessionIds.add(id);
+                        respBody = new org.json.JSONObject().put("session_id", id).toString();
+                    } else if (path.startsWith("/v1/input/voice-sessions/") && path.endsWith("/events")) {
+                        singleVoiceEventRequests.incrementAndGet();
+                        String id = new org.json.JSONObject(body).getString("event_id");
+                        respBody = new org.json.JSONObject().put("event_id", id).toString();
+                    } else {
+                        status = 404;
+                        respBody = "{\"error\":\"route_not_found\"}";
+                    }
+
+                    byte[] respBytes = respBody.getBytes(StandardCharsets.UTF_8);
+                    String head = "HTTP/1.1 " + status + " OK\r\n"
+                            + "Content-Type: application/json; charset=utf-8\r\n"
+                            + "Content-Length: " + respBytes.length + "\r\n"
+                            + "Connection: keep-alive\r\n\r\n";
+                    out.write(head.getBytes(StandardCharsets.US_ASCII));
+                    out.write(respBytes);
+                    out.flush();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        private static String readLineAscii(java.io.InputStream in) throws Exception {
+            var buf = new java.io.ByteArrayOutputStream();
+            int prev = -1;
+            int ch;
+            while ((ch = in.read()) != -1) {
+                if (ch == '\n') {
+                    byte[] raw = buf.toByteArray();
+                    int len = raw.length;
+                    if (len > 0 && raw[len - 1] == '\r') len--;
+                    return new String(raw, 0, len, StandardCharsets.US_ASCII);
+                }
+                buf.write(ch);
+                prev = ch;
+            }
+            return buf.size() == 0 && prev == -1 ? null : buf.toString(StandardCharsets.US_ASCII);
+        }
+
+        @Override public void close() throws Exception {
+            closed = true;
+            server.close();
+        }
+    }
+
+    @Test public void drainBatchStepUploads200EventsIn4BatchesOverReusedKeepAliveSocketAnd4DbTransactions() throws Exception {
+        try (var http = new LocalBatchHttpServer(false);
+             Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+            JizhuEventReporter.createSchema(sql -> execSql(conn, sql));
+            var active = new JizhuEventReporter.Settings(
+                    "http://127.0.0.1:" + http.port(), "tok", true, true, false, false);
+            var counter = new JizhuEventReporter.PendingCounter();
+            counter.reset(active);
+            var fallback = new JizhuEventReporter.BatchFallbackState();
+
+            conn.setAutoCommit(false);
+            try (PreparedStatement ins = conn.prepareStatement(
+                    "INSERT INTO events(id, occurred, destination, body, voice, english) VALUES(?, ?, ?, ?, 0, 0)")) {
+                for (int i = 0; i < 200; i++) {
+                    String id = String.format("ev-%03d", i);
+                    String body = "{\"event_id\":\"" + id + "\",\"event_type\":\"candidate_accepted\",\"device_id\":\"android-1\"}";
+                    ins.setString(1, id);
+                    ins.setLong(2, 1000L + i);
+                    ins.setString(3, active.address());
+                    ins.setString(4, body);
+                    ins.addBatch();
+                }
+                ins.executeBatch();
+            }
+            conn.commit();
+            conn.setAutoCommit(true);
+
+            counter.seed(active, 200);
+            AtomicInteger dbUpdateTransactions = new AtomicInteger();
+            AtomicInteger fallbackCountCalls = new AtomicInteger();
+            List<Integer> remainingSnapshots = new ArrayList<>();
+
+            JizhuEventReporter.BatchStore store = new JizhuEventReporter.BatchStore() {
+                @Override public List<JizhuEventReporter.PendingEvent> peekPending(int limit) {
+                    List<JizhuEventReporter.PendingEvent> rows = new ArrayList<>();
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "SELECT id, body, voice FROM events WHERE destination=? "
+                                    + JizhuEventReporter.pendingTypeClause(active)
+                                    + "ORDER BY occurred, rowid LIMIT ?")) {
+                        ps.setString(1, active.address());
+                        ps.setInt(2, limit);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                rows.add(new JizhuEventReporter.PendingEvent(
+                                        rs.getString(1), rs.getString(2), rs.getInt(3) != 0));
+                            }
+                        }
+                    } catch (SQLException error) {
+                        throw new AssertionError(error);
+                    }
+                    return rows;
+                }
+
+                @Override public void markUploaded(List<String> ids) {
+                    dbUpdateTransactions.incrementAndGet();
+                    try {
+                        conn.setAutoCommit(false);
+                        try (PreparedStatement ps = conn.prepareStatement(
+                                "UPDATE events SET destination=NULL WHERE id=?")) {
+                            for (String id : ids) {
+                                ps.setString(1, id);
+                                ps.addBatch();
+                            }
+                            ps.executeBatch();
+                        }
+                        conn.commit();
+                    } catch (SQLException error) {
+                        throw new AssertionError(error);
+                    } finally {
+                        try { conn.setAutoCommit(true); } catch (SQLException ignored) {}
+                    }
+                }
+
+                @Override public int countPending() {
+                    fallbackCountCalls.incrementAndGet();
+                    return countPendingSql(conn, active);
+                }
+            };
+
+            while (true) {
+                var step = JizhuEventReporter.drainBatchStep(active, counter, fallback, () -> true, store);
+                if (step.empty()) break;
+                assertFalse(step.aborted());
+                remainingSnapshots.add(step.remaining());
+            }
+
+            assertEquals(4, http.batchEventRequests.get());
+            assertEquals(0, http.singleEventRequests.get());
+            assertEquals(1, http.acceptedConnections.get());
+            assertEquals(4, dbUpdateTransactions.get());
+            assertEquals(0, fallbackCountCalls.get());
+            assertEquals(List.of(150, 100, 50, 0), remainingSnapshots);
+            assertEquals(200, http.deliveredEventIds.size());
+            assertEquals(0, countPendingSql(conn, active));
+        }
+    }
+
+    @Test public void drainBatchStepFallsBackCleanlyToSingleEndpointsOnHttp404WithoutDroppingOrDuplicating() throws Exception {
+        try (var http = new LocalBatchHttpServer(true);
+             Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:")) {
+            JizhuEventReporter.createSchema(sql -> execSql(conn, sql));
+            var active = new JizhuEventReporter.Settings(
+                    "http://127.0.0.1:" + http.port(), "tok", true, true, false, false);
+            var counter = new JizhuEventReporter.PendingCounter();
+            counter.reset(active);
+            counter.seed(active, 4);
+            var fallback = new JizhuEventReporter.BatchFallbackState();
+
+            for (int i = 0; i < 3; i++) {
+                String id = "fb-ev-" + i;
+                execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) VALUES('"
+                        + id + "', " + (1000 + i) + ", '" + active.address()
+                        + "', '{\"event_id\":\"" + id + "\"}', 0, 0)");
+            }
+            execSql(conn, "INSERT INTO events(id, occurred, destination, body, voice, english) VALUES('fb-vs-1', 1005, '"
+                    + active.address()
+                    + "', '{\"session\":{\"session_id\":\"fb-vs-1\"},\"events\":[{\"event_id\":\"fb-ve-1\",\"event_type\":\"session_completed\"}]}', 1, 0)");
+
+            JizhuEventReporter.BatchStore store = new JizhuEventReporter.BatchStore() {
+                @Override public List<JizhuEventReporter.PendingEvent> peekPending(int limit) {
+                    List<JizhuEventReporter.PendingEvent> rows = new ArrayList<>();
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "SELECT id, body, voice FROM events WHERE destination=? ORDER BY occurred, rowid LIMIT ?")) {
+                        ps.setString(1, active.address());
+                        ps.setInt(2, limit);
+                        try (ResultSet rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                rows.add(new JizhuEventReporter.PendingEvent(
+                                        rs.getString(1), rs.getString(2), rs.getInt(3) != 0));
+                            }
+                        }
+                    } catch (SQLException error) {
+                        throw new AssertionError(error);
+                    }
+                    return rows;
+                }
+
+                @Override public void markUploaded(List<String> ids) {
+                    try (PreparedStatement ps = conn.prepareStatement("UPDATE events SET destination=NULL WHERE id=?")) {
+                        for (String id : ids) {
+                            ps.setString(1, id);
+                            ps.executeUpdate();
+                        }
+                    } catch (SQLException error) {
+                        throw new AssertionError(error);
+                    }
+                }
+
+                @Override public int countPending() { return countPendingSql(conn, active); }
+            };
+
+            while (true) {
+                var step = JizhuEventReporter.drainBatchStep(active, counter, fallback, () -> true, store);
+                if (step.empty()) break;
+            }
+
+            // Only 1 batch probe hit 404, then cached fallback used single-event routes for all 3 typing + 1 voice bundle.
+            assertEquals(1, http.batchEventRequests.get());
+            assertEquals(0, http.batchVoiceRequests.get());
+            assertEquals(3, http.singleEventRequests.get());
+            assertEquals(1, http.singleVoiceSessionRequests.get());
+            assertEquals(1, http.singleVoiceEventRequests.get());
+            assertEquals(List.of("fb-ev-0", "fb-ev-1", "fb-ev-2"), http.deliveredEventIds);
+            assertEquals(List.of("fb-vs-1"), http.deliveredVoiceSessionIds);
+            assertEquals(0, countPendingSql(conn, active));
+
+            // Changing Settings resets fallback cache so a newly upgraded server can use batching again.
+            var nextSettings = new JizhuEventReporter.Settings(
+                    "http://127.0.0.1:" + http.port(), "tok", true, true, false, false);
+            assertFalse(fallback.isBatchSupported(active));
+            assertTrue(fallback.isBatchSupported(nextSettings));
+        }
+    }
 }

@@ -1,4 +1,5 @@
 #include "voice_log.h"
+#include "batch_sync.h"
 #include "dictation_error.h"
 #include "habits.h"
 #include "device_id.h"
@@ -19,10 +20,12 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
+#include <vector>
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -83,6 +86,60 @@ struct Endpoint {
 using InternetHandle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
 enum class Result { delivered, retry, denied, rejected };
 
+struct BatchSendResult {
+    Result result = Result::delivered;
+    bool fallbackToSingle = false;
+};
+
+std::mutex& batchFallbackMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::unordered_set<std::string>& batchFallbackServers() {
+    static std::unordered_set<std::string> servers;
+    return servers;
+}
+
+bool isBatchSupportedForServer(const std::string& server) {
+    std::lock_guard<std::mutex> lock(batchFallbackMutex());
+    return !batchFallbackServers().contains(server);
+}
+
+void markBatchUnsupportedForServer(const std::string& server) {
+    std::lock_guard<std::mutex> lock(batchFallbackMutex());
+    batchFallbackServers().insert(server);
+}
+
+void appendLines(const fs::path& path, const std::vector<std::string>& lines) {
+    if (lines.empty()) return;
+    std::string data;
+    std::size_t totalBytes = 0;
+    for (const auto& line : lines) totalBytes += line.size() + 1;
+    data.reserve(totalBytes);
+    for (const auto& line : lines) {
+        data.append(line);
+        data.push_back('\n');
+    }
+    HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_ALWAYS, FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("cannot open ledger");
+    std::size_t writtenTotal = 0;
+    bool ok = true;
+    while (writtenTotal < data.size()) {
+        const auto chunk = static_cast<DWORD>(
+            (std::min)(data.size() - writtenTotal, static_cast<std::size_t>((std::numeric_limits<DWORD>::max)())));
+        DWORD written = 0;
+        if (!WriteFile(file, data.data() + writtenTotal, chunk, &written, nullptr) || written == 0) {
+            ok = false;
+            break;
+        }
+        writtenTotal += written;
+    }
+    CloseHandle(file);
+    if (!ok) throw std::runtime_error("cannot append record");
+}
+
 class Upload {
 public:
     explicit Upload(const Destination& destination)
@@ -102,6 +159,67 @@ public:
         event.erase("sync_server");
         if (!event.contains("platform")) event["platform"] = "windows";
         return post(endpoint_.prefix + L"/v1/input/events", event, {});
+    }
+
+    BatchSendResult sendInputBatch(const std::vector<json>& events, const std::vector<std::string>& ids) {
+        json arr = json::array();
+        for (json event : events) {
+            event.erase("sync_server");
+            if (!event.contains("platform")) event["platform"] = "windows";
+            arr.push_back(std::move(event));
+        }
+        json body = {{"events", std::move(arr)}};
+        json ack;
+        DWORD status = 0;
+        auto result = requestJson(L"POST", endpoint_.prefix + L"/v1/input/events/batch", body.dump(), ack, &status);
+        if (status == 404) return {Result::rejected, true};
+        if (result != Result::delivered) return {result, false};
+        if (!ack.contains("event_ids") || !ack["event_ids"].is_array() || ack["event_ids"].size() != ids.size()) {
+            return {Result::rejected, false};
+        }
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (!ack["event_ids"][i].is_string() || ack["event_ids"][i] != ids[i]) {
+                return {Result::rejected, false};
+            }
+        }
+        return {Result::delivered, false};
+    }
+
+    BatchSendResult sendVoiceBatch(const std::vector<json>& bundles, const std::vector<std::string>& sessionIds) {
+        json sessions = json::array();
+        for (std::size_t i = 0; i < bundles.size(); ++i) {
+            const auto& bundle = bundles[i];
+            const auto& session = bundle.at("session");
+            const auto id = session.at("session_id").get<std::string>();
+            const auto& events = bundle.at("events");
+            if (!events.is_array() || events.empty() || events.back().at("event_type") != "session_completed" ||
+                id.empty() || id.find_first_not_of("0123456789abcdefABCDEF-{}") != std::string::npos ||
+                id != sessionIds[i]) {
+                return {Result::rejected, false};
+            }
+            for (const auto& event : events) {
+                if (!event.contains("event_id") || !event["event_id"].is_string()) {
+                    return {Result::rejected, false};
+                }
+            }
+            sessions.push_back({{"session", session}, {"events", events}});
+        }
+        json body = {{"sessions", std::move(sessions)}};
+        json ack;
+        DWORD status = 0;
+        auto result = requestJson(L"POST", endpoint_.prefix + L"/v1/input/voice-sessions/batch", body.dump(), ack, &status);
+        if (status == 404) return {Result::rejected, true};
+        if (result != Result::delivered) return {result, false};
+        if (!ack.contains("session_ids") || !ack["session_ids"].is_array() ||
+            ack["session_ids"].size() != sessionIds.size()) {
+            return {Result::rejected, false};
+        }
+        for (std::size_t i = 0; i < sessionIds.size(); ++i) {
+            if (!ack["session_ids"][i].is_string() || ack["session_ids"][i] != sessionIds[i]) {
+                return {Result::rejected, false};
+            }
+        }
+        return {Result::delivered, false};
     }
 
     Result send(const json& bundle) {
@@ -136,7 +254,9 @@ private:
         return Result::delivered;
     }
 
-    Result requestJson(const wchar_t* method, const std::wstring& path, std::string body, json& responseJson) {
+    Result requestJson(const wchar_t* method, const std::wstring& path, std::string body, json& responseJson,
+                       DWORD* outStatus = nullptr) {
+        if (outStatus) *outStatus = 0;
         if (!connection_) return Result::retry;
         InternetHandle request(WinHttpOpenRequest(connection_.get(), method, path.c_str(), nullptr,
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, endpoint_.flags), WinHttpCloseHandle);
@@ -149,6 +269,7 @@ private:
         DWORD size = sizeof(status);
         if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                  nullptr, &status, &size, nullptr)) return Result::retry;
+        if (outStatus) *outStatus = status;
         if (status == 401 || status == 403) return Result::denied;
         if (status >= 500 || status == 408 || status == 429) return Result::retry;
         if (status != 200 && (body.empty() || status != 201)) return Result::rejected;
@@ -738,6 +859,127 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
 
     std::unique_ptr<Upload> upload;
     auto outcome = Result::delivered;
+    bool batchSupported = isBatchSupportedForServer(server);
+    struct PendingBatchEntry {
+        std::string id;
+        json payload;
+    };
+    BatchSizer sizer(kMaxBatchItems, kMaxBatchBytes);
+    std::vector<PendingBatchEntry> batch;
+    std::unordered_set<std::string> batchIds;
+    std::vector<BufferedContiguousLine> bufferedLines;
+
+    auto clearBatch = [&]() {
+        batch.clear();
+        batchIds.clear();
+        bufferedLines.clear();
+        sizer.reset();
+    };
+
+    auto recordSkippedLine = [&](const std::string& skippedLine, std::uint64_t nextOffset) {
+        if (batch.empty()) {
+            advanceContiguous(skippedLine, nextOffset);
+        } else if (contiguous) {
+            bufferedLines.push_back({skippedLine, nextOffset, false, 0});
+        }
+    };
+
+    auto sendIndividually = [&]() -> Result {
+        auto deliverOne = [&](const PendingBatchEntry& item, const std::string* rawLine,
+                              std::uint64_t nextOffset) -> Result {
+            if (!upload) upload = std::make_unique<Upload>(destination);
+            Result result = Result::rejected;
+            try {
+                result = typing ? upload->sendInput(item.payload) : upload->send(item.payload);
+            } catch (const json::exception&) {
+                result = Result::rejected;
+            }
+            if (result == Result::denied || result == Result::retry) return result;
+            if (result == Result::delivered) {
+                appendLine(receipts, item.id);
+                delivered.insert(item.id);
+                if (rawLine) advanceContiguous(*rawLine, nextOffset);
+            } else {
+                outcome = result;
+                contiguous = false;
+                ensureReceiptsLoaded();
+            }
+            return Result::delivered;
+        };
+
+        if (contiguous) {
+            for (const auto& entry : bufferedLines) {
+                if (!entry.isItem) {
+                    advanceContiguous(entry.line, entry.nextOffset);
+                    continue;
+                }
+                auto result = deliverOne(batch[entry.itemIndex], &entry.line, entry.nextOffset);
+                if (result == Result::denied || result == Result::retry) {
+                    clearBatch();
+                    return result;
+                }
+            }
+        } else {
+            for (const auto& item : batch) {
+                auto result = deliverOne(item, nullptr, 0);
+                if (result == Result::denied || result == Result::retry) {
+                    clearBatch();
+                    return result;
+                }
+            }
+        }
+        clearBatch();
+        return Result::delivered;
+    };
+
+    auto flushBatch = [&]() -> Result {
+        if (batch.empty()) return Result::delivered;
+        if (!batchSupported) return sendIndividually();
+
+        if (!upload) upload = std::make_unique<Upload>(destination);
+        std::vector<json> payloads;
+        std::vector<std::string> ids;
+        payloads.reserve(batch.size());
+        ids.reserve(batch.size());
+        for (const auto& item : batch) {
+            payloads.push_back(item.payload);
+            ids.push_back(item.id);
+        }
+
+        BatchSendResult batchRes;
+        try {
+            batchRes = typing ? upload->sendInputBatch(payloads, ids) : upload->sendVoiceBatch(payloads, ids);
+        } catch (const json::exception&) {
+            batchRes = {Result::rejected, false};
+        }
+
+        if (batchRes.fallbackToSingle) {
+            markBatchUnsupportedForServer(server);
+            batchSupported = false;
+            return sendIndividually();
+        }
+        if (batchRes.result == Result::denied || batchRes.result == Result::retry) {
+            return batchRes.result;
+        }
+        if (batchRes.result == Result::delivered) {
+            appendLines(receipts, ids);
+            for (const auto& id : ids) delivered.insert(id);
+            if (contiguous) {
+                for (const auto& entry : bufferedLines) {
+                    advanceContiguous(entry.line, entry.nextOffset);
+                }
+            }
+            clearBatch();
+            return Result::delivered;
+        }
+        if (batch.size() > 1) return sendIndividually();
+        outcome = batchRes.result;
+        contiguous = false;
+        ensureReceiptsLoaded();
+        clearBatch();
+        return Result::delivered;
+    };
+
     std::string line;
     while (reader.nextLine(line)) {
         const std::uint64_t nextOffset = lineStart + line.size() + 1;
@@ -746,26 +988,31 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
         if (!delivered.empty()) {
             const auto fastId = typing ? extractEventId(line) : extractSessionId(line);
             if (fastId && delivered.contains(*fastId)) {
-                advanceContiguous(line, nextOffset);
+                recordSkippedLine(line, nextOffset);
                 continue;
             }
         }
 
         const auto bundle = json::parse(line, nullptr, false);
         if (bundle.is_discarded()) {
+            auto flushRes = flushBatch();
+            if (flushRes == Result::denied || flushRes == Result::retry) {
+                persistOffset();
+                return flushRes;
+            }
             outcome = Result::rejected;
             contiguous = false;
             ensureReceiptsLoaded();
             continue;
         }
         if (!bundle.contains("sync_server") || bundle["sync_server"] != server) {
-            advanceContiguous(line, nextOffset);
+            recordSkippedLine(line, nextOffset);
             continue;
         }
         try {
             const auto id = (typing ? bundle.at("event_id") : bundle.at("session").at("session_id")).get<std::string>();
-            if (delivered.contains(id)) {
-                advanceContiguous(line, nextOffset);
+            if (delivered.contains(id) || batchIds.contains(id)) {
+                recordSkippedLine(line, nextOffset);
                 continue;
             }
             if (typing) {
@@ -780,32 +1027,49 @@ Result deliverPending(const Destination& destination, const InputSettings* typin
                     }
                 }
                 if (!eligible) {
-                    advanceContiguous(line, nextOffset);
+                    recordSkippedLine(line, nextOffset);
                     continue;
                 }
             }
-            if (!upload) upload = std::make_unique<Upload>(destination);
-            auto result = typing ? upload->sendInput(bundle) : upload->send(bundle);
-            if (result == Result::denied || result == Result::retry) {
-                persistOffset();
-                return result;
+
+            if (sizer.wouldExceed(line.size())) {
+                auto flushRes = flushBatch();
+                if (flushRes == Result::denied || flushRes == Result::retry) {
+                    persistOffset();
+                    return flushRes;
+                }
             }
-            if (result == Result::delivered) {
-                appendLine(receipts, id);
-                delivered.insert(id);
-                advanceContiguous(line, nextOffset);
-            } else {
-                outcome = result;
-                contiguous = false;
-                ensureReceiptsLoaded();
+            const std::size_t itemIndex = batch.size();
+            batch.push_back({id, bundle});
+            batchIds.insert(id);
+            sizer.add(line.size());
+            if (contiguous) {
+                bufferedLines.push_back({line, nextOffset, true, itemIndex});
+            }
+            if (!batchSupported || sizer.full()) {
+                auto flushRes = flushBatch();
+                if (flushRes == Result::denied || flushRes == Result::retry) {
+                    persistOffset();
+                    return flushRes;
+                }
             }
         } catch (const json::exception&) {
+            auto flushRes = flushBatch();
+            if (flushRes == Result::denied || flushRes == Result::retry) {
+                persistOffset();
+                return flushRes;
+            }
             outcome = Result::rejected;
             contiguous = false;
             ensureReceiptsLoaded();
         }
     }
     if (reader.bad()) throw std::runtime_error("cannot read voice record");
+    auto tailRes = flushBatch();
+    if (tailRes == Result::denied || tailRes == Result::retry) {
+        persistOffset();
+        return tailRes;
+    }
     if (!persistOffset() && outcome == Result::delivered) return Result::retry;
     return outcome;
 }
