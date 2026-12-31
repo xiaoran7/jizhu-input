@@ -537,11 +537,11 @@ public class HardwareKeyRouterTest {
                 assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, keyCode, 0).type());
             }
 
-            // Shortcut chords still pass through in dictation drafts.
             assertEquals(ActionType.PASS_THROUGH,
                     router.onKeyDown(draft, KeyEvent.KEYCODE_DPAD_LEFT, 0, KeyEvent.META_CTRL_ON, 0).type());
-            assertEquals(ActionType.PASS_THROUGH,
+            assertEquals(ActionType.DRAFT_DELETE_WORD_FORWARD,
                     router.onKeyDown(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0, KeyEvent.META_CTRL_ON, 0).type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
         }
 
         // Recording mode continues to consume cursor navigation and forward delete keys.

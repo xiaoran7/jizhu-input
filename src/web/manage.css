@@ -99,6 +99,41 @@ form { margin-top: 32px }
   padding: 0 .6em;
   white-space: nowrap;
 }
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1em;
+  background: #f8efea;
+  border: 1px solid #e8d5cc;
+  border-left: 4px solid #963e25;
+  border-radius: 6px;
+  padding: 14px 22px;
+  margin: 20px 8px 0;
+  overflow-wrap: anywhere;
+}
+.error-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+#error-banner-text {
+  margin: 0;
+  color: #963e25;
+  font-weight: 600;
+  font-size: .95em;
+}
+#error-banner-time {
+  font-size: .85em;
+}
+.error-banner button {
+  color: var(--accent);
+  font-weight: 600;
+  padding: 0 .6em;
+  white-space: nowrap;
+  flex: none;
+}
 .summary {
   background: #f6eee0;
   border-radius: 4px;
@@ -106,9 +141,43 @@ form { margin-top: 32px }
   margin: 20px 8px 0;
   overflow-wrap: anywhere;
 }
+.summary-times {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+}
 time, th { color: #715746; font-size: .92em; font-weight: normal }
 time { white-space: nowrap }
-time, #devices td:nth-child(2) { font-family: "Times New Roman", serif; font-variant-numeric: tabular-nums }
+time, #devices td:nth-child(2), #removed-habits td:nth-child(3) { font-family: "Times New Roman", serif; font-variant-numeric: tabular-nums }
+.removed-section { margin: 22px 0 0 }
+.removed-toggle {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .35em 1em;
+  padding: 8px .3em;
+  text-align: left;
+  color: #5c4d42;
+}
+.removed-toggle:hover { color: #3d251c; text-decoration: none }
+.removed-toggle-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .35em;
+  font-size: .92em;
+  font-weight: 600;
+}
+.removed-hint {
+  font-size: .82em;
+  color: #715746;
+}
+#removed-panel { margin-top: 6px }
+#removed-table :is(td, th):last-child { text-align: right; width: 14% }
+#removed-habits td:nth-child(3) { color: #715746; font-size: .92em }
 table { border-collapse: collapse; width: 100%; border-top: 1px solid var(--rule); table-layout: fixed }
 tr { border-bottom: 1px solid #dfd5ce }
 tr:last-child { border-bottom-color: var(--rule) }
@@ -152,6 +221,7 @@ td button.danger { color: #963e25; font-weight: 600 }
   strong { font-size: 32px }
   h1 { font-size: 66px }
   h2 { font-size: 39px; margin-top: 46px }
+  .error-banner { margin-top: 24px; padding: 16px 28px }
   .summary { margin-top: 24px; padding: 18px 32px }
   th, td { height: 68px; padding: 10px 22px }
   input[role=switch] { width: 62px; height: 32px }
@@ -159,14 +229,19 @@ td button.danger { color: #963e25; font-weight: 600 }
   input[role=switch]:checked::before { transform: translateX(30px) }
 }
 @media (max-width: 760px) {
+  input[role=switch] { position: relative }
+  input[role=switch]::after { content: ""; position: absolute; inset: -9px 0 }
   :root { font-size: 16px }
   header { min-height: 56px }
   strong { font-size: 21px }
   main { width: 92%; margin-top: 24px }
   h1 { font-size: 36px }
   h2 { font-size: 24px; margin-top: 28px }
-  .toolbar, .summary { flex-direction: column; align-items: flex-start }
+  .toolbar, .summary, .error-banner { flex-direction: column; align-items: flex-start }
+  .error-banner { margin: 16px 0 0; padding: 12px 14px; gap: .5em }
+  .error-banner button { min-height: 44px; padding: 8px 12px; align-self: flex-end }
   .summary { margin: 16px 0 0; padding: 14px; gap: .5em }
+  .summary-times { align-items: flex-start }
   #actions { width: 100%; justify-content: space-between }
   label, .device { gap: .5em }
   th, td { padding: 10px 6px }
@@ -179,8 +254,9 @@ td button.danger { color: #963e25; font-weight: 600 }
     border-radius: 6px;
     white-space: nowrap;
   }
-  table:first-of-type :is(td, th):last-child { width: 22% }
+  table:first-of-type :is(td, th):last-child, #removed-table :is(td, th):last-child { width: 22% }
   table:first-of-type th:nth-child(3) { width: 21% }
+  #removed-table :is(th, td):nth-child(3) { width: 28% }
   #devices-table :is(th, td):nth-child(2) { width: 24% }
   #devices-table :is(th, td):nth-child(3) { width: 18% }
   #devices-table :is(th, td):last-child { width: 24% }
@@ -294,8 +370,9 @@ td button.danger { color: #963e25; font-weight: 600 }
 @media (max-width: 360px) {
   th, td { font-size: .8em; padding-inline: 4px }
   td button { padding: 8px 10px }
-  table:first-of-type :is(td, th):last-child { width: 25% }
+  table:first-of-type :is(td, th):last-child, #removed-table :is(td, th):last-child { width: 25% }
   table:first-of-type th:nth-child(3) { width: 17% }
+  #removed-table :is(th, td):nth-child(3) { width: 27% }
   .device svg { width: 1.05em; height: 1.05em }
   #devices-table tbody td { font-size: .92em; padding-inline: 0 }
 }
