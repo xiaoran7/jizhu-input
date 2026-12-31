@@ -2,14 +2,31 @@ package dev.tanner.jizhu;
 
 import android.view.View;
 
+import java.util.Locale;
+
 final class DictationState {
+    static final int MAX_DURATION_SECONDS = Dictation.MAX_DURATION_SECONDS;
+    static final int COUNTDOWN_WARNING_SECONDS = 10;
+    static final int WARNING_START_SECONDS = MAX_DURATION_SECONDS - COUNTDOWN_WARNING_SECONDS;
+
     enum Visibility {
         VISIBLE,
         INVISIBLE,
         GONE
     }
 
-    record ViewState(Visibility draftVisibility, boolean draftEnabled, Visibility keysVisibility) {}
+    enum RecordingPhase {
+        IDLE,
+        LOADING,
+        LISTENING,
+        FINALIZING
+    }
+
+    record ViewState(
+            Visibility draftVisibility,
+            boolean draftEnabled,
+            Visibility keysVisibility,
+            Visibility dictationPanelVisibility) {}
 
     enum FinishViewAction {
         CANCEL_ALL,
@@ -29,6 +46,10 @@ final class DictationState {
     private int selectionStart;
     private int selectionEnd;
     private Dictation.FailureReason error;
+    private RecordingPhase phase = RecordingPhase.IDLE;
+    private long elapsedMs;
+    private float audioLevel;
+    private int lastDisplayedSecond = -1;
 
     String text() {
         return text;
@@ -48,6 +69,74 @@ final class DictationState {
 
     boolean hasError() {
         return error != null;
+    }
+
+    RecordingPhase phase() {
+        return phase;
+    }
+
+    boolean isListening() {
+        return phase == RecordingPhase.LISTENING;
+    }
+
+    boolean isFinalizing() {
+        return phase == RecordingPhase.FINALIZING;
+    }
+
+    long elapsedMs() {
+        return elapsedMs;
+    }
+
+    float audioLevel() {
+        return audioLevel;
+    }
+
+    void beginLoading() {
+        phase = RecordingPhase.LOADING;
+        elapsedMs = 0L;
+        audioLevel = 0f;
+        lastDisplayedSecond = -1;
+        setText("正在加载离线模型…");
+    }
+
+    boolean onListening() {
+        if (phase != RecordingPhase.LOADING) return false;
+        phase = RecordingPhase.LISTENING;
+        lastDisplayedSecond = elapsedSeconds(elapsedMs);
+        return true;
+    }
+
+    boolean onProgress(float level, long elapsed) {
+        if (phase == RecordingPhase.IDLE || phase == RecordingPhase.FINALIZING) return false;
+        boolean phaseChanged = false;
+        if (phase == RecordingPhase.LOADING) {
+            phase = RecordingPhase.LISTENING;
+            phaseChanged = true;
+        }
+        elapsedMs = Math.max(0L, elapsed);
+        audioLevel = Math.max(0f, Math.min(1f, Float.isFinite(level) ? level : 0f));
+        return phaseChanged;
+    }
+
+    boolean consumeDisplayedSecondChanged() {
+        int currentSecond = elapsedSeconds(elapsedMs);
+        if (currentSecond == lastDisplayedSecond) return false;
+        lastDisplayedSecond = currentSecond;
+        return true;
+    }
+
+    boolean beginFinalizing() {
+        if (phase != RecordingPhase.LISTENING) return false;
+        phase = RecordingPhase.FINALIZING;
+        audioLevel = 0f;
+        return true;
+    }
+
+    void endRecording() {
+        phase = RecordingPhase.IDLE;
+        elapsedMs = 0L;
+        audioLevel = 0f;
+        lastDisplayedSecond = -1;
     }
 
     void setError(Dictation.FailureReason reason) {
@@ -80,6 +169,74 @@ final class DictationState {
         selectionStart = 0;
         selectionEnd = 0;
         error = null;
+        endRecording();
+    }
+
+    static int elapsedSeconds(long elapsedMs) {
+        if (elapsedMs <= 0L) return 0;
+        long seconds = elapsedMs / 1000L;
+        return (int) Math.min(MAX_DURATION_SECONDS, seconds);
+    }
+
+    static int remainingSeconds(long elapsedMs) {
+        return Math.max(0, MAX_DURATION_SECONDS - elapsedSeconds(elapsedMs));
+    }
+
+    static boolean isCountdownWarning(long elapsedMs) {
+        return elapsedSeconds(elapsedMs) >= WARNING_START_SECONDS;
+    }
+
+    static String formatDuration(int totalSeconds) {
+        int clamped = Math.max(0, totalSeconds);
+        int minutes = clamped / 60;
+        int seconds = clamped % 60;
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds);
+    }
+
+    static String formatTimer(long elapsedMs) {
+        return formatDuration(elapsedSeconds(elapsedMs)) + " / " + formatDuration(MAX_DURATION_SECONDS);
+    }
+
+    static String countdownWarningText(long elapsedMs) {
+        if (!isCountdownWarning(elapsedMs)) return "";
+        return "还剩 " + remainingSeconds(elapsedMs) + " 秒";
+    }
+
+    static String recordingStatusLabel(RecordingPhase phase) {
+        if (phase == null) return "离线听写";
+        return switch (phase) {
+            case LOADING -> "正在加载离线模型…";
+            case LISTENING -> "正在听…";
+            case FINALIZING -> "正在识别…";
+            case IDLE -> "离线听写";
+        };
+    }
+
+    static String recordingHeader(RecordingPhase phase, long elapsedMs) {
+        if (phase == RecordingPhase.FINALIZING) return "正在识别…";
+        if (phase == RecordingPhase.LOADING) return "离线听写 · 准备中";
+        if (isCountdownWarning(elapsedMs)) {
+            return countdownWarningText(elapsedMs) + " · " + formatTimer(elapsedMs);
+        }
+        return "离线听写 · " + formatTimer(elapsedMs);
+    }
+
+    static String stopNotice(Dictation.StopReason stopReason) {
+        if (stopReason == null) return "";
+        return switch (stopReason) {
+            case USER_FINISHED -> "";
+            case TIME_LIMIT_REACHED -> "已达 90 秒上限，已自动结束";
+            case AUDIO_FOCUS_LOST -> "录音被其他应用打断，已保留部分内容";
+        };
+    }
+
+    static Dictation.FailureReason emptyResultFailure(Dictation.StopReason stopReason) {
+        if (stopReason == null) return Dictation.FailureReason.EMPTY_SPEECH;
+        return switch (stopReason) {
+            case AUDIO_FOCUS_LOST -> Dictation.FailureReason.AUDIO_INTERRUPTED;
+            case TIME_LIMIT_REACHED -> Dictation.FailureReason.TIME_LIMIT_EMPTY;
+            case USER_FINISHED -> Dictation.FailureReason.EMPTY_SPEECH;
+        };
     }
 
     static ErrorPrompt errorPrompt(Dictation.FailureReason reason) {
@@ -91,12 +248,16 @@ final class DictationState {
                     effective, "麦克风不可用或正被其他应用占用", ErrorAction.RETRY, "重试");
             case AUDIO_READ_FAILED -> new ErrorPrompt(
                     effective, "录音读取中断，请重试", ErrorAction.RETRY, "重试");
+            case AUDIO_INTERRUPTED -> new ErrorPrompt(
+                    effective, "录音被其他应用打断，请重试", ErrorAction.RETRY, "重试");
             case MODEL_LOAD_FAILED -> new ErrorPrompt(
                     effective, "离线语音模型加载失败", ErrorAction.RETRY, "重试");
             case STORAGE_FAILED -> new ErrorPrompt(
                     effective, "设备存储异常，无法加载离线语音", ErrorAction.RETRY, "重试");
             case EMPTY_SPEECH -> new ErrorPrompt(
                     effective, "没有听清，请重新听写", ErrorAction.RETRY, "重试");
+            case TIME_LIMIT_EMPTY -> new ErrorPrompt(
+                    effective, "已达 90 秒上限，未识别到内容", ErrorAction.RETRY, "重试");
             case DECODING_FAILED -> new ErrorPrompt(
                     effective, "语音识别出错，请重试", ErrorAction.RETRY, "重试");
             case UNKNOWN -> new ErrorPrompt(
@@ -124,12 +285,12 @@ final class DictationState {
 
     static ViewState viewState(boolean hasRecording, boolean hasTranscript, boolean hasError) {
         if (hasRecording) {
-            return new ViewState(Visibility.VISIBLE, false, Visibility.INVISIBLE);
+            return new ViewState(Visibility.VISIBLE, false, Visibility.GONE, Visibility.VISIBLE);
         }
         if (hasTranscript) {
-            return new ViewState(Visibility.VISIBLE, true, Visibility.VISIBLE);
+            return new ViewState(Visibility.VISIBLE, true, Visibility.VISIBLE, Visibility.GONE);
         }
-        return new ViewState(Visibility.GONE, false, Visibility.VISIBLE);
+        return new ViewState(Visibility.GONE, false, Visibility.VISIBLE, Visibility.GONE);
     }
 
     static boolean hasKnownFieldIdentity(InputPolicy.FieldKey field) {

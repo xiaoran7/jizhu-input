@@ -620,4 +620,135 @@ public class DictationTest {
         assertEquals(0, completed.get());
         assertEquals(0, failed.get());
     }
+
+    private static byte[] constantPcmFrame(short amplitude, int byteCount) {
+        byte[] frame = new byte[byteCount];
+        for (int i = 0; i + 1 < byteCount; i += 2) {
+            frame[i] = (byte) (amplitude & 0xff);
+            frame[i + 1] = (byte) ((amplitude >> 8) & 0xff);
+        }
+        return frame;
+    }
+
+    @Test public void normalizedRmsScalesMonotonicallyAndHandlesEdgeCases() {
+        assertEquals(0f, Dictation.normalizedRms(null, 3200), 0.0001f);
+        assertEquals(0f, Dictation.normalizedRms(new byte[3200], 0), 0.0001f);
+        assertEquals(0f, Dictation.normalizedRms(new byte[3200], 1), 0.0001f);
+
+        // Silence stays at 0.
+        assertEquals(0f, Dictation.normalizedRms(new byte[3200], 3200), 0.0001f);
+
+        // Below noise floor (-50 dB -> amplitude ~103) stays at 0.
+        assertEquals(0f, Dictation.normalizedRms(constantPcmFrame((short) 40, 3200), 3200), 0.0001f);
+
+        // Quiet speech, normal speech, and loud speech increase monotonically within [0, 1].
+        float quiet = Dictation.normalizedRms(constantPcmFrame((short) 500, 3200), 3200);
+        float normal = Dictation.normalizedRms(constantPcmFrame((short) 3000, 3200), 3200);
+        float loud = Dictation.normalizedRms(constantPcmFrame((short) 18000, 3200), 3200);
+        float fullScale = Dictation.normalizedRms(constantPcmFrame(Short.MAX_VALUE, 3200), 3200);
+        assertTrue("Quiet speech should exceed 0: " + quiet, quiet > 0f && quiet < normal);
+        assertTrue("Normal speech should exceed quiet: " + normal, normal < loud);
+        assertEquals(1f, loud, 0.0001f);
+        assertEquals(1f, fullScale, 0.0001f);
+
+        // Negative sample amplitude produces identical RMS to positive amplitude.
+        assertEquals(normal, Dictation.normalizedRms(constantPcmFrame((short) -3000, 3200), 3200), 0.0001f);
+
+        // Elapsed duration from PCM bytes matches 16 kHz 16-bit mono (32,000 B/s).
+        assertEquals(0L, Dictation.elapsedMillisForBytes(-100));
+        assertEquals(0L, Dictation.elapsedMillisForBytes(0));
+        assertEquals(100L, Dictation.elapsedMillisForBytes(Dictation.FRAME_BYTES));
+        assertEquals(90_000L, Dictation.elapsedMillisForBytes(Dictation.MAX_BYTES));
+    }
+
+    @Test public void decodeFramesReportsThrottledProgressAndUserFinishedStopReason() throws Exception {
+        var dictation = new Dictation(Runnable::run);
+        var partials = new ArrayList<String>();
+        var progress = new ArrayList<Dictation.Progress>();
+        byte[] speech = constantPcmFrame((short) 4000, Dictation.FRAME_BYTES);
+        var reads = new AtomicInteger();
+
+        Dictation.DecodedResult decoded = dictation.decodeFrames(
+                (buffer, offset, length) -> {
+                    int call = reads.incrementAndGet();
+                    // Simulate two half-frames (50ms each) followed by a full 100ms frame, then user finish.
+                    int chunk = call <= 2 ? Dictation.FRAME_BYTES / 2 : Dictation.FRAME_BYTES;
+                    System.arraycopy(speech, 0, buffer, offset, chunk);
+                    if (call == 3) dictation.finish();
+                    return chunk;
+                },
+                new Dictation.SpeechDecoder() {
+                    @Override public boolean acceptWaveForm(byte[] data, int length) { return false; }
+                    @Override public String getResult() { return "{\"text\":\"\"}"; }
+                    @Override public String getPartialResult() { return "{\"partial\":\"你好\"}"; }
+                    @Override public String getFinalResult() { return "{\"text\":\"你好世界\"}"; }
+                },
+                partials::add,
+                progress::add);
+
+        assertEquals("你好世界", decoded.text());
+        assertEquals(Dictation.StopReason.USER_FINISHED, decoded.stopReason());
+        assertEquals(List.of("你好"), partials);
+        // 50ms -> emitted (first), 100ms -> throttled (50ms delta < 100ms), 200ms -> emitted (150ms delta >= 100ms).
+        assertEquals(2, progress.size());
+        assertEquals(50L, progress.get(0).elapsedMs());
+        assertEquals(200L, progress.get(1).elapsedMs());
+        assertTrue(progress.get(0).level() > 0f);
+        assertTrue(progress.get(1).level() > 0f);
+    }
+
+    @Test public void decodeFramesStopsAtNinetySecondsWithTimeLimitReason() throws Exception {
+        var dictation = new Dictation(Runnable::run);
+        var progress = new ArrayList<Dictation.Progress>();
+        var reads = new AtomicInteger();
+
+        Dictation.DecodedResult decoded = dictation.decodeFrames(
+                (buffer, offset, length) -> {
+                    reads.incrementAndGet();
+                    return Dictation.FRAME_BYTES;
+                },
+                new Dictation.SpeechDecoder() {
+                    @Override public boolean acceptWaveForm(byte[] data, int length) { return false; }
+                    @Override public String getResult() { return "{\"text\":\"\"}"; }
+                    @Override public String getPartialResult() { return "{\"partial\":\"\"}"; }
+                    @Override public String getFinalResult() { return "{\"text\":\"长段落内容\"}"; }
+                },
+                partial -> {},
+                progress::add);
+
+        assertEquals(Dictation.MAX_BYTES / Dictation.FRAME_BYTES, reads.get());
+        assertEquals("长段落内容", decoded.text());
+        assertEquals(Dictation.StopReason.TIME_LIMIT_REACHED, decoded.stopReason());
+        assertFalse(progress.isEmpty());
+        assertEquals(90_000L, progress.get(progress.size() - 1).elapsedMs());
+    }
+
+    @Test public void midRecordingAudioFocusLossTagsPartialAndEmptyResultsWithAudioFocusLost() throws Exception {
+        for (String capturedText : new String[]{"刚才说到这里", ""}) {
+            var client = new FakeAudioFocusClient();
+            var dictation = new Dictation(Runnable::run);
+            var completed = new ArrayList<Dictation.Result>();
+            var failures = new ArrayList<Dictation.FailureReason>();
+            var micReleased = new AtomicInteger();
+
+            dictation.runWithAudioFocus(
+                    client,
+                    (message, error) -> {},
+                    () -> {
+                        // Another app steals audio focus mid-recording.
+                        client.listener.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+                        return new Dictation.Result(capturedText, 100L, 200L);
+                    },
+                    micReleased::incrementAndGet,
+                    completed::add,
+                    failures::add);
+
+            assertEquals(1, micReleased.get());
+            assertEquals(1, client.abandonCount);
+            assertTrue(failures.isEmpty());
+            assertEquals(1, completed.size());
+            assertEquals(capturedText, completed.get(0).text());
+            assertEquals(Dictation.StopReason.AUDIO_FOCUS_LOST, completed.get(0).stopReason());
+        }
+    }
 }

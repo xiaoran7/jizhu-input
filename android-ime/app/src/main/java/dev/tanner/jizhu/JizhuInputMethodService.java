@@ -105,7 +105,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private Dictation.Result transcript;
     private String suggestion;
     private EditText draft;
-    private boolean listening;
+    private DictationPanel dictationPanel;
     private final DictationState dictation = new DictationState();
     private final HardwareKeyRouter hardwareKeys = new HardwareKeyRouter();
 
@@ -346,7 +346,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 decimalPeriod.isAfterDigit(),
                 recording != null,
                 transcript != null,
-                listening,
+                dictation.isListening(),
                 panelOpen(),
                 engineVersion != null);
     }
@@ -431,9 +431,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 case ENTER -> enter();
                 case RESET -> reset();
                 case SWITCH_LANGUAGE -> switchLanguage();
-                case FINISH_RECORDING -> {
-                    if (recording != null && listening) recording.finish();
-                }
+                case FINISH_RECORDING -> finishRecording();
                 case CONFIRM_VOICE -> confirmVoice();
                 case CANCEL_VOICE -> cancelVoice();
                 case REPLACE_DRAFT -> replaceDraft(action.text());
@@ -560,9 +558,12 @@ public final class JizhuInputMethodService extends InputMethodService {
         int keyHeightDp = keyHeight();
         keyPreview = new KeyPreviewPopup(ui, keys, keyHeightDp, () -> passwordField);
         initKeys();
+        int keysHeight = 4 * (ui.dp(keyHeightDp) + 2 * ui.dp(3));
+        dictationPanel = new DictationPanel(ui, landscape, keyHeightDp, this::finishRecording, this::cancelVoice);
+        root.addView(dictationPanel.root, -1, keysHeight);
         int panelHeightDp = toolbarHeightDp + 4 * (keyHeightDp + 6);
         panel = new Symbols(ui, panelHeightDp, this::punctuation, this::dismissPanel);
-        int height = ui.dp(toolbarHeightDp) + 4 * (ui.dp(keyHeightDp) + 2 * ui.dp(3));
+        int height = ui.dp(toolbarHeightDp) + keysHeight;
         root.addView(panel.root, -1, height);
         updateKeyboard();
         refresh();
@@ -1259,10 +1260,14 @@ public final class JizhuInputMethodService extends InputMethodService {
             draft.setVisibility(toAndroidVisibility(viewState.draftVisibility()));
             draft.setEnabled(viewState.draftEnabled());
         }
+        boolean collapseKeys = HardwareKeyRouter.shouldCollapseSoftKeys(
+                isHardwareKeyboardActive(), hardwareKeys.isSoftKeyboardRequested(), showingPanel);
         if (keys != null) {
-            boolean collapseKeys = HardwareKeyRouter.shouldCollapseSoftKeys(
-                    isHardwareKeyboardActive(), hardwareKeys.isSoftKeyboardRequested(), showingPanel);
             keys.setVisibility(collapseKeys ? View.GONE : toAndroidVisibility(viewState.keysVisibility()));
+        }
+        if (dictationPanel != null) {
+            dictationPanel.root.setVisibility(
+                    collapseKeys ? View.GONE : toAndroidVisibility(viewState.dictationPanelVisibility()));
         }
     }
 
@@ -1273,28 +1278,42 @@ public final class JizhuInputMethodService extends InputMethodService {
             voiceError(Dictation.FailureReason.PERMISSION_DENIED);
             return;
         }
-        recording = new Dictation();
-        listening = false;
+        Dictation activeSession = new Dictation();
+        recording = activeSession;
         cancelKeyInteractions();
-        dictation.setText("正在加载离线模型…");
+        dictation.beginLoading();
         if (draft != null) draft.setText(dictation.text());
         refresh();
-        recording.start(getApplicationContext(), partial -> {
+        activeSession.start(getApplicationContext(), partial -> {
+            if (recording != activeSession) return;
             dictation.setText(partial);
             if (draft != null) {
                 draft.setText(partial);
                 draft.setSelection(draft.length());
             }
-            if (!listening) {
-                listening = true;
+            if (dictation.onListening()) {
                 refresh();
             }
+        }, progress -> {
+            if (recording != activeSession) return;
+            boolean phaseChanged = dictation.onProgress(progress.level(), progress.elapsedMs());
+            if (dictationPanel != null) {
+                dictationPanel.render(dictation.phase(), dictation.elapsedMs(), dictation.audioLevel());
+            }
+            if (phaseChanged) {
+                refresh();
+            } else if (dictation.consumeDisplayedSecondChanged() && candidateStrip != null) {
+                candidateStrip.setPreeditText(
+                        DictationState.recordingHeader(dictation.phase(), dictation.elapsedMs()), "");
+            }
         }, result -> {
+            if (recording != activeSession) return;
             if (result.text().isEmpty()) {
-                voiceError(Dictation.FailureReason.EMPTY_SPEECH);
+                voiceError(DictationState.emptyResultFailure(result.stopReason()));
                 return;
             }
             recording = null;
+            dictation.endRecording();
             transcript = result;
             dictation.setText(result.text());
             if (draft != null) {
@@ -1312,7 +1331,19 @@ public final class JizhuInputMethodService extends InputMethodService {
                     refresh();
                 });
             }
-        }, this::voiceError);
+        }, reason -> {
+            if (recording != activeSession) return;
+            voiceError(reason);
+        });
+    }
+
+    private void finishRecording() {
+        if (recording == null || !dictation.beginFinalizing()) return;
+        recording.finish();
+        if (dictationPanel != null) {
+            dictationPanel.render(dictation.phase(), dictation.elapsedMs(), 0f);
+        }
+        refresh();
     }
 
     private void voiceError(Dictation.FailureReason reason) {
@@ -1330,7 +1361,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void stopRecording() {
         if (recording != null) recording.cancel();
         recording = null;
-        listening = false;
+        dictation.endRecording();
         if (transcript == null) {
             dictation.clear();
             if (draft != null) draft.setText("");
@@ -1343,7 +1374,6 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void cancelVoice() {
         if (recording != null) recording.cancel();
         recording = null;
-        listening = false;
         boolean editing = transcript != null;
         transcript = null;
         suggestion = null;
@@ -1385,12 +1415,15 @@ public final class JizhuInputMethodService extends InputMethodService {
         if (layer.showSymbols() && chineseSymbols != chineseMarks()) updateSymbolKeys();
         updateControls();
         if (recording != null) {
-            candidateStrip.setPreeditText("离线听写", "");
-            if (listening) candidateStrip.choice("说完了", ui.palette.gold, v -> {
-                v.setEnabled(false);
-                recording.finish();
-            });
+            candidateStrip.setPreeditText(
+                    DictationState.recordingHeader(dictation.phase(), dictation.elapsedMs()), "");
+            if (dictation.isListening()) {
+                candidateStrip.choice("说完了", ui.palette.gold, v -> finishRecording());
+            }
             candidateStrip.choice("取消", ui.palette.rose, v -> cancelVoice());
+            if (dictationPanel != null) {
+                dictationPanel.render(dictation.phase(), dictation.elapsedMs(), dictation.audioLevel());
+            }
         } else if (!pending.isEmpty()) {
             candidateStrip.setPreeditText("写入失败，点文字重试", "");
             candidateStrip.choice(pending, ui.palette.gold, v -> flushRaw());
@@ -1407,7 +1440,12 @@ public final class JizhuInputMethodService extends InputMethodService {
                 candidateStrip.rawInput(state.input(), ui.palette.rose, hardwareKeyboard, v -> flushRaw());
             }
         } else if (transcript != null) {
-            candidateStrip.setPreeditText("点文字可修改", "");
+            String stopNotice = DictationState.stopNotice(transcript.stopReason());
+            if (stopNotice.isEmpty()) {
+                candidateStrip.setPreeditText("点文字可修改", "");
+            } else {
+                candidateStrip.setPreeditText(stopNotice, "点文字可修改");
+            }
             candidateStrip.choice("确认上屏", ui.palette.gold, v -> confirmVoice());
             if (suggestion != null && draft != null) {
                 boolean original = draft.getText().toString().equals(transcript.text());
