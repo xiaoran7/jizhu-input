@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 扩展 `.github/workflows/ci.yml` 的 `changes` 路径过滤规则：将根目录 `package.json`（`^(\.github/workflows/ci\.yml|package\.json)$`）纳入全量原生作业触发条件（`android=true`、`cpp=true`、`windows=true`），新增 `^src/` 匹配规则以在服务端改动时触发 `windows-native-ci`（`windows=true`，保持 `android` 与 `cpp` 不变），同时维持既有原生目录、推送 `main` 绕过与 `ci-gate` 行为；同步在 `test/check-scripts.test.js` 补充 CI 路径过滤契约测试。
+- 新增最小权限 GitHub Release 校验与声明工作流 `.github/workflows/release-checksums.yml`（不改动 `.github/workflows/ci.yml`）：监听 `release`（`published`）与仅限默认分支 `main` 触发的 `workflow_dispatch`（必填 `tag`，校验 `vX.Y.Z`），默认权限收紧至 `contents: read` 并按工作流与标签配置非取消并发组；`verify` 任务校验已发布非草稿 Release、附件名安全与上传完整状态，计算或严格比对 `LC_ALL=C` 排序与 LF 换行的 `JizhuInput-<tag>-SHA256.txt`（已有清单不符时直接失败，不覆盖）；仅在清单缺失时由独立的 `publish` 任务（`contents: write`）二次复核发布 ID、附件快照与清单摘要后补传；`attest` 任务（`id-token: write`、`attestations: write`）二次复核后通过锁定 40 位提交 SHA 的 `actions/attest`（`v4.2.2`）签发自定义类型 `release-checksums/v1` 的发布校验声明（不声称 CI 构建溯源），并同步在 `AGENTS.md` 补充 `sha256sum --check --strict`、`gh attestation verify` 与手动补跑说明。
 
 ## [0.9.2] - 2026-12-28
 
