@@ -313,6 +313,9 @@ public final class JizhuInputMethodService extends InputMethodService {
         cancelKeyInteractions();
         latin = false;
         decimalPeriod.reset();
+        if (transcript != null) {
+            syncDraftDecimalPeriod();
+        }
         dictation.clearError();
         hardwareKeys.resetQuotes();
         boolean wasBlocked = rimeBlocked;
@@ -590,7 +593,15 @@ public final class JizhuInputMethodService extends InputMethodService {
         boolean landscape = isLandscape();
         int toolbarHeightDp = ImeLayout.toolbarHeightDp(landscape);
         int candidateHeightDp = ImeLayout.candidateBarHeightDp(landscape);
-        draft = new EditText(this);
+        draft = new EditText(this) {
+            @Override protected void onSelectionChanged(int selStart, int selEnd) {
+                super.onSelectionChanged(selStart, selEnd);
+                if (this == draft && transcript != null
+                        && decimalPeriod.syncCursor(chinese(), getText(), selStart, selEnd)) {
+                    updateControls();
+                }
+            }
+        };
         draft.setShowSoftInputOnFocus(false);
         draft.setSaveEnabled(false);
         ui.applyImeTextSize(draft, 18, candidateHeightDp);
@@ -1199,15 +1210,14 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private boolean commit(String text) {
-        boolean replacingSelection = false;
         if (transcript != null) {
             replaceDraft(text);
-        } else {
-            var connection = getCurrentInputConnection();
-            if (connection == null || !connection.commitText(text, 1)) return false;
-            replacingSelection = selection.hasSelection();
-            selection.onCommit(text.length());
+            return true;
         }
+        var connection = getCurrentInputConnection();
+        if (connection == null || !connection.commitText(text, 1)) return false;
+        boolean replacingSelection = selection.hasSelection();
+        selection.onCommit(text.length());
         if (decimalPeriod.onCommit(chinese(), text,
                 replacingSelection && text.isEmpty() && canReadIdleChineseContext())) {
             updateControls();
@@ -1285,6 +1295,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         draft.getText().replace(from, to, text);
         draft.setSelection(from + text.length());
         snapshotDraft();
+        syncDraftDecimalPeriod();
         refresh();
     }
 
@@ -1363,7 +1374,29 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         draft.setSelection(Math.min(from, draft.length()));
         snapshotDraft();
+        syncDraftDecimalPeriod();
         refresh();
+    }
+
+    private void syncDraftDecimalPeriod() {
+        CharSequence text;
+        int start;
+        int end;
+        if (draft != null) {
+            text = draft.getText();
+            start = draft.getSelectionStart();
+            end = draft.getSelectionEnd();
+            if (start < 0 || end < 0) {
+                start = end = text == null ? 0 : text.length();
+            }
+        } else {
+            text = dictation.text();
+            start = dictation.selectionStart();
+            end = dictation.selectionEnd();
+        }
+        if (decimalPeriod.syncCursor(chinese(), text, start, end)) {
+            updateControls();
+        }
     }
 
     private void snapshotDraft() {
@@ -1379,6 +1412,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         int end = dictation.selectionEnd();
         if (start == end) draft.setSelection(start);
         else draft.setSelection(start, end);
+        if (transcript != null) syncDraftDecimalPeriod();
     }
 
     private static int toAndroidVisibility(DictationState.Visibility visibility) {
@@ -1456,6 +1490,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                 draft.setText(result.text());
                 draft.setSelection(draft.length());
             }
+            syncDraftDecimalPeriod();
             if (keys != null) updateKeyboard();
             refresh();
             if (!policy.noLearning()) {
@@ -1538,6 +1573,9 @@ public final class JizhuInputMethodService extends InputMethodService {
             JizhuEventReporter.get(this).dictated(info == null ? null : info.packageName, transcript, edited);
         }
         cancelVoice();
+        if (decimalPeriod.onCommit(chinese(), edited, false)) {
+            updateControls();
+        }
     }
 
     private void refresh() {
@@ -1595,6 +1633,7 @@ public final class JizhuInputMethodService extends InputMethodService {
                     draft.setText(original ? suggestion : transcript.text());
                     draft.setSelection(draft.length());
                     snapshotDraft();
+                    syncDraftDecimalPeriod();
                     refresh();
                 });
             }

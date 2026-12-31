@@ -423,6 +423,102 @@ public class HardwareKeyRouterTest {
         assertEquals(ActionType.CONSUME, router.onKeyUp(recording, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
     }
 
+    @Test public void dictationDraftDecimalPeriodSyncsAcrossHardwareEditsBackspaceOpenAndConfirm() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        var decimalPeriod = new SelectionTracker.DecimalPeriodState();
+
+        // Helper to build a Chinese dictation draft context reflecting current decimalPeriod state.
+        java.util.function.Supplier<Context> chineseDraftCtx = () -> new Context(
+                CHINESE_POLICY, true, false, false, false, 0, true,
+                decimalPeriod.isAfterDigit(), false, true, false, false, true);
+
+        // Scenario 1: Hardware '3' then '.' in open Chinese draft "价格" produces "价格3.".
+        StringBuilder draft = new StringBuilder("价格");
+        int[] cursor = {draft.length()};
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertFalse(decimalPeriod.isAfterDigit());
+
+        Action three = router.onKeyDown(chineseDraftCtx.get(), KeyEvent.KEYCODE_3, '3', 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, three.type());
+        assertEquals("3", three.text());
+        draft.replace(cursor[0], cursor[0], three.text());
+        cursor[0] += three.text().length();
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertTrue(decimalPeriod.isAfterDigit());
+
+        Action dot = router.onKeyDown(chineseDraftCtx.get(), KeyEvent.KEYCODE_PERIOD, '.', 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, dot.type());
+        assertEquals(".", dot.text());
+        draft.replace(cursor[0], cursor[0], dot.text());
+        cursor[0] += dot.text().length();
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertEquals("价格3.", draft.toString());
+        assertFalse(decimalPeriod.isAfterDigit());
+
+        // Scenario 2: Soft '3' then hardware Backspace in draft "测试" clears decimal mode -> '.' maps to "。".
+        draft.setLength(0);
+        draft.append("测试3");
+        cursor[0] = draft.length();
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertTrue(decimalPeriod.isAfterDigit());
+
+        Action delDigit = router.onKeyDown(chineseDraftCtx.get(), KeyEvent.KEYCODE_DEL, 0, 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, delDigit.type());
+        assertEquals("", delDigit.text());
+        int delFrom = SelectionTracker.previousGraphemeStart(draft, cursor[0]);
+        draft.replace(delFrom, cursor[0], delDigit.text());
+        cursor[0] = delFrom;
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertFalse(decimalPeriod.isAfterDigit());
+
+        Action fullStop = router.onKeyDown(chineseDraftCtx.get(), KeyEvent.KEYCODE_PERIOD, '.', 0, 0);
+        assertEquals(ActionType.PUNCTUATION, fullStop.type());
+        assertEquals("。", fullStop.text());
+
+        // Scenario 3: "3元" + hardware Backspace leaves "3" -> decimal mode active, '.' maps to ASCII '.'.
+        draft.setLength(0);
+        draft.append("3元");
+        cursor[0] = draft.length();
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertFalse(decimalPeriod.isAfterDigit());
+
+        Action delYuan = router.onKeyDown(chineseDraftCtx.get(), KeyEvent.KEYCODE_DEL, 0, 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, delYuan.type());
+        delFrom = SelectionTracker.previousGraphemeStart(draft, cursor[0]);
+        draft.replace(delFrom, cursor[0], delYuan.text());
+        cursor[0] = delFrom;
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertEquals("3", draft.toString());
+        assertTrue(decimalPeriod.isAfterDigit());
+
+        Action decimalDot = router.onKeyDown(chineseDraftCtx.get(), KeyEvent.KEYCODE_PERIOD, '.', 0, 0);
+        assertEquals(ActionType.REPLACE_DRAFT, decimalDot.type());
+        assertEquals(".", decimalDot.text());
+
+        // Scenario 4: Host digit '5' does not leak into newly opened Chinese transcript "你好".
+        decimalPeriod.onCommit(true, "5", false);
+        assertTrue(decimalPeriod.isAfterDigit());
+        draft.setLength(0);
+        draft.append("你好");
+        cursor[0] = draft.length();
+        decimalPeriod.syncCursor(true, draft, cursor[0], cursor[0]);
+        assertFalse(decimalPeriod.isAfterDigit());
+        Action transcriptPeriod = router.onKeyDown(chineseDraftCtx.get(), KeyEvent.KEYCODE_PERIOD, '.', 0, 0);
+        assertEquals(ActionType.PUNCTUATION, transcriptPeriod.type());
+        assertEquals("。", transcriptPeriod.text());
+
+        // Scenario 5: Confirming a draft ending in a digit preserves decimal mode for next host period.
+        String confirmed = "价格3";
+        decimalPeriod.reset();
+        decimalPeriod.onCommit(true, confirmed, false);
+        assertTrue(decimalPeriod.isAfterDigit());
+        Context hostIdleAfterConfirm = new Context(
+                CHINESE_POLICY, true, false, false, false, 0, true,
+                decimalPeriod.isAfterDigit(), false, false, false, false, true);
+        assertEquals(ActionType.PASS_THROUGH,
+                router.onKeyDown(hostIdleAfterConfirm, KeyEvent.KEYCODE_PERIOD, '.', 0, 0).type());
+    }
+
     @Test public void pendingRetryAndResetClearTrackedKeyUpState() {
         HardwareKeyRouter router = new HardwareKeyRouter();
         Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, false, true);

@@ -103,6 +103,14 @@ final class SelectionTracker {
         return beforeLast > 0 && Character.isDigit(text.charAt(beforeLast - 1));
     }
 
+    static boolean hasDigitBeforeCursor(CharSequence text, int selectionStart, int selectionEnd) {
+        if (text == null || text.length() == 0 || selectionStart <= 0 || selectionStart != selectionEnd) {
+            return false;
+        }
+        int cursor = Math.min(selectionStart, text.length());
+        return cursor > 0 && Character.isDigit(Character.codePointBefore(text, cursor));
+    }
+
     /** Tracks decimal-period state across commits, enters, and idle soft backspaces. */
     static final class DecimalPeriodState {
         private boolean afterDigit;
@@ -130,6 +138,11 @@ final class SelectionTracker {
         boolean onEnter() {
             pendingBackspaceSync = false;
             return setAfterDigit(false);
+        }
+
+        boolean syncCursor(boolean chinese, CharSequence text, int selectionStart, int selectionEnd) {
+            pendingBackspaceSync = false;
+            return setAfterDigit(chinese && hasDigitBeforeCursor(text, selectionStart, selectionEnd));
         }
 
         boolean onIdleBackspace(boolean allowContextRead, Supplier<CharSequence> textBeforeCursor) {
