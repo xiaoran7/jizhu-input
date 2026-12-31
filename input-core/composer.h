@@ -341,14 +341,39 @@ private:
         // Buckets are frequency-ordered; the bottom 10% contains rare corpus typos
         // such as "teh" (1 edit from priority word "the"), so only exact words in
         // the top 90% of the first-letter bucket suppress Step 3 priority corrections.
-        auto inTailTop90 = [&](std::string_view target) {
-            const auto& slice = englishTailPrefixSlices[firstIndex];
+        auto inTailTop90 = [](std::string_view target) {
+            if (target.empty() || target.front() < 'a' || target.front() > 'z') return false;
+            const size_t bucket = static_cast<size_t>(target.front() - 'a');
+            const auto& slice = englishTailPrefixSlices[bucket];
             if (slice.count == 0) return false;
             const auto* begin = englishTailPrefixIndex + slice.offset;
             const auto* end = begin + slice.count;
             const auto* it = std::lower_bound(begin, end, target,
                 [](std::uint16_t id, std::string_view key) { return englishWord(id) < key; });
-            return it != end && englishWord(*it) == target && *it < englishTailTop90Cutoff[firstIndex];
+            return it != end && englishWord(*it) == target && *it < englishTailTop90Cutoff[bucket];
+        };
+        auto isKnownPossessive = [&]() {
+            if (lower.size() < 4 || lower[lower.size() - 2] != '\'' || lower.back() != 's') return false;
+            const std::string_view stem(lower.data(), lower.size() - 2);
+            if (stem.find('\'') != stem.npos || stem.front() < 'a' || stem.front() > 'z') return false;
+            if (!noLearning_) {
+                for (const auto& item : habits_) {
+                    if (item.kind == "english" && item.spelling == stem) return true;
+                }
+            }
+            for (auto word : englishCompletions) {
+                if (word == stem) return true;
+            }
+            const size_t bucket = static_cast<size_t>(stem.front() - 'a');
+            const auto& slice = englishCommonPrefixSlices[bucket];
+            if (slice.count > 0) {
+                const auto* begin = englishCommonPrefixIndex + slice.offset;
+                const auto* end = begin + slice.count;
+                const auto* it = std::lower_bound(begin, end, stem,
+                    [](std::uint16_t id, std::string_view key) { return englishWord(id) < key; });
+                if (it != end && englishWord(*it) == stem) return true;
+            }
+            return inTailTop90(stem);
         };
         // 1. Exact prefix matches from personal habits and priority completions.
         offerPriority(false);
@@ -365,9 +390,11 @@ private:
         }
         // 3. Single-edit typo corrections from personal habits and priority completions.
         if (!exactKnown && lower.size() >= 3) {
-            // Top-90% tail words suppress arbitrary 1-edit typos (e.g. patch -> watch);
-            // missing-apostrophe contractions were already offered in Step 1b.
-            if (!hasApostrophe && inTailTop90(lower)) exactKnown = true;
+            // Top-90% tail words and known possessive stems suppress arbitrary 1-edit typos
+            // (e.g. patch -> watch, friend's -> friends); missing-apostrophe contractions
+            // were already offered in Step 1b.
+            if ((!hasApostrophe && inTailTop90(lower)) ||
+                (hasApostrophe && isKnownPossessive())) exactKnown = true;
             else {
                 offerPriority(true, false);
                 if (choices_.size() == pageSize) return;
