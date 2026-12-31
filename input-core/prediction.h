@@ -142,6 +142,14 @@ inline bool english(std::string_view word) {
     return containsSorted(englishWords, word);
 }
 
+inline bool lowercaseAdaptiveWord(std::string_view lowerSpan, std::string_view rawSpan) {
+    return rawSpan == lowerSpan && containsSorted(adaptiveWords, lowerSpan);
+}
+
+inline bool strictEnglish(std::string_view lowerSpan, std::string_view rawSpan) {
+    return english(lowerSpan) && !lowercaseAdaptiveWord(lowerSpan, rawSpan);
+}
+
 inline bool looksEnglish(std::string_view word, bool full) {
     if (full) return false;
     const auto apo = word.find('\'');
@@ -164,19 +172,34 @@ inline bool looksEnglish(std::string_view word, bool full) {
     return false;
 }
 
-inline bool englishCompound(std::string_view input) {
+inline bool englishCompound(std::string_view input, std::string_view raw = {}) {
     if (input.size() < 6 || input.size() > 64) return false;
+    const bool hasRaw = raw.size() == input.size();
     auto known = [](std::string_view word) {
         return english(word) || containsSorted(contextWords, word);
+    };
+    auto isAdaptiveMixed = [&](size_t split) {
+        if (!hasRaw) return false;
+        auto leftLower = input.substr(0, split);
+        auto leftRaw = raw.substr(0, split);
+        auto rightLower = input.substr(split);
+        auto rightRaw = raw.substr(split);
+        const bool leftPlain = leftRaw == leftLower ||
+                               (!leftRaw.empty() && leftRaw.substr(1) == leftLower.substr(1));
+        const bool rightPlain = rightRaw == rightLower;
+        return (lowercaseAdaptiveWord(leftLower, leftRaw) && !rightPlain) ||
+               (lowercaseAdaptiveWord(rightLower, rightRaw) && !leftPlain);
     };
     for (auto suffix : compoundSuffixes) {
         if (input.size() <= suffix.size()) continue;
         const auto prefix = input.size() - suffix.size();
-        if (input.substr(prefix) == suffix && known(input.substr(0, prefix))) return true;
-        if (input.substr(0, suffix.size()) == suffix && known(input.substr(suffix.size()))) return true;
+        if (input.substr(prefix) == suffix && known(input.substr(0, prefix)) &&
+            !isAdaptiveMixed(prefix)) return true;
+        if (input.substr(0, suffix.size()) == suffix && known(input.substr(suffix.size())) &&
+            !isAdaptiveMixed(suffix.size())) return true;
     }
     for (size_t i = 3; i + 3 <= input.size(); ++i) {
-        if (known(input.substr(0, i)) && known(input.substr(i))) return true;
+        if (known(input.substr(0, i)) && known(input.substr(i)) && !isAdaptiveMixed(i)) return true;
     }
     return false;
 }

@@ -94,7 +94,7 @@ void testSortedTablesAndLookups() {
     assert(!jizhu::containsSorted(jizhu::contextWords, "hello"));
     assert(!jizhu::containsSorted(jizhu::adaptiveWords, "hello"));
 
-    // Verify englishCompound.
+    // Verify englishCompound, lowercaseAdaptiveWord, and strictEnglish.
     assert(jizhu::englishCompound("openai"));
     assert(jizhu::englishCompound("worldai"));
     assert(jizhu::englishCompound("aicode"));
@@ -104,6 +104,33 @@ void testSortedTablesAndLookups() {
     assert(!jizhu::englishCompound("woaiaizhushou"));
     assert(!jizhu::englishCompound("short"));
     assert(!jizhu::englishCompound("notawordxyz"));
+
+    assert(jizhu::lowercaseAdaptiveWord("you", "you"));
+    assert(jizhu::lowercaseAdaptiveWord("can", "can"));
+    assert(!jizhu::lowercaseAdaptiveWord("you", "You"));
+    assert(!jizhu::lowercaseAdaptiveWord("can", "Can"));
+    assert(!jizhu::lowercaseAdaptiveWord("to", "to"));
+    assert(!jizhu::strictEnglish("you", "you"));
+    assert(!jizhu::strictEnglish("can", "can"));
+    assert(jizhu::strictEnglish("you", "You"));
+    assert(jizhu::strictEnglish("can", "Can"));
+    assert(jizhu::strictEnglish("to", "to"));
+    assert(jizhu::strictEnglish("to", "To"));
+    assert(!jizhu::strictEnglish("yong", "yong"));
+
+    assert(!jizhu::englishCompound("youapi", "youAPI"));
+    assert(!jizhu::englishCompound("yougithub", "youGitHub"));
+    assert(!jizhu::englishCompound("youopenai", "youOpenAI"));
+    assert(!jizhu::englishCompound("canapi", "canAPI"));
+    assert(!jizhu::englishCompound("apiyou", "APIyou"));
+    assert(jizhu::englishCompound("youapi", "youapi"));
+    assert(jizhu::englishCompound("youapi", "YouAPI"));
+    assert(jizhu::englishCompound("thankyou", "ThankYou"));
+    assert(jizhu::englishCompound("youare", "YouAre"));
+    assert(jizhu::englishCompound("cannot", "CanNot"));
+    assert(jizhu::englishCompound("cannot", "cannot"));
+    assert(jizhu::englishCompound("foryou", "ForYou"));
+    assert(jizhu::englishCompound("openai", "OpenAI"));
 
     // Verify fullSyllables and looksEnglish with hoisted full boolean.
     assert(jizhu::fullSyllables("ni hao"));
@@ -382,6 +409,12 @@ struct FakeRime {
         } else if (s.input == "ding") {
             s.preedit = "ding";
             s.candidates.push_back("定");
+        } else if (s.input == "you") {
+            s.preedit = "you";
+            s.candidates.push_back("有");
+        } else if (s.input == "can") {
+            s.preedit = "can";
+            s.candidates.push_back("参");
         } else {
             s.preedit = s.input;
         }
@@ -1029,7 +1062,11 @@ void testComposerMixedCaseInEnglishContext() {
     for (auto [input, expected] : std::initializer_list<std::pair<const char*, const char*>>{
              {"APIjiekou", "API接口"},
              {"wodePDF", "我的PDF"},
-             {"yongGitHub", "用GitHub"}}) {
+             {"yongGitHub", "用GitHub"},
+             {"youAPI", "有API"},
+             {"youPR", "有PR"},
+             {"youGitHub", "有GitHub"},
+             {"canAPI", "参API"}}) {
         activateEnglishContext();
         auto view = type(input);
         assert(view.candidates.size() >= 2);
@@ -1055,7 +1092,9 @@ void testComposerMixedCaseInEnglishContext() {
 
     // Pure English continuations (short words, lowercase, TitleCase, ALL-CAPS) still bypass
     // Composer::mixed and stay literal English in slot 1.
-    for (const char* input : {"is", "api", "hello", "wodepdf", "funding", "Funding", "FUNDING", "API"}) {
+    for (const char* input : {"is", "api", "hello", "wodepdf", "funding", "Funding", "FUNDING", "API",
+                              "ThankYou", "YouAre", "CanNot", "ForYou", "ToPDF", "ToAPI", "APITo",
+                              "PDFTest", "you", "can", "cannot"}) {
         activateEnglishContext();
         auto view = type(input);
         assert(!view.candidates.empty());
