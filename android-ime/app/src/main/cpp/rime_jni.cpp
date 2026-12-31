@@ -1,11 +1,15 @@
 #include <jni.h>
 #include <memory>
+#include <mutex>
 #include "composer.h"
 
 namespace {
 // Android runs the IME in the main application process, with one active editor.
+std::mutex engineMutex;
 jizhu::Spellings spellings;
 std::unique_ptr<jizhu::Composer> engine;
+bool librimeSetup = false;
+bool librimeInitialized = false;
 
 jstring toJava(JNIEnv* env, const std::string& value) {
     // The dictionary may contain supplementary Han characters. JNI's modified
@@ -23,27 +27,56 @@ std::string fromBytes(JNIEnv* env, jbyteArray bytes) {
     return result;
 }
 
+jobject idleState(JNIEnv* env);
 jobject currentState(JNIEnv* env);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_dev_tanner_jizhu_Rime_open(JNIEnv* env, jclass, jstring shared, jstring user, jboolean deploy) {
-    if (!engine) {
-        auto api = rime_get_api();
-        auto distribution = env->GetStringUTFChars(shared, nullptr);
-        auto profile = env->GetStringUTFChars(user, nullptr);
-        bool initialized = spellings.load(distribution) && jizhu::initialize(api, distribution, profile, deploy);
-        env->ReleaseStringUTFChars(shared, distribution);
-        env->ReleaseStringUTFChars(user, profile);
-        if (!initialized) return nullptr;
-        engine = std::make_unique<jizhu::Composer>(api, spellings);
+Java_dev_tanner_jizhu_Rime_open(JNIEnv* env, jclass, jstring shared, jstring user,
+                                jboolean deploy, jboolean forceRedeploy) {
+    std::lock_guard<std::mutex> lock(engineMutex);
+    if (engine && !forceRedeploy && engine->ready()) {
+        return env->NewStringUTF(engine->version());
     }
-    if (!engine->ready()) return nullptr;
+    auto api = rime_get_api();
+    if (!api) return nullptr;
+    if (engine) {
+        engine.reset();
+    }
+    const bool needFinalize = librimeInitialized && (forceRedeploy || deploy);
+    if (needFinalize) {
+        jizhu::finalize(api);
+        librimeInitialized = false;
+    }
+    auto distribution = env->GetStringUTFChars(shared, nullptr);
+    auto profile = env->GetStringUTFChars(user, nullptr);
+    bool spellingsOk = distribution && profile && spellings.load(distribution);
+    bool initialized = spellingsOk;
+    if (initialized && !librimeInitialized) {
+        initialized = jizhu::initialize(api, distribution, profile, deploy, librimeSetup);
+        librimeSetup = true;
+        if (initialized) {
+            librimeInitialized = true;
+        } else {
+            jizhu::finalize(api);
+            librimeInitialized = false;
+        }
+    }
+    if (distribution) env->ReleaseStringUTFChars(shared, distribution);
+    if (profile) env->ReleaseStringUTFChars(user, profile);
+    if (!initialized) return nullptr;
+    engine = std::make_unique<jizhu::Composer>(api, spellings);
+    if (!engine->ready()) {
+        engine.reset();
+        return nullptr;
+    }
     return env->NewStringUTF(engine->version());
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_dev_tanner_jizhu_Rime_clear(JNIEnv*, jclass, jboolean english, jboolean noLearning) {
+    std::lock_guard<std::mutex> lock(engineMutex);
+    if (!engine) return JNI_FALSE;
     bool ok = engine->setNoLearning(noLearning);
     engine->clear(english);
     return ok ? JNI_TRUE : JNI_FALSE;
@@ -51,6 +84,8 @@ Java_dev_tanner_jizhu_Rime_clear(JNIEnv*, jclass, jboolean english, jboolean noL
 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_tanner_jizhu_Rime_setEnglishMode(JNIEnv* env, jclass, jboolean english) {
+    std::lock_guard<std::mutex> lock(engineMutex);
+    if (!engine) return;
     if (!engine->setEnglishMode(english)) {
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Composer is busy");
     }
@@ -58,6 +93,8 @@ Java_dev_tanner_jizhu_Rime_setEnglishMode(JNIEnv* env, jclass, jboolean english)
 
 extern "C" JNIEXPORT jobject JNICALL
 Java_dev_tanner_jizhu_Rime_setHabits(JNIEnv* env, jclass, jobjectArray triples) {
+    std::lock_guard<std::mutex> lock(engineMutex);
+    if (!engine) return idleState(env);
     auto read = [&](jsize index) {
         auto bytes = static_cast<jbyteArray>(env->GetObjectArrayElement(triples, index));
         auto value = fromBytes(env, bytes);
@@ -75,6 +112,8 @@ Java_dev_tanner_jizhu_Rime_setHabits(JNIEnv* env, jclass, jobjectArray triples) 
 
 extern "C" JNIEXPORT void JNICALL
 Java_dev_tanner_jizhu_Rime_remember(JNIEnv* env, jclass, jstring code, jbyteArray text) {
+    std::lock_guard<std::mutex> lock(engineMutex);
+    if (!engine) return;
     auto spelling = env->GetStringUTFChars(code, nullptr);
     engine->history.remember(spelling, fromBytes(env, text));
     env->ReleaseStringUTFChars(code, spelling);
@@ -82,6 +121,8 @@ Java_dev_tanner_jizhu_Rime_remember(JNIEnv* env, jclass, jstring code, jbyteArra
 
 extern "C" JNIEXPORT jobject JNICALL
 Java_dev_tanner_jizhu_Rime_step(JNIEnv* env, jclass, jint key, jint selection) {
+    std::lock_guard<std::mutex> lock(engineMutex);
+    if (!engine) return idleState(env);
     if (selection >= 0) {
         auto mode = key == 0 ? jizhu::Confirm::candidate :
                     key == ' ' ? jizhu::Confirm::space : jizhu::Confirm::punctuation;
@@ -99,6 +140,15 @@ Java_dev_tanner_jizhu_Rime_step(JNIEnv* env, jclass, jint key, jint selection) {
 }
 
 namespace {
+jobject idleState(JNIEnv* env) {
+    auto words = env->NewObjectArray(0, env->FindClass("java/lang/String"), nullptr);
+    auto empty = env->NewStringUTF("");
+    auto state = env->FindClass("dev/tanner/jizhu/Rime$State");
+    auto init = env->GetMethodID(state, "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;ZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    return env->NewObject(state, init, empty, empty, empty, words, JNI_FALSE, JNI_FALSE, empty, empty, empty);
+}
+
 jobject currentState(JNIEnv* env) {
     auto view = engine->view();
     if (view.caret < view.preedit.size()) view.preedit.insert(view.caret, "│");

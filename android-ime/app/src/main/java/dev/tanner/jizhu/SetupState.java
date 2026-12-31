@@ -276,4 +276,38 @@ final class SetupState {
             return lowerScheme + "://" + host.toLowerCase(Locale.ROOT) + ":" + effectivePort;
         }
     }
+
+    static final class RimeEngineStatus {
+        enum Tone {
+            IDLE,
+            LOADING,
+            READY,
+            ERROR
+        }
+
+        record Presentation(Tone tone, String summary, String detail, String buttonLabel, boolean buttonEnabled) {}
+
+        private RimeEngineStatus() {}
+
+        static Presentation present(Rime.Status status) {
+            if (status == null) {
+                return new Presentation(Tone.IDLE, "拼音词库尚未初始化", "", "修复词库 / 重新部署", true);
+            }
+            if (status.loading()) {
+                return new Presentation(Tone.LOADING, "正在部署拼音词库…", "", "正在部署…", false);
+            }
+            if (status.ready()) {
+                String version = status.version();
+                String summary = (version == null || version.isBlank())
+                        ? "拼音词库正常"
+                        : "拼音词库正常（Rime " + version + "）";
+                return new Presentation(Tone.READY, summary, "", "修复词库 / 重新部署", true);
+            }
+            if (status.hasError()) {
+                String summary = RimeErrorPrompt.of(status.error()).message();
+                return new Presentation(Tone.ERROR, summary, status.detail(), "修复词库 / 重新部署", true);
+            }
+            return new Presentation(Tone.IDLE, "拼音词库尚未初始化", "", "修复词库 / 重新部署", true);
+        }
+    }
 }

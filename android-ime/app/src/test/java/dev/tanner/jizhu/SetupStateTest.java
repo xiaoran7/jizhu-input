@@ -280,4 +280,47 @@ public class SetupStateTest {
         assertEquals("", SetupState.DeviceIdentity.shortSuffix("   "));
         assertEquals("Android", SetupState.DeviceIdentity.badgeLabel(null));
     }
+
+    @Test public void rimeEngineStatusPresentsIdleLoadingReadyFailedAndBlockedStates() {
+        var nullStatus = SetupState.RimeEngineStatus.present(null);
+        assertEquals(SetupState.RimeEngineStatus.Tone.IDLE, nullStatus.tone());
+        assertEquals("修复词库 / 重新部署", nullStatus.buttonLabel());
+        assertTrue(nullStatus.buttonEnabled());
+        assertEquals("", nullStatus.detail());
+
+        var initial = SetupState.RimeEngineStatus.present(Rime.Status.initial());
+        assertEquals(SetupState.RimeEngineStatus.Tone.IDLE, initial.tone());
+        assertTrue(initial.buttonEnabled());
+
+        var loading = SetupState.RimeEngineStatus.present(Rime.Status.loading("1.11.2"));
+        assertEquals(SetupState.RimeEngineStatus.Tone.LOADING, loading.tone());
+        assertEquals("正在部署…", loading.buttonLabel());
+        assertFalse(loading.buttonEnabled());
+        assertEquals("", loading.detail());
+
+        var ready = SetupState.RimeEngineStatus.present(Rime.Status.ready("1.11.2"));
+        assertEquals(SetupState.RimeEngineStatus.Tone.READY, ready.tone());
+        assertTrue(ready.summary().contains("1.11.2"));
+        assertEquals("", ready.detail());
+        assertEquals("修复词库 / 重新部署", ready.buttonLabel());
+        assertTrue(ready.buttonEnabled());
+
+        var readyNoVersion = SetupState.RimeEngineStatus.present(Rime.Status.ready(""));
+        assertEquals(SetupState.RimeEngineStatus.Tone.READY, readyNoVersion.tone());
+        assertEquals("拼音词库正常", readyNoVersion.summary());
+
+        var failed = SetupState.RimeEngineStatus.present(
+                Rime.Status.failed(Rime.ErrorCategory.SCHEMA_DEPLOY, "SCHEMA_DEPLOY: open failed (deploy=true)"));
+        assertEquals(SetupState.RimeEngineStatus.Tone.ERROR, failed.tone());
+        assertEquals(RimeErrorPrompt.of(Rime.ErrorCategory.SCHEMA_DEPLOY).message(), failed.summary());
+        assertEquals("SCHEMA_DEPLOY: open failed (deploy=true)", failed.detail());
+        assertTrue(failed.buttonEnabled());
+
+        var blocked = SetupState.RimeEngineStatus.present(
+                Rime.Status.blocked("1.11.2", "SESSION_BLOCKED: schema=jizhu_private"));
+        assertEquals(SetupState.RimeEngineStatus.Tone.ERROR, blocked.tone());
+        assertEquals(RimeErrorPrompt.of(Rime.ErrorCategory.SESSION_BLOCKED).message(), blocked.summary());
+        assertEquals("SESSION_BLOCKED: schema=jizhu_private", blocked.detail());
+        assertTrue(blocked.buttonEnabled());
+    }
 }
