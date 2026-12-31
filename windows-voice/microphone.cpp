@@ -1,6 +1,7 @@
 #include "microphone.h"
 #include "dictation_error.h"
 #include "microphone_consent.h"
+#include "microphone_stall.h"
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -119,19 +120,33 @@ bool captureMicrophone(const std::function<Control()>& control,
     Microphone mic;
     mic.start();
     ready();
-    const auto deadline = GetTickCount64() + 90000;
+    MicrophoneStallWatchdog watchdog(GetTickCount64());
+    bool reachedDeadline = false;
     for (;;) {
         const auto action = control();
         if (action == Control::cancel) return false;
-        if (action == Control::stop || GetTickCount64() >= deadline) break;
+        if (action == Control::stop) break;
+        const auto now = GetTickCount64();
+        if (watchdog.deadlineReached(now)) {
+            reachedDeadline = true;
+            break;
+        }
         auto& header = mic.headers[mic.current];
         if (!(header.dwFlags & WHDR_DONE)) {
+            if (const auto stall = watchdog.check(now); isMicrophoneStalled(stall)) {
+                throw VoiceError(ErrorCode::audio_read_failed, microphoneStallDetail(stall));
+            }
             if (WaitForSingleObject(mic.ready, 50) == WAIT_FAILED) {
                 throw VoiceError(ErrorCode::audio_read_failed, "microphone error");
             }
             continue;
         }
-        if (header.dwBytesRecorded) audio(header.lpData, header.dwBytesRecorded);
+        if (header.dwBytesRecorded > 0) {
+            watchdog.onAudio(now, header.dwBytesRecorded);
+            audio(header.lpData, header.dwBytesRecorded);
+        } else if (const auto stall = watchdog.check(now); isMicrophoneStalled(stall)) {
+            throw VoiceError(ErrorCode::audio_read_failed, microphoneStallDetail(stall));
+        }
         mic.queue(header);
         mic.current = (mic.current + 1) % mic.headers.size();
     }
@@ -141,7 +156,13 @@ bool captureMicrophone(const std::function<Control()>& control,
     }
     for (std::size_t i = 0; i < mic.headers.size(); ++i) {
         auto& header = mic.headers[(mic.current + i) % mic.headers.size()];
-        if (header.dwBytesRecorded) audio(header.lpData, header.dwBytesRecorded);
+        if (header.dwBytesRecorded > 0) {
+            watchdog.onAudio(GetTickCount64(), header.dwBytesRecorded);
+            audio(header.lpData, header.dwBytesRecorded);
+        }
+    }
+    if (const auto stall = watchdog.checkOnFinish(reachedDeadline); isMicrophoneStalled(stall)) {
+        throw VoiceError(ErrorCode::audio_read_failed, microphoneStallDetail(stall));
     }
     return true;
 }
