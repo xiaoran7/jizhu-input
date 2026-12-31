@@ -29,7 +29,9 @@ final class HardwareKeyRouter {
         FINISH_RECORDING,
         CONFIRM_VOICE,
         CANCEL_VOICE,
-        REPLACE_DRAFT
+        REPLACE_DRAFT,
+        MOVE_DRAFT_CURSOR,
+        FORWARD_DELETE_DRAFT
     }
 
     record Action(ActionType type, int key, int index, String text) {
@@ -48,6 +50,8 @@ final class HardwareKeyRouter {
         static Action confirmVoice() { return new Action(ActionType.CONFIRM_VOICE, 0, -1, ""); }
         static Action cancelVoice() { return new Action(ActionType.CANCEL_VOICE, 0, -1, ""); }
         static Action replaceDraft(String text) { return new Action(ActionType.REPLACE_DRAFT, 0, -1, text); }
+        static Action moveDraftCursor(int keyCode) { return new Action(ActionType.MOVE_DRAFT_CURSOR, keyCode, -1, ""); }
+        static Action forwardDeleteDraft() { return new Action(ActionType.FORWARD_DELETE_DRAFT, 0, -1, ""); }
     }
 
     record Context(
@@ -178,7 +182,7 @@ final class HardwareKeyRouter {
             case SWITCH_LANGUAGE -> true;
             case STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER -> composing || hasPending;
             case PASS_THROUGH, CONSUME, DISMISS_PANEL, RESET, FINISH_RECORDING, CONFIRM_VOICE,
-                    CANCEL_VOICE, REPLACE_DRAFT -> false;
+                    CANCEL_VOICE, REPLACE_DRAFT, MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT -> false;
         };
     }
 
@@ -187,7 +191,8 @@ final class HardwareKeyRouter {
         return switch (actionType) {
             case PASS_THROUGH, CONSUME -> false;
             case DISMISS_PANEL, STEP, PRESS_SPACE, PUNCTUATION, FLUSH_RAW, BACKSPACE, ENTER, RESET,
-                    SWITCH_LANGUAGE, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT -> true;
+                    SWITCH_LANGUAGE, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT,
+                    MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT -> true;
         };
     }
 
@@ -375,6 +380,12 @@ final class HardwareKeyRouter {
         if (keyCode == KeyEvent.KEYCODE_DEL) {
             return intercept(keyCode, Action.replaceDraft(""));
         }
+        if (keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+            return intercept(keyCode, Action.forwardDeleteDraft());
+        }
+        if (isDraftCursorKey(keyCode)) {
+            return intercept(keyCode, Action.moveDraftCursor(keyCode));
+        }
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             return intercept(keyCode, Action.pressSpace());
         }
@@ -483,6 +494,15 @@ final class HardwareKeyRouter {
 
     private static boolean isEnterKey(int keyCode) {
         return keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER;
+    }
+
+    private static boolean isDraftCursorKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_DPAD_UP
+                || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                || keyCode == KeyEvent.KEYCODE_MOVE_HOME
+                || keyCode == KeyEvent.KEYCODE_MOVE_END;
     }
 
     private static boolean isNavigationOrEditKey(int keyCode) {

@@ -227,6 +227,40 @@ public class SelectionTrackerTest {
         assertEquals(1, SelectionTracker.previousGraphemeStart(surrogate, 99));
     }
 
+    @Test public void nextGraphemeEndHandlesAsciiCjkSurrogatesCombiningFlagsAndZwj() {
+        assertEquals(1, SelectionTracker.nextGraphemeEnd("abc", 0));
+        assertEquals(2, SelectionTracker.nextGraphemeEnd("abc", 1));
+        assertEquals(3, SelectionTracker.nextGraphemeEnd("abc", 2));
+        assertEquals(1, SelectionTracker.nextGraphemeEnd("你好", 0));
+        assertEquals(2, SelectionTracker.nextGraphemeEnd("你好", 1));
+
+        // Surrogate pair emoji (😀 = 2 UTF-16 code units).
+        String surrogate = "a\uD83D\uDE00b";
+        assertEquals(3, SelectionTracker.nextGraphemeEnd(surrogate, 1));
+        assertEquals(3, SelectionTracker.nextGraphemeEnd(surrogate, 2));
+        assertEquals(4, SelectionTracker.nextGraphemeEnd(surrogate, 3));
+
+        // Base letter + combining acute accent (e + U+0301 = 2 UTF-16 code units).
+        String combining = "ae\u0301b";
+        assertEquals(3, SelectionTracker.nextGraphemeEnd(combining, 1));
+
+        // Regional indicator flag emoji (🇨🇳 = 4 UTF-16 code units).
+        String flag = "a\uD83C\uDDE8\uD83C\uDDF3b";
+        assertEquals(5, SelectionTracker.nextGraphemeEnd(flag, 1));
+
+        // ZWJ family emoji (👨‍👩‍👧‍👦 = 11 UTF-16 code units).
+        String zwj = "a\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67\u200D\uD83D\uDC66b";
+        assertEquals(12, SelectionTracker.nextGraphemeEnd(zwj, 1));
+        assertEquals(13, SelectionTracker.nextGraphemeEnd(zwj, 12));
+
+        // Boundary and out-of-range offsets fall back safely without throwing.
+        assertEquals(0, SelectionTracker.nextGraphemeEnd(null, 0));
+        assertEquals(0, SelectionTracker.nextGraphemeEnd("", 0));
+        assertEquals(3, SelectionTracker.nextGraphemeEnd("abc", 3));
+        assertEquals(3, SelectionTracker.nextGraphemeEnd("abc", 99));
+        assertEquals(1, SelectionTracker.nextGraphemeEnd("abc", -2));
+    }
+
     @Test public void endsWithDigitChecksTrailingCharacterSafely() {
         assertTrue(SelectionTracker.endsWithDigit("1"));
         assertTrue(SelectionTracker.endsWithDigit("12"));

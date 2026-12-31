@@ -7,7 +7,9 @@ import android.content.pm.PackageManager;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.os.IBinder;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.Layout;
 import android.graphics.drawable.GradientDrawable;
 import android.text.SpannableString;
 import android.text.style.ForegroundColorSpan;
@@ -489,6 +491,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 case CONFIRM_VOICE -> confirmVoice();
                 case CANCEL_VOICE -> cancelVoice();
                 case REPLACE_DRAFT -> replaceDraft(action.text());
+                case MOVE_DRAFT_CURSOR -> moveDraftCursor(action.key());
+                case FORWARD_DELETE_DRAFT -> forwardDeleteDraft();
             }
             if (panelDismissed && panel != null && panel.root.getVisibility() == View.VISIBLE) {
                 refresh();
@@ -1280,6 +1284,84 @@ public final class JizhuInputMethodService extends InputMethodService {
         }
         draft.getText().replace(from, to, text);
         draft.setSelection(from + text.length());
+        snapshotDraft();
+        refresh();
+    }
+
+    private void moveDraftCursor(int keyCode) {
+        if (draft == null) return;
+        Editable text = draft.getText();
+        int length = text == null ? 0 : text.length();
+        int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
+        int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
+        if (from < 0) {
+            from = to = length;
+        } else {
+            from = Math.min(from, length);
+            to = Math.min(to, length);
+        }
+        int target;
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_LEFT ->
+                    target = from != to ? from : SelectionTracker.previousGraphemeStart(text, from);
+            case KeyEvent.KEYCODE_DPAD_RIGHT ->
+                    target = from != to ? to : SelectionTracker.nextGraphemeEnd(text, to);
+            case KeyEvent.KEYCODE_MOVE_HOME -> target = 0;
+            case KeyEvent.KEYCODE_MOVE_END -> target = length;
+            case KeyEvent.KEYCODE_DPAD_UP -> {
+                Layout layout = draft.getLayout();
+                if (layout == null) {
+                    target = 0;
+                } else {
+                    int line = layout.getLineForOffset(from);
+                    if (line <= 0) {
+                        target = 0;
+                    } else {
+                        target = layout.getOffsetForHorizontal(line - 1, layout.getPrimaryHorizontal(from));
+                    }
+                }
+            }
+            case KeyEvent.KEYCODE_DPAD_DOWN -> {
+                Layout layout = draft.getLayout();
+                if (layout == null) {
+                    target = length;
+                } else {
+                    int line = layout.getLineForOffset(to);
+                    if (line >= layout.getLineCount() - 1) {
+                        target = length;
+                    } else {
+                        target = layout.getOffsetForHorizontal(line + 1, layout.getPrimaryHorizontal(to));
+                    }
+                }
+            }
+            default -> {
+                return;
+            }
+        }
+        draft.setSelection(Math.max(0, Math.min(target, length)));
+        snapshotDraft();
+    }
+
+    private void forwardDeleteDraft() {
+        if (draft == null) return;
+        Editable text = draft.getText();
+        int length = text == null ? 0 : text.length();
+        suggestion = null;
+        int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
+        int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
+        if (from < 0) {
+            from = to = length;
+        } else {
+            from = Math.min(from, length);
+            to = Math.min(to, length);
+        }
+        if (from == to && to < length) {
+            to = SelectionTracker.nextGraphemeEnd(text, to);
+        }
+        if (text != null && from < to) {
+            text.delete(from, to);
+        }
+        draft.setSelection(Math.min(from, draft.length()));
         snapshotDraft();
         refresh();
     }

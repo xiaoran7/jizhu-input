@@ -82,6 +82,17 @@ final class SelectionTracker {
         return prev == BreakIterator.DONE ? 0 : prev;
     }
 
+    static int nextGraphemeEnd(CharSequence text, int offset) {
+        if (text == null || text.length() == 0) return 0;
+        int length = text.length();
+        if (offset >= length) return length;
+        int clamped = Math.max(0, offset);
+        BreakIterator iterator = BreakIterator.getCharacterInstance();
+        iterator.setText(text.toString());
+        int next = iterator.following(clamped);
+        return next == BreakIterator.DONE ? length : next;
+    }
+
     static boolean endsWithDigit(CharSequence text) {
         return text != null && text.length() > 0 && Character.isDigit(text.charAt(text.length() - 1));
     }
