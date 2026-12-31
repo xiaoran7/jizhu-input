@@ -379,7 +379,7 @@ private:
         offerPriority(false);
         if (choices_.size() == pageSize) return;
         // 1b. Missing-apostrophe contractions from personal habits and priority completions.
-        if (!hasApostrophe && lower.size() >= 3) {
+        if (!hasApostrophe && lower.size() >= 2) {
             offerPriority(true, true);
             if (choices_.size() == pageSize) return;
         }

@@ -1419,6 +1419,133 @@ void testEnglishPossessiveSuppressesFalsePriorityCorrections() {
     }
 }
 
+void testEnglishTwoLetterContractions() {
+    FakeRimeState state;
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+    assert(composer.setEnglishMode(true));
+
+    auto type = [&](const std::string& text) {
+        composer.clear();
+        typeString(composer, text);
+        return composer.view();
+    };
+
+    // "im" variants keep Step 1 priority prefix completions ("important", "import") ahead of Step 1b ("i'm").
+    struct ImCase {
+        const char* input;
+        const char* prefix1;
+        const char* prefix2;
+        const char* contraction;
+    };
+    const ImCase imCases[] = {
+        {"im", "important", "import", "i'm"},
+        {"Im", "Important", "Import", "I'm"},
+        {"IM", "IMPORTANT", "IMPORT", "I'M"},
+    };
+    for (const auto& tc : imCases) {
+        auto view = type(tc.input);
+        assert(view.candidates.size() >= 4);
+        assert(view.candidates[0] == tc.input);
+        assert(view.candidates[1] == tc.prefix1);
+        assert(view.candidates[2] == tc.prefix2);
+        assert(view.candidates[3] == tc.contraction);
+        assert(view.hint == std::string("2 补全 ") + tc.prefix1);
+
+        assert(composer.select(3));
+        assert(composer.takeCommit() == tc.contraction);
+        assert(composer.selection().kind == "english");
+        assert(composer.selection().spelling == "i'm");
+    }
+
+    // "id" variants have no Step 1 priority prefix completions, so Step 1b surfaces "i'd" at slot 1.
+    struct IdCase {
+        const char* input;
+        const char* contraction;
+    };
+    const IdCase idCases[] = {
+        {"id", "i'd"},
+        {"Id", "I'd"},
+        {"ID", "I'D"},
+    };
+    for (const auto& tc : idCases) {
+        auto view = type(tc.input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == tc.input);
+        assert(view.candidates[1] == tc.contraction);
+        assert(view.hint == std::string("2 纠错 ") + tc.contraction);
+
+        assert(composer.select(1));
+        assert(composer.takeCommit() == tc.contraction);
+        assert(composer.selection().kind == "english");
+        assert(composer.selection().spelling == "i'd");
+    }
+
+    // Personal apostrophe habits participate in Step 1b and are skipped in noLearning mode,
+    // while built-in "i'm" and "i'd" contractions remain available.
+    composer.setHabits({{"a'b", "english", "a'b"}});
+    {
+        auto view = type("ab");
+        assert(std::find(view.candidates.begin(), view.candidates.end(), "a'b") !=
+               view.candidates.end());
+    }
+    assert(composer.setNoLearning(true));
+    {
+        auto view = type("ab");
+        assert(std::find(view.candidates.begin(), view.candidates.end(), "a'b") ==
+               view.candidates.end());
+
+        auto imView = type("Im");
+        assert(imView.candidates.size() >= 4);
+        assert(imView.candidates[3] == "I'm");
+
+        auto idView = type("Id");
+        assert(idView.candidates.size() >= 2);
+        assert(idView.candidates[1] == "I'd");
+    }
+    assert(composer.setNoLearning(false));
+    composer.setHabits({});
+
+    // Controls: 1-letter input ("i"), other 2-letter inputs ("in", "is", "it"),
+    // and 3-letter contraction controls ("ill", "ive") preserve existing behavior.
+    {
+        auto view = type("i");
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == "i");
+        assert(view.hint.find("2 纠错") == std::string::npos);
+        for (size_t i = 1; i < view.candidates.size(); ++i) {
+            assert(jizhu::lowerEnglish(view.candidates[i]).compare(0, 1, "i") == 0);
+        }
+    }
+    for (const char* twoLetter : {"in", "is", "it"}) {
+        auto view = type(twoLetter);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == twoLetter);
+        assert(view.hint.find("2 纠错") == std::string::npos);
+        const std::string lower(twoLetter);
+        for (size_t i = 1; i < view.candidates.size(); ++i) {
+            assert(jizhu::lowerEnglish(view.candidates[i]).compare(0, lower.size(), lower) == 0);
+        }
+    }
+    {
+        auto illView = type("ill");
+        assert(illView.candidates.size() >= 2);
+        assert(illView.candidates[0] == "ill");
+        assert(illView.candidates[1] == "i'll");
+        assert(illView.hint == "2 纠错 i'll");
+
+        auto iveView = type("ive");
+        assert(iveView.candidates.size() >= 2);
+        assert(iveView.candidates[0] == "ive");
+        assert(iveView.candidates[1] == "i've");
+        assert(iveView.hint == "2 纠错 i've");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1443,6 +1570,7 @@ int main() {
     testMixedGuardsAndEmbeddedPrefilterParity();
     testEnglishTypoFrequencyMergeAndHint();
     testEnglishPossessiveSuppressesFalsePriorityCorrections();
+    testEnglishTwoLetterContractions();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }
