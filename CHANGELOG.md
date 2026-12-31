@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 扩展 `.github/workflows/ci.yml` 的 `changes` 路径过滤规则：将根目录 `package.json`（`^(\.github/workflows/ci\.yml|package\.json)$`）纳入全量原生作业触发条件（`android=true`、`cpp=true`、`windows=true`），新增 `^src/` 匹配规则以在服务端改动时触发 `windows-native-ci`（`windows=true`，保持 `android` 与 `cpp` 不变），同时维持既有原生目录、推送 `main` 绕过与 `ci-gate` 行为；同步在 `test/check-scripts.test.js` 补充 CI 路径过滤契约测试。
+
 ## [0.9.2] - 2026-12-28
 
 - Android 版本号 13，Windows 语音客户端和自建服务同步升级至 0.9.2。首次发布独立签名的 Android 正式包，不能直接覆盖旧调试包。

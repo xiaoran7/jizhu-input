@@ -55,7 +55,7 @@ jobs:
           cpp=false
           windows=false
 
-          if printf '%s\n' "$CHANGED" | grep -qE '^\.github/workflows/ci\.yml$'; then
+          if printf '%s\n' "$CHANGED" | grep -qE '^(\.github/workflows/ci\.yml|package\.json)$'; then
             android=true
             cpp=true
             windows=true
@@ -67,6 +67,10 @@ jobs:
 
           if printf '%s\n' "$CHANGED" | grep -qE '^(input-core/|windows-tsf/|windows-voice/)'; then
             cpp=true
+            windows=true
+          fi
+
+          if printf '%s\n' "$CHANGED" | grep -qE '^src/'; then
             windows=true
           fi
 
