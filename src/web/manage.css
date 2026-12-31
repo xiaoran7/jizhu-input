@@ -46,6 +46,7 @@ h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
 [aria-busy="true"] { opacity: .72; cursor: progress }
 input[role=switch] {
   appearance: none;
+  flex: none;
   margin: 0;
   cursor: pointer;
   width: 48px;
@@ -195,13 +196,100 @@ td button.danger { color: #963e25; font-weight: 600 }
   #token { flex: 1; min-width: 0 }
   .primary { padding: .4em .75em }
 }
+@media (max-width: 599px) {
+  #devices-table {
+    display: block;
+    border-top: 0;
+  }
+  #devices-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  #devices-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+  #devices-table tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+  }
+  #devices-table tbody td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    width: 100%;
+    height: auto;
+    padding: 0;
+    text-align: left;
+  }
+  #devices-table :is(th, td):nth-child(2),
+  #devices-table :is(th, td):nth-child(3),
+  #devices-table :is(th, td):last-child {
+    width: 100%;
+    text-align: left;
+  }
+  #devices-table tbody td[data-label]::before {
+    content: attr(data-label);
+    color: #715746;
+    font-size: .84em;
+    font-family: Georgia, "Noto Serif SC", "Songti SC", SimSun, serif;
+    flex: none;
+  }
+  #devices-table tbody td:nth-child(1),
+  #devices-table tbody td:last-child {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  #devices-table tbody td[colspan] {
+    display: block;
+    padding: 2px 0;
+  }
+  #devices-table .device {
+    width: 100%;
+    gap: .5em;
+  }
+  #devices-table .device-rename-form {
+    width: 100%;
+  }
+  #devices-table .device-name-input {
+    width: 100%;
+    min-height: 44px;
+  }
+  #devices-table .device-actions {
+    display: flex;
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #devices-table .device-actions small {
+    flex-basis: 100%;
+    color: #715746;
+    line-height: 1.45;
+  }
+  #devices-table .device-actions button {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 12px;
+  }
+}
 @media (max-width: 480px) {
   .device { gap: .25em }
   .device svg { width: 1.15em; height: 1.15em }
-  #devices-table :is(th, td):nth-child(2) { width: 22% }
-  #devices-table :is(th, td):nth-child(3) { width: 18% }
-  #devices-table :is(th, td):last-child { width: 26% }
-  .device-actions button { min-width: 40px; padding: 6px 6px; font-size: .9em }
 }
 @media (max-width: 360px) {
   th, td { font-size: .8em; padding-inline: 4px }
@@ -209,10 +297,11 @@ td button.danger { color: #963e25; font-weight: 600 }
   table:first-of-type :is(td, th):last-child { width: 25% }
   table:first-of-type th:nth-child(3) { width: 17% }
   .device svg { width: 1.05em; height: 1.05em }
-  .device-actions button { min-width: 36px; padding: 6px 4px }
+  #devices-table tbody td { font-size: .92em; padding-inline: 0 }
 }
 @media (forced-colors: active) {
   input[role=switch] { border: 1px solid ButtonText; padding: 2px }
   input[role=switch]::before { background: ButtonText; forced-color-adjust: none }
   input[role=switch]:checked::before { background: SelectedItem }
+  #devices-table tbody tr { border-color: CanvasText }
 }
