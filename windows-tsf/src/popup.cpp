@@ -375,8 +375,13 @@ void Editor::updateFlushTimer() {
 void Editor::toggleLanguage() {
     reset();
     if (!engine_->setEnglishMode(!englishMode())) return;
-    display(englishMode() ? L"英  English" : L"中  中文拼音");
+    display(englishMode() ? L"英  English" : L"中  中文拼音", {}, std::wstring::npos, true);
     if (popup_) SetTimer(popup_, languageTimer, 950, nullptr);
+}
+
+void Editor::loseFocus() {
+    if (blur) blur();
+    else reset();
 }
 
 LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
@@ -390,14 +395,21 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
         if (editor->status_ == L"英  English" || editor->status_ == L"中  中文拼音") editor->display();
         return 0;
     }
-    if (message == WM_TIMER && w == focusTimer && editor->status_.empty() &&
-        editor->status_caret_ == std::wstring::npos) {
-        RECT before = editor->caret;
-        bool beforeClipped = editor->caret_clipped;
-        RECT beforeScreen = editor->screen;
-        if (!editor->focused()) editor->reset();
-        else if (!EqualRect(&before, &editor->caret) || beforeClipped != editor->caret_clipped ||
-                 !EqualRect(&beforeScreen, &editor->screen)) editor->display();
+    if (message == WM_TIMER && w == focusTimer) {
+        const PopupGeometry before{toLayoutRect(editor->caret), editor->caret_clipped, toLayoutRect(editor->screen)};
+        const bool stillFocused = editor->track_focus_ && editor->focused && editor->focused();
+        const PopupGeometry after{toLayoutRect(editor->caret), editor->caret_clipped, toLayoutRect(editor->screen)};
+        switch (resolveFocusTickAction(editor->track_focus_, stillFocused, before, after)) {
+            case FocusTickAction::ignore:
+            case FocusTickAction::keep:
+                break;
+            case FocusTickAction::redraw:
+                editor->draw();
+                break;
+            case FocusTickAction::cancel:
+                editor->loseFocus();
+                break;
+        }
         return 0;
     }
     if (message == WM_NCDESTROY) {
@@ -412,7 +424,7 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
     if (message == WM_CAPTURECHANGED) editor->pressed_ = 0;
     if (message == WM_MOUSEWHEEL && IsWindowVisible(window) && editor->composing()) {
         if (!editor->focused()) {
-            editor->reset();
+            editor->loseFocus();
             return 0;
         }
         if (!editor->view_.previous && !editor->view_.next) return 0;
@@ -446,7 +458,7 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
             bool select = hit && hit == editor->pressed_;
             editor->pressed_ = 0;
             if (GetCapture() == window) ReleaseCapture();
-            if (!editor->focused()) editor->reset();
+            if (!editor->focused()) editor->loseFocus();
             else if (select) editor->click(hit);
         } else if (hit != editor->hover_) {
             if (hit) {
@@ -472,14 +484,16 @@ LRESULT CALLBACK Editor::popupMessage(HWND window, UINT message, WPARAM w, LPARA
     return 0;
 }
 
-void Editor::display(const std::wstring& status, const std::wstring& hint, std::size_t caret) {
+void Editor::display(const std::wstring& status, const std::wstring& hint, std::size_t caret, bool transient) {
     if (popup_) KillTimer(popup_, languageTimer);
     status_ = status;
     hint_ = hint;
     status_caret_ = caret;
     pressed_ = 0;
     if (popup_ && GetCapture() == popup_) ReleaseCapture();
-    if (!composing() && status.empty() && caret == std::wstring::npos) {
+    const bool visible = composing() || !status.empty() || caret != std::wstring::npos;
+    if (!visible) {
+        track_focus_ = false;
         hover_ = 0;
         anchor_ = {};
         has_anchor_ = false;
@@ -496,8 +510,12 @@ void Editor::display(const std::wstring& status, const std::wstring& hint, std::
         return;
     }
     if (!text_.empty()) hover_ = 0;
+    track_focus_ = shouldTrackPopupFocus(visible, transient);
     draw();
-    if (popup_ && status.empty() && caret == std::wstring::npos) SetTimer(popup_, focusTimer, 150, nullptr);
+    if (popup_) {
+        if (track_focus_) SetTimer(popup_, focusTimer, 150, nullptr);
+        else KillTimer(popup_, focusTimer);
+    }
 }
 
 void Editor::refreshTheme() {

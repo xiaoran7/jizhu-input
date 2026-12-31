@@ -151,6 +151,91 @@ void testHeadingAndHelpCanStillDominateWidth() {
     assert(layout.width == 2 * padding + 220);
 }
 
+void testFocusTrackingGateDistinguishesDictationFromLanguageBanner() {
+    using jizhu::shouldTrackPopupFocus;
+
+    // Hidden popup never tracks focus.
+    assert(!shouldTrackPopupFocus(/*visible=*/false, /*transientStatus=*/false));
+    assert(!shouldTrackPopupFocus(/*visible=*/false, /*transientStatus=*/true));
+
+    // Visible normal composition and all visible dictation cards (loading/recording/stopping/editing/error) track focus.
+    assert(shouldTrackPopupFocus(/*visible=*/true, /*transientStatus=*/false));
+
+    // Transient 950 ms language-toggle banner does not arm or run focus polling.
+    assert(!shouldTrackPopupFocus(/*visible=*/true, /*transientStatus=*/true));
+}
+
+void testResolveFocusTickActionAndAnchorRefreshTransitions() {
+    using jizhu::AnchorInput;
+    using jizhu::AnchorSource;
+    using jizhu::FocusTickAction;
+    using jizhu::LayoutRect;
+    using jizhu::PopupGeometry;
+    using jizhu::resolveAnchorInWorkArea;
+    using jizhu::resolveFocusTickAction;
+    using jizhu::selectAnchorProbe;
+
+    const PopupGeometry initial{
+        /*caret=*/{100, 120, 101, 140},
+        /*caretClipped=*/false,
+        /*screen=*/{80, 100, 680, 500},
+    };
+
+    // Transient banner (tracking == false) ignores stale focusTimer ticks regardless of focus/geometry.
+    assert(resolveFocusTickAction(false, false, initial, initial) == FocusTickAction::ignore);
+    assert(resolveFocusTickAction(false, true, initial, {{200, 220, 201, 240}, false, initial.screen}) ==
+           FocusTickAction::ignore);
+
+    // Focus loss or disallowed input scope cancels active dictation / resets editor.
+    assert(resolveFocusTickAction(true, false, initial, initial) == FocusTickAction::cancel);
+
+    // Unchanged geometry (including TF_E_SYNCHRONOUS temporary lock) keeps popup untouched for next tick.
+    assert(resolveFocusTickAction(true, true, initial, initial) == FocusTickAction::keep);
+
+    // Host window drag / scroll moves caret -> redraw in place.
+    const PopupGeometry movedCaret{
+        /*caret=*/{140, 150, 141, 170},
+        /*caretClipped=*/false,
+        /*screen=*/initial.screen,
+    };
+    assert(resolveFocusTickAction(true, true, initial, movedCaret) == FocusTickAction::redraw);
+
+    // Caret scrolled out of view toggles caretClipped -> redraw in place and clamp to host screen bounds.
+    const PopupGeometry clippedCaret{
+        /*caret=*/{-200, 150, -199, 170},
+        /*caretClipped=*/true,
+        /*screen=*/{120, 140, 420, 180},
+    };
+    assert(resolveFocusTickAction(true, true, initial, clippedCaret) == FocusTickAction::redraw);
+    const LayoutRect work{0, 0, 1920, 1080};
+    const auto clippedProbe = selectAnchorProbe(AnchorInput{
+        /*tsfCaret=*/clippedCaret.caret,
+        /*tsfCaretClipped=*/clippedCaret.caretClipped,
+        /*win32Caret=*/{},
+        /*hasLastAnchor=*/true,
+        /*lastAnchor=*/{100, 140},
+        /*screenExt=*/clippedCaret.screen,
+        /*windowRect=*/{},
+        /*hasCursorPos=*/false,
+        /*cursorPos=*/{},
+    });
+    assert(clippedProbe.source == AnchorSource::caret);
+    assert(clippedProbe.lockMonitorToHost);
+    assert(clippedProbe.hasClampBounds);
+    assert(clippedProbe.clampBounds == clippedCaret.screen);
+    const auto clamped = resolveAnchorInWorkArea(clippedProbe, work);
+    assert(clamped.anchor.x == clippedCaret.screen.left);
+    assert(clamped.anchor.y == clippedCaret.caret.bottom);
+
+    // Host resize/move changes screen bounds while caret stays clipped -> redraw in place.
+    const PopupGeometry resizedScreen{
+        /*caret=*/clippedCaret.caret,
+        /*caretClipped=*/true,
+        /*screen=*/{200, 220, 520, 260},
+    };
+    assert(resolveFocusTickAction(true, true, clippedCaret, resizedScreen) == FocusTickAction::redraw);
+}
+
 }  // namespace
 
 int main() {
@@ -160,6 +245,8 @@ int main() {
     testPagingArrowsTriggerWrappingAndPreserveRoom();
     testNarrowHighDpiLimitClampsWrappedNote();
     testHeadingAndHelpCanStillDominateWidth();
+    testFocusTrackingGateDistinguishesDictationFromLanguageBanner();
+    testResolveFocusTickActionAndAnchorRefreshTransitions();
     std::cout << "Popup layout header width tests passed\n";
     return 0;
 }

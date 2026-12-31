@@ -313,4 +313,27 @@ constexpr PreservedKeyAction resolvePreservedKeyAction(EditSessionStatus status)
     return PreservedKeyAction::cancel;
 }
 
+enum class FocusPollMode {
+    selection,
+    dictation,
+};
+
+struct FocusPollOutcome {
+    bool focused = false;
+    bool selectionFresh = false;
+    constexpr bool operator==(const FocusPollOutcome&) const noexcept = default;
+};
+
+constexpr FocusPollOutcome resolveFocusPollOutcome(FocusPollMode mode, bool contextFocused,
+                                                   EditSessionStatus status) noexcept {
+    if (!contextFocused) return {false, false};
+    if (status == EditSessionStatus::ok) {
+        return {true, mode == FocusPollMode::selection};
+    }
+    if (status == EditSessionStatus::synchronous_lock) {
+        return {true, false};
+    }
+    return {false, false};
+}
+
 }  // namespace jizhu

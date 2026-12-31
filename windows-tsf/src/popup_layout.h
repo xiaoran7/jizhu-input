@@ -9,6 +9,7 @@ struct LayoutRect {
     long top = 0;
     long right = 0;
     long bottom = 0;
+    constexpr bool operator==(const LayoutRect&) const noexcept = default;
 };
 
 struct LayoutPoint {
@@ -218,6 +219,32 @@ inline LayoutPoint computePopupOrigin(LayoutPoint anchor, long caretHeight, long
     target.x = std::clamp(target.x, work.left, work.right - clampedWidth);
     target.y = std::clamp(target.y, work.top, work.bottom - clampedHeight);
     return target;
+}
+
+struct PopupGeometry {
+    LayoutRect caret{};
+    bool caretClipped = false;
+    LayoutRect screen{};
+    constexpr bool operator==(const PopupGeometry&) const noexcept = default;
+};
+
+constexpr bool shouldTrackPopupFocus(bool visible, bool transientStatus) noexcept {
+    return visible && !transientStatus;
+}
+
+enum class FocusTickAction {
+    ignore,
+    keep,
+    redraw,
+    cancel,
+};
+
+constexpr FocusTickAction resolveFocusTickAction(bool tracking, bool focused,
+                                                 const PopupGeometry& before,
+                                                 const PopupGeometry& after) noexcept {
+    if (!tracking) return FocusTickAction::ignore;
+    if (!focused) return FocusTickAction::cancel;
+    return before == after ? FocusTickAction::keep : FocusTickAction::redraw;
 }
 
 }  // namespace jizhu

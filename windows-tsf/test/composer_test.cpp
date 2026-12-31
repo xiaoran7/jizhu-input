@@ -398,6 +398,13 @@ int wmain(int argc, wchar_t** argv) {
     alt(false);
     assert(popup().empty());
 
+    // Disallowed input scope during active dictation cancels cleanly on focusTimer tick.
+    shortcut();
+    assert(popup().find(L"正在加载语音模型") != std::wstring::npos || popup().find(L"说完了") != std::wstring::npos);
+    first.scope = IS_PASSWORD;
+    waitFor([] { return popup().empty(); });
+    first.scope = IS_DEFAULT;
+
     auto dictate = [&] {
         shortcut();
         waitFor([] {
@@ -559,6 +566,43 @@ int wmain(int argc, wchar_t** argv) {
     press(VK_BACK);
     const auto edited = L"机杼，" + original;
     assert(popup().find(edited) != std::wstring::npos && first.contents() == baseline);
+    // Active dictation popup follows host caret moves, inline pinyin edits, and clipped scroll bounds on focusTimer ticks.
+    first.caret = {area.left + 80, area.top + 80, area.left + 81, area.top + 100};
+    RECT dictationRect{};
+    waitFor([&] {
+        return GetWindowRect(window, &dictationRect) && dictationRect.top >= first.caret.top &&
+               dictationRect.left < first.caret.left;
+    });
+    assert(popup().find(edited) != std::wstring::npos && popup().find(L"改稿") != std::wstring::npos &&
+           GetFocus() == field);
+    OffsetRect(&first.caret, 40, 30);
+    RECT dictationMoved{};
+    waitFor([&] { return GetWindowRect(window, &dictationMoved) && dictationMoved.top == dictationRect.top + 30; });
+    assert(dictationMoved.left == dictationRect.left + 40 && popup().find(edited) != std::wstring::npos &&
+           popup().find(L"改稿") != std::wstring::npos && GetFocus() == field);
+    type("NI");
+    assert(popup().find(L"ni") != std::wstring::npos && popup().find(edited) != std::wstring::npos);
+    OffsetRect(&first.caret, 20, 15);
+    RECT inlineMoved{};
+    waitFor([&] { return GetWindowRect(window, &inlineMoved) && inlineMoved.top == dictationMoved.top + 15; });
+    assert(inlineMoved.left == dictationMoved.left + 20 && popup().find(L"ni") != std::wstring::npos &&
+           popup().find(edited) != std::wstring::npos);
+    press(VK_ESCAPE);
+    assert(popup().find(L"ni") == std::wstring::npos && popup().find(edited) != std::wstring::npos &&
+           popup().find(L"改稿") != std::wstring::npos);
+    first.screen = {area.left + 120, area.top + 140, area.left + 420, area.top + 180};
+    first.caret = {area.left - 200, area.top + 150, area.left - 199, area.top + 170};
+    first.clipped = true;
+    RECT dictationClamped{};
+    waitFor([&] {
+        return GetWindowRect(window, &dictationClamped) && dictationClamped.left >= area.left &&
+               dictationClamped.left <= first.screen.left && dictationClamped.top >= first.screen.top &&
+               dictationClamped.bottom <= area.bottom;
+    });
+    assert(popup().find(edited) != std::wstring::npos && popup().find(L"改稿") != std::wstring::npos);
+    first.clipped = false;
+    first.screen = {};
+    first.caret = {};
     first.deny_lock = true;
     // Transient TF_E_SYNCHRONOUS during OnPreservedKey or non-commit editing keys keeps active dictation and draft intact.
     shortcut(false);
