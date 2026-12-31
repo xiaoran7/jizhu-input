@@ -44,14 +44,37 @@ constexpr bool dictationErrorAcceptsEnter(voice::ErrorAction action) noexcept {
     return action != voice::ErrorAction::dismiss;
 }
 
-template <typename OnDraft, typename OnSaved, typename OnError>
+constexpr bool shouldKeepDictationPolling(bool foregroundActive, std::uint64_t savingSession,
+                                          bool hasPendingSaveAlert) noexcept {
+    return foregroundActive || savingSession != 0 || hasPendingSaveAlert;
+}
+
+constexpr bool canShowBackgroundSaveAlert(bool foregroundActive, bool editorIdle,
+                                          bool editorFocused) noexcept {
+    return !foregroundActive && editorIdle && editorFocused;
+}
+
+constexpr bool shouldEatEscapeForSaveAlert(bool ctrl, bool otherModifier, bool editorComposing,
+                                           bool showingSaveAlert) noexcept {
+    return !ctrl && !otherModifier && !editorComposing && showingSaveAlert;
+}
+
+template <typename OnDraft, typename OnSaved, typename OnError, typename OnSaveError>
 bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uint64_t session,
-                            bool& reusedWorker, OnDraft&& onDraft, OnSaved&& onSaved, OnError&& onError) {
+                            std::uint64_t& savingSession, bool& reusedWorker, OnDraft&& onDraft,
+                            OnSaved&& onSaved, OnError&& onError, OnSaveError&& onSaveError) {
     auto reportError = [&](DictationErrorKind kind, voice::ErrorCode code) {
         if constexpr (std::is_invocable_v<OnError&, DictationErrorKind, voice::ErrorCode>) {
             onError(kind, code);
         } else {
             onError(kind);
+        }
+    };
+    auto reportSaveError = [&](DictationErrorKind kind, voice::ErrorCode code) {
+        if constexpr (std::is_invocable_v<OnSaveError&, DictationErrorKind, voice::ErrorCode>) {
+            onSaveError(kind, code);
+        } else {
+            onSaveError(kind);
         }
     };
     bool visibleChanged = false;
@@ -63,10 +86,26 @@ bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uin
         WorkerReply reply;
         if (!parseReply(line, reply)) continue;
         if (reply.fatal) {
-            reportError(DictationErrorKind::fatal, reply.error);
+            if (savingSession != 0) {
+                savingSession = 0;
+                reportSaveError(DictationErrorKind::fatal, reply.error);
+            }
+            if (session != 0) {
+                reportError(DictationErrorKind::fatal, reply.error);
+            }
             return false;
         }
-        if (reply.id != session) continue;
+        if (savingSession != 0 && reply.id == savingSession) {
+            savingSession = 0;
+            if (reply.verb == "saved") {
+                onSaved();
+            } else {
+                reportSaveError(DictationErrorKind::saveFailed, reply.error);
+            }
+            if (session == 0) return false;
+            continue;
+        }
+        if (session == 0 || reply.id != session) continue;
         if (phase == DictationPhase::saving) {
             if (reply.verb == "saved") onSaved();
             else reportError(DictationErrorKind::saveFailed, reply.error);
@@ -89,7 +128,16 @@ bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uin
             return false;
         }
     }
-    return visibleChanged && dictationPhaseVisible(phase);
+    return session != 0 && visibleChanged && dictationPhaseVisible(phase);
+}
+
+template <typename OnDraft, typename OnSaved, typename OnError>
+bool processDictationBuffer(std::string& buffer, DictationPhase& phase, std::uint64_t session,
+                            bool& reusedWorker, OnDraft&& onDraft, OnSaved&& onSaved, OnError&& onError) {
+    std::uint64_t noSaving = 0;
+    return processDictationBuffer(buffer, phase, session, noSaving, reusedWorker,
+                                  std::forward<OnDraft>(onDraft), std::forward<OnSaved>(onSaved),
+                                  std::forward<OnError>(onError), [](DictationErrorKind, voice::ErrorCode) {});
 }
 
 struct QuoteParity {

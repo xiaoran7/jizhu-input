@@ -18,6 +18,8 @@ public:
     void cancel();
     bool active() const { return context_ != nullptr; }
     bool focused() const;
+    bool showingSaveAlert() const;
+    void dismissSaveAlert();
     bool accepts(WPARAM key) const;
     bool confirming(WPARAM key) const;
     void press(WPARAM key);
@@ -30,6 +32,12 @@ private:
     bool launch();
     bool workerAlive() const;
     bool startSession();
+    void clearForegroundState();
+    bool ensurePolling();
+    void stopPolling();
+    void updatePolling();
+    void queueSaveAlert(const wchar_t* text, bool closeWorkerPipes);
+    void flushSaveAlert();
     void finishUtterance(bool notifyWorker);
     void closeWorker();
     bool send(const std::string& line);
@@ -43,12 +51,14 @@ private:
     ITfThreadMgr* manager_;
     ITfContext* context_ = nullptr;
     HWND field_ = nullptr;
+    HWND pollWindow_ = nullptr;
     HANDLE worker_ = nullptr;
     HANDLE commands_ = nullptr;
     HANDLE replies_ = nullptr;
     Phase phase_ = Phase::loading;
     uint64_t nextSession_ = 1;
     uint64_t session_ = 0;
+    uint64_t savingSession_ = 0;
     bool reusedWorker_ = false;
     std::string buffer_;
     std::wstring draft_;
@@ -57,6 +67,8 @@ private:
     bool committed_ = false;
     bool retry_ = false;
     voice::ErrorAction errorAction_ = voice::ErrorAction::dismiss;
+    std::wstring pendingSaveAlert_;
+    std::wstring shownSaveAlert_;
 };
 
 }  // namespace jizhu
