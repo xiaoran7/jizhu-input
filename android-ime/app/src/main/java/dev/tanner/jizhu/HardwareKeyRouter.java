@@ -39,7 +39,9 @@ final class HardwareKeyRouter {
         DRAFT_CUT,
         DRAFT_PASTE,
         DRAFT_DELETE_WORD_BACKWARD,
-        DRAFT_DELETE_WORD_FORWARD
+        DRAFT_DELETE_WORD_FORWARD,
+        DRAFT_MOVE_WORD_BACKWARD,
+        DRAFT_MOVE_WORD_FORWARD
     }
 
     record Action(ActionType type, int key, int index, String text) {
@@ -66,6 +68,8 @@ final class HardwareKeyRouter {
         static Action draftPaste() { return new Action(ActionType.DRAFT_PASTE, 0, -1, ""); }
         static Action draftDeleteWordBackward() { return new Action(ActionType.DRAFT_DELETE_WORD_BACKWARD, 0, -1, ""); }
         static Action draftDeleteWordForward() { return new Action(ActionType.DRAFT_DELETE_WORD_FORWARD, 0, -1, ""); }
+        static Action draftMoveWordBackward() { return new Action(ActionType.DRAFT_MOVE_WORD_BACKWARD, 0, -1, ""); }
+        static Action draftMoveWordForward() { return new Action(ActionType.DRAFT_MOVE_WORD_FORWARD, 0, -1, ""); }
     }
 
     record Context(
@@ -198,7 +202,8 @@ final class HardwareKeyRouter {
             case PASS_THROUGH, CONSUME, DISMISS_PANEL, RESET, FINISH_RECORDING, CONFIRM_VOICE,
                     CANCEL_VOICE, REPLACE_DRAFT, MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT,
                     DRAFT_SELECT_ALL, DRAFT_COPY, DRAFT_CUT,
-                    DRAFT_PASTE, DRAFT_DELETE_WORD_BACKWARD, DRAFT_DELETE_WORD_FORWARD -> false;
+                    DRAFT_PASTE, DRAFT_DELETE_WORD_BACKWARD, DRAFT_DELETE_WORD_FORWARD,
+                    DRAFT_MOVE_WORD_BACKWARD, DRAFT_MOVE_WORD_FORWARD -> false;
         };
     }
 
@@ -210,7 +215,8 @@ final class HardwareKeyRouter {
                     SWITCH_LANGUAGE, FINISH_RECORDING, CONFIRM_VOICE, CANCEL_VOICE, REPLACE_DRAFT,
                     MOVE_DRAFT_CURSOR, FORWARD_DELETE_DRAFT,
                     DRAFT_SELECT_ALL, DRAFT_COPY, DRAFT_CUT, DRAFT_PASTE,
-                    DRAFT_DELETE_WORD_BACKWARD, DRAFT_DELETE_WORD_FORWARD -> true;
+                    DRAFT_DELETE_WORD_BACKWARD, DRAFT_DELETE_WORD_FORWARD,
+                    DRAFT_MOVE_WORD_BACKWARD, DRAFT_MOVE_WORD_FORWARD -> true;
         };
     }
 
@@ -305,7 +311,7 @@ final class HardwareKeyRouter {
     }
 
     private Action routeCtrlShortcutKeyDown(Context ctx, int keyCode, boolean shiftPressed) {
-        if (!isCtrlEditingShortcutKey(keyCode)) {
+        if (!isCtrlEditingShortcutKey(keyCode) && !isDraftCursorKey(keyCode)) {
             return Action.passThrough();
         }
         if (ctx.hasRecording() || ctx.hasPending() || ctx.composing()) {
@@ -322,7 +328,13 @@ final class HardwareKeyRouter {
                 case KeyEvent.KEYCODE_V -> intercept(keyCode, Action.draftPaste());
                 case KeyEvent.KEYCODE_DEL -> intercept(keyCode, Action.draftDeleteWordBackward());
                 case KeyEvent.KEYCODE_FORWARD_DEL -> intercept(keyCode, Action.draftDeleteWordForward());
-                case KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_Y -> intercept(keyCode, Action.consume());
+                case KeyEvent.KEYCODE_DPAD_LEFT -> intercept(keyCode, Action.draftMoveWordBackward());
+                case KeyEvent.KEYCODE_DPAD_RIGHT -> intercept(keyCode, Action.draftMoveWordForward());
+                case KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END ->
+                        intercept(keyCode, Action.moveDraftCursor(keyCode));
+                case KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_Y,
+                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN ->
+                        intercept(keyCode, Action.consume());
                 default -> Action.passThrough();
             };
         }
@@ -384,11 +396,20 @@ final class HardwareKeyRouter {
         if (keyCode == KeyEvent.KEYCODE_DEL) {
             return intercept(keyCode, Action.step(Rime.BACKSPACE, -1));
         }
+        if (keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+            return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.DELETE, -1) : Action.consume());
+        }
         if (isEnterKey(keyCode)) {
             return intercept(keyCode, Action.flushRaw());
         }
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             return intercept(keyCode, Action.pressSpace());
+        }
+        if (keyCode == KeyEvent.KEYCODE_MOVE_HOME) {
+            return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.HOME, -1) : Action.consume());
+        }
+        if (keyCode == KeyEvent.KEYCODE_MOVE_END) {
+            return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.END, -1) : Action.consume());
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
             return intercept(keyCode, ctx.engineReady() ? Action.step(Rime.LEFT, -1) : Action.consume());

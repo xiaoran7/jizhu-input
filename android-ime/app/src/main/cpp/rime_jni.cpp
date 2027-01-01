@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include "composer.h"
@@ -127,6 +128,10 @@ Java_dev_tanner_jizhu_Rime_step(JNIEnv* env, jclass, jint key, jint selection) {
         auto mode = key == 0 ? jizhu::Confirm::candidate :
                     key == ' ' ? jizhu::Confirm::space : jizhu::Confirm::punctuation;
         engine->select(selection, mode);
+    } else if (key == 0xff50) {
+        engine->move(0);
+    } else if (key == 0xff57) {
+        engine->move(std::numeric_limits<size_t>::max());
     } else if (key == 0xff51 || key == 0xff53) {
         auto caret = engine->caret();
         if (key == 0xff53) engine->move(caret + 1);

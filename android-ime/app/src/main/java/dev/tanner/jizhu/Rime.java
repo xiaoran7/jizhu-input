@@ -19,10 +19,13 @@ import java.util.function.Consumer;
 
 final class Rime {
     static final int BACKSPACE = 0xff08;
+    static final int DELETE = 0xffff;
+    static final int HOME = 0xff50;
     static final int LEFT = 0xff51;
     static final int RIGHT = 0xff53;
     static final int PREVIOUS = 0xff55;
     static final int NEXT = 0xff56;
+    static final int END = 0xff57;
     static final State IDLE = new State("", "", "", new String[0], false, false, "", "", "");
 
     enum ErrorCategory {

@@ -589,4 +589,68 @@ public class SelectionTrackerTest {
         assertEquals(0, reads[0]);
         assertFalse(state.isAfterDigit());
     }
+
+    @Test public void decimalPeriodStateSyncBeforeCursorHandlesIdleCursorMovesFocusLanguageAndGuards() {
+        var state = new SelectionTracker.DecimalPeriodState();
+
+        // External cursor move into "第3|次": reset() then syncBeforeCursor reads "3" -> afterDigit = true.
+        state.reset();
+        assertTrue(state.syncBeforeCursor(true, false, () -> "3"));
+        assertTrue(state.isAfterDigit());
+
+        // External cursor move to "第3次|": reads "次" -> afterDigit = false.
+        assertTrue(state.syncBeforeCursor(true, false, () -> "次"));
+        assertFalse(state.isAfterDigit());
+
+        // Field focus (onStartInput) at "123|": reset() then syncBeforeCursor reads "3" -> afterDigit = true.
+        state.reset();
+        assertTrue(state.syncBeforeCursor(true, false, () -> "3"));
+        assertTrue(state.isAfterDigit());
+
+        // Language switch EN -> ZH at "3|": reset() then syncBeforeCursor reads "3" -> afterDigit = true.
+        state.reset();
+        assertTrue(state.syncBeforeCursor(true, false, () -> "3"));
+        assertTrue(state.isAfterDigit());
+
+        // Language switch ZH -> EN (allowContextRead == false): reset() then zero reads and stays false.
+        int[] reads = {0};
+        state.reset();
+        assertFalse(state.syncBeforeCursor(false, false, () -> {
+            reads[0]++;
+            return "3";
+        }));
+        assertFalse(state.isAfterDigit());
+        assertEquals(0, reads[0]);
+
+        // Active non-collapsed selection skips context read and returns false.
+        state.reset();
+        assertFalse(state.syncBeforeCursor(true, true, () -> {
+            reads[0]++;
+            return "3";
+        }));
+        assertFalse(state.isAfterDigit());
+        assertEquals(0, reads[0]);
+
+        // Null text, empty text, or null supplier fail closed to false.
+        assertTrue(state.syncBeforeCursor(true, false, () -> "9"));
+        assertTrue(state.isAfterDigit());
+        assertTrue(state.syncBeforeCursor(true, false, () -> null));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.syncBeforeCursor(true, false, () -> ""));
+        assertFalse(state.isAfterDigit());
+        assertFalse(state.syncBeforeCursor(true, false, null));
+        assertFalse(state.isAfterDigit());
+
+        // Disallowed context read clears pendingBackspaceSync so subsequent own selection callbacks do not read.
+        assertFalse(state.onCommit(true, "", true));
+        assertFalse(state.syncBeforeCursor(false, false, () -> {
+            reads[0]++;
+            return "3";
+        }));
+        assertFalse(state.onOwnSelectionUpdate(true, () -> {
+            reads[0]++;
+            return "3";
+        }, false));
+        assertEquals(0, reads[0]);
+    }
 }
