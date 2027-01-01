@@ -219,11 +219,13 @@ public final class JizhuInputMethodService extends InputMethodService {
         hardwareKeys.reset();
         if (DictationState.shouldCancelOnStartInput(restarting, policy.directOnly(), sameField)) {
             cancelVoice();
+            syncIdleDecimalPeriod();
         } else if (DictationState.shouldClearCompositionOnStartInput(
                 restarting, policy.directOnly(), sameField, recording != null, transcript != null, policyChanged)) {
             snapshotDraft();
             if (policy.noLearning()) suggestion = null;
             reset();
+            syncIdleDecimalPeriod();
         } else {
             boolean clearingSuggestion = policy.noLearning() && suggestion != null;
             if (clearingSuggestion) suggestion = null;
@@ -256,6 +258,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         boolean ownEdit = selection.onUpdateSelection(oldStart, oldEnd, start, end);
         if (!policy.directOnly() && !ownEdit) {
             cancelVoice();
+            syncIdleDecimalPeriod();
         } else if (ownEdit && start == end) {
             boolean allowRead = canReadIdleChineseContext();
             var connection = allowRead ? getCurrentInputConnection() : null;
@@ -504,6 +507,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 case DRAFT_PASTE -> draftPaste();
                 case DRAFT_DELETE_WORD_BACKWARD -> draftDeleteWord(false);
                 case DRAFT_DELETE_WORD_FORWARD -> draftDeleteWord(true);
+                case DRAFT_MOVE_WORD_BACKWARD -> draftMoveWord(false);
+                case DRAFT_MOVE_WORD_FORWARD -> draftMoveWord(true);
             }
             if (panelDismissed && panel != null && panel.root.getVisibility() == View.VISIBLE) {
                 refresh();
@@ -684,6 +689,18 @@ public final class JizhuInputMethodService extends InputMethodService {
                 && pending.isEmpty()
                 && recording == null
                 && transcript == null;
+    }
+
+    private void syncIdleDecimalPeriod() {
+        boolean allowRead = canReadIdleChineseContext();
+        boolean hasSelection = selection.hasSelection();
+        var connection = (allowRead && !hasSelection) ? getCurrentInputConnection() : null;
+        if (decimalPeriod.syncBeforeCursor(
+                allowRead,
+                hasSelection,
+                connection == null ? null : () -> connection.getTextBeforeCursor(1, 0))) {
+            updateControls();
+        }
     }
 
     private void initKeys() {
@@ -900,6 +917,7 @@ public final class JizhuInputMethodService extends InputMethodService {
         layer = layer.resetToLetters();
         shift = locked = false;
         reset();
+        syncIdleDecimalPeriod();
         if (keys != null) updateKeyboard();
     }
 
@@ -1465,6 +1483,26 @@ public final class JizhuInputMethodService extends InputMethodService {
         draft.setSelection(from);
         snapshotDraft();
         refresh();
+    }
+
+    private void draftMoveWord(boolean forward) {
+        if (draft == null || transcript == null) return;
+        CharSequence text = draft.getText();
+        int length = text == null ? 0 : text.length();
+        int from = Math.min(draft.getSelectionStart(), draft.getSelectionEnd());
+        int to = Math.max(draft.getSelectionStart(), draft.getSelectionEnd());
+        if (from < 0) {
+            from = to = length;
+        } else {
+            from = Math.min(from, length);
+            to = Math.min(to, length);
+        }
+        int target = forward
+                ? DictationState.nextWordEnd(text, to)
+                : DictationState.previousWordStart(text, from);
+        draft.setSelection(Math.max(0, Math.min(target, length)));
+        snapshotDraft();
+        syncDraftDecimalPeriod();
     }
 
     private void copyToClipboard(String text) {

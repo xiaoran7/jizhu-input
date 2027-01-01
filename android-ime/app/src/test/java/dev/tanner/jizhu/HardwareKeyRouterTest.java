@@ -112,14 +112,41 @@ public class HardwareKeyRouterTest {
 
         assertEquals(ActionType.RESET, router.onKeyDown(composing, KeyEvent.KEYCODE_ESCAPE, 0, 0, 0).type());
 
-        // Caret movement with Left and Right.
+        // Caret movement with Left, Right, Home, End and forward delete.
         Action left = router.onKeyDown(composing, KeyEvent.KEYCODE_DPAD_LEFT, 0, 0, 0);
         assertEquals(ActionType.STEP, left.type());
         assertEquals(Rime.LEFT, left.key());
+        assertEquals(-1, left.index());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(composing, KeyEvent.KEYCODE_DPAD_LEFT, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(composing, KeyEvent.KEYCODE_DPAD_LEFT, 0).type());
 
         Action right = router.onKeyDown(composing, KeyEvent.KEYCODE_DPAD_RIGHT, 0, 0, 0);
         assertEquals(ActionType.STEP, right.type());
         assertEquals(Rime.RIGHT, right.key());
+        assertEquals(-1, right.index());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(composing, KeyEvent.KEYCODE_DPAD_RIGHT, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(composing, KeyEvent.KEYCODE_DPAD_RIGHT, 0).type());
+
+        Action forwardDel = router.onKeyDown(composing, KeyEvent.KEYCODE_FORWARD_DEL, 0, 0, 0);
+        assertEquals(ActionType.STEP, forwardDel.type());
+        assertEquals(Rime.DELETE, forwardDel.key());
+        assertEquals(-1, forwardDel.index());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(composing, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(composing, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
+
+        Action home = router.onKeyDown(composing, KeyEvent.KEYCODE_MOVE_HOME, 0, 0, 0);
+        assertEquals(ActionType.STEP, home.type());
+        assertEquals(Rime.HOME, home.key());
+        assertEquals(-1, home.index());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(composing, KeyEvent.KEYCODE_MOVE_HOME, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(composing, KeyEvent.KEYCODE_MOVE_HOME, 0).type());
+
+        Action end = router.onKeyDown(composing, KeyEvent.KEYCODE_MOVE_END, 0, 0, 0);
+        assertEquals(ActionType.STEP, end.type());
+        assertEquals(Rime.END, end.key());
+        assertEquals(-1, end.index());
+        assertEquals(ActionType.CONSUME, router.onKeyUp(composing, KeyEvent.KEYCODE_MOVE_END, 0).type());
+        assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(composing, KeyEvent.KEYCODE_MOVE_END, 0).type());
 
         // Candidate paging with PageUp, PageDown, '-', and '='.
         assertEquals(Rime.PREVIOUS, router.onKeyDown(composing, KeyEvent.KEYCODE_PAGE_UP, 0, 0, 0).key());
@@ -133,6 +160,9 @@ public class HardwareKeyRouterTest {
         Context rawComposing = chineseComposing(0, false, false);
 
         int[] navAndPageKeys = {
+                KeyEvent.KEYCODE_FORWARD_DEL,
+                KeyEvent.KEYCODE_MOVE_HOME,
+                KeyEvent.KEYCODE_MOVE_END,
                 KeyEvent.KEYCODE_DPAD_LEFT,
                 KeyEvent.KEYCODE_DPAD_RIGHT,
                 KeyEvent.KEYCODE_PAGE_UP,
@@ -395,6 +425,99 @@ public class HardwareKeyRouterTest {
         }
     }
 
+    @Test public void ctrlNavigationShortcutsRouteToDraftAndConsumeInActiveStates() {
+        HardwareKeyRouter router = new HardwareKeyRouter();
+        int ctrlShift = KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON;
+        int[] navKeys = {
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_MOVE_HOME,
+                KeyEvent.KEYCODE_MOVE_END
+        };
+
+        // Dictation draft (Chinese and English modes): Ctrl+Left/Right move by word,
+        // Ctrl+Home/End jump to draft start/end, Ctrl+Up/Down and all Ctrl+Shift nav chords are consumed.
+        for (Context draft : new Context[]{dictationDraft(true), dictationDraft(false)}) {
+            Action ctrlLeft = router.onKeyDown(draft, KeyEvent.KEYCODE_DPAD_LEFT, 0, KeyEvent.META_CTRL_ON, 0);
+            assertEquals(ActionType.DRAFT_MOVE_WORD_BACKWARD, ctrlLeft.type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_CTRL_ON).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_CTRL_ON).type());
+
+            Action ctrlRight = router.onKeyDown(draft, KeyEvent.KEYCODE_DPAD_RIGHT, 0, KeyEvent.META_CTRL_ON, 0);
+            assertEquals(ActionType.DRAFT_MOVE_WORD_FORWARD, ctrlRight.type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON).type());
+
+            Action ctrlHome = router.onKeyDown(draft, KeyEvent.KEYCODE_MOVE_HOME, 0, KeyEvent.META_CTRL_ON, 0);
+            assertEquals(ActionType.MOVE_DRAFT_CURSOR, ctrlHome.type());
+            assertEquals(KeyEvent.KEYCODE_MOVE_HOME, ctrlHome.key());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.META_CTRL_ON).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.META_CTRL_ON).type());
+
+            Action ctrlEnd = router.onKeyDown(draft, KeyEvent.KEYCODE_MOVE_END, 0, KeyEvent.META_CTRL_ON, 0);
+            assertEquals(ActionType.MOVE_DRAFT_CURSOR, ctrlEnd.type());
+            assertEquals(KeyEvent.KEYCODE_MOVE_END, ctrlEnd.key());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_CTRL_ON).type());
+            assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_CTRL_ON).type());
+
+            for (int keyCode : new int[]{KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN}) {
+                assertEquals(ActionType.CONSUME,
+                        router.onKeyDown(draft, keyCode, 0, KeyEvent.META_CTRL_ON, 0).type());
+                assertEquals(ActionType.CONSUME,
+                        router.onKeyUp(draft, keyCode, KeyEvent.META_CTRL_ON).type());
+                assertEquals(ActionType.PASS_THROUGH,
+                        router.onKeyUp(draft, keyCode, KeyEvent.META_CTRL_ON).type());
+            }
+
+            for (int keyCode : navKeys) {
+                assertEquals(ActionType.CONSUME,
+                        router.onKeyDown(draft, keyCode, 0, ctrlShift, 0).type());
+                assertEquals(ActionType.CONSUME,
+                        router.onKeyUp(draft, keyCode, ctrlShift).type());
+                assertEquals(ActionType.PASS_THROUGH,
+                        router.onKeyUp(draft, keyCode, ctrlShift).type());
+            }
+        }
+
+        // Recording, Rime composition, pending retry, and composing-inside-draft consume all Ctrl and Ctrl+Shift nav keys.
+        Context pending = new Context(CHINESE_POLICY, true, false, false, true, 0, true, false, false, false, false, false, true);
+        Context composingInDraft = new Context(CHINESE_POLICY, true, false, true, false, 3, true, false, false, true, false, false, true);
+        Context[] consumeContexts = {
+                dictationRecording(false),
+                dictationRecording(true),
+                chineseComposing(4),
+                chineseComposing(0, false, false),
+                pending,
+                composingInDraft
+        };
+        for (Context ctx : consumeContexts) {
+            for (int meta : new int[]{KeyEvent.META_CTRL_ON, ctrlShift}) {
+                for (int keyCode : navKeys) {
+                    assertEquals("Expected CONSUME for keyCode " + keyCode,
+                            ActionType.CONSUME, router.onKeyDown(ctx, keyCode, 0, meta, 0).type());
+                    assertEquals(ActionType.CONSUME, router.onKeyUp(ctx, keyCode, meta).type());
+                    assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(ctx, keyCode, meta).type());
+                }
+            }
+        }
+
+        // Idle, directOnly, and rimeBlocked states pass all Ctrl and Ctrl+Shift navigation keys through unchanged.
+        Context direct = new Context(DIRECT_POLICY, false, false, false, false, 0, false, false, false, true, false, false, true);
+        Context blocked = new Context(CHINESE_POLICY, false, true, false, false, 0, false, false, false, true, false, false, true);
+        for (Context ctx : new Context[]{chineseIdle(), englishIdle(), direct, blocked}) {
+            for (int meta : new int[]{KeyEvent.META_CTRL_ON, ctrlShift}) {
+                for (int keyCode : navKeys) {
+                    assertEquals(ActionType.PASS_THROUGH,
+                            router.onKeyDown(ctx, keyCode, 0, meta, 0).type());
+                    assertEquals(ActionType.PASS_THROUGH,
+                            router.onKeyUp(ctx, keyCode, meta).type());
+                }
+            }
+        }
+    }
+
     @Test public void ctrlShiftChordsClearPendingShiftAndNeverSwitchLanguage() {
         HardwareKeyRouter router = new HardwareKeyRouter();
         Context draft = dictationDraft(true);
@@ -537,8 +660,9 @@ public class HardwareKeyRouterTest {
                 assertEquals(ActionType.PASS_THROUGH, router.onKeyUp(draft, keyCode, 0).type());
             }
 
-            assertEquals(ActionType.PASS_THROUGH,
+            assertEquals(ActionType.DRAFT_MOVE_WORD_BACKWARD,
                     router.onKeyDown(draft, KeyEvent.KEYCODE_DPAD_LEFT, 0, KeyEvent.META_CTRL_ON, 0).type());
+            assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_DPAD_LEFT, 0).type());
             assertEquals(ActionType.DRAFT_DELETE_WORD_FORWARD,
                     router.onKeyDown(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0, KeyEvent.META_CTRL_ON, 0).type());
             assertEquals(ActionType.CONSUME, router.onKeyUp(draft, KeyEvent.KEYCODE_FORWARD_DEL, 0).type());
@@ -808,6 +932,8 @@ public class HardwareKeyRouterTest {
                 ActionType.DRAFT_PASTE,
                 ActionType.DRAFT_DELETE_WORD_BACKWARD,
                 ActionType.DRAFT_DELETE_WORD_FORWARD,
+                ActionType.DRAFT_MOVE_WORD_BACKWARD,
+                ActionType.DRAFT_MOVE_WORD_FORWARD,
                 null
         };
         for (ActionType type : neverReopenActions) {
@@ -1072,7 +1198,9 @@ public class HardwareKeyRouterTest {
                 ActionType.DRAFT_CUT,
                 ActionType.DRAFT_PASTE,
                 ActionType.DRAFT_DELETE_WORD_BACKWARD,
-                ActionType.DRAFT_DELETE_WORD_FORWARD
+                ActionType.DRAFT_DELETE_WORD_FORWARD,
+                ActionType.DRAFT_MOVE_WORD_BACKWARD,
+                ActionType.DRAFT_MOVE_WORD_FORWARD
         };
         for (ActionType type : dismissActions) {
             assertTrue("Expected shouldDismissPanel to be true for " + type,

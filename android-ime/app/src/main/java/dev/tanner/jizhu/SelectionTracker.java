@@ -145,6 +145,16 @@ final class SelectionTracker {
             return setAfterDigit(chinese && hasDigitBeforeCursor(text, selectionStart, selectionEnd));
         }
 
+        boolean syncBeforeCursor(boolean allowContextRead, boolean hasSelection,
+                                 Supplier<CharSequence> textBeforeCursor) {
+            pendingBackspaceSync = false;
+            if (!allowContextRead || hasSelection) {
+                return false;
+            }
+            CharSequence before = textBeforeCursor == null ? null : textBeforeCursor.get();
+            return setAfterDigit(endsWithDigit(before));
+        }
+
         boolean onIdleBackspace(boolean allowContextRead, Supplier<CharSequence> textBeforeCursor) {
             return onIdleBackspace(allowContextRead, textBeforeCursor, false);
         }

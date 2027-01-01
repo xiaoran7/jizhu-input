@@ -71,7 +71,7 @@ public class RimeTest {
         assertSame(Rime.IDLE, Rime.IDLE.editRaw(Rime.BACKSPACE));
         var state = Rime.IDLE.editRaw('n').editRaw('i');
         int[] ignoredKeys = {
-                Rime.LEFT, Rime.RIGHT, Rime.PREVIOUS, Rime.NEXT,
+                Rime.DELETE, Rime.HOME, Rime.LEFT, Rime.RIGHT, Rime.PREVIOUS, Rime.NEXT, Rime.END,
                 0, -1, Integer.MIN_VALUE, '1', '-', '=', ' ', '\n'
         };
         for (int key : ignoredKeys) {
