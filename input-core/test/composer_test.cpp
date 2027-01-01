@@ -1679,6 +1679,116 @@ void testEnglishTwoLetterContractions() {
     }
 }
 
+void testMixedUppercaseAcronymBoundaries() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"anquan", {"an quan", "安全"}},
+        {"banquan", {"ban quan", "版权"}},
+        {"danquan", {"dan quan", "单权"}},
+        {"tanquan", {"tan quan", "探泉"}},
+        {"anpai", {"an pai", "安排"}},
+        {"ranpai", {"ran pai", "燃排"}},
+        {"wode", {"wo de", "我的"}},
+        {"wodede", {"wo de de", "我的的"}},
+        {"wodena", {"wo de na", "我的那"}},
+        {"wodemo", {"wo de mo", "我的模"}},
+        {"wodema", {"wo de ma", "我的妈"}},
+        {"wodele", {"wo de le", "我的了"}},
+        {"wodehu", {"wo de hu", "我的湖"}},
+        {"wodebo", {"wo de bo", "我的波"}},
+        {"wodequ", {"wo de qu", "我的去"}},
+        {"de", {"de", "的"}},
+        {"ceshi", {"ce shi", "测试"}},
+        {"you", {"you", "有"}},
+        {"to", {"to", "妥"}},
+        {"open", {"o pen", "偶喷"}},
+        {"http", {"h t t p", "假"}},
+        {"test", {"te si", "特"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    struct Case {
+        const char* input;
+        const char* expected;
+    };
+    const Case acronymCases[] = {
+        {"WEBanquan", "WEB安全"},
+        {"USDanquan", "USD安全"},
+        {"INTanquan", "INT安全"},
+        {"OKRanpai", "OKR安排"},
+        {"wodeDENO", "我的DENO"},
+        {"wodeNANO", "我的NANO"},
+        {"wodeMONO", "我的MONO"},
+        {"wodeMAIN", "我的MAIN"},
+        {"wodeLEGO", "我的LEGO"},
+        {"wodeHUGO", "我的HUGO"},
+        {"wodeBOOK", "我的BOOK"},
+        {"wodeQUIT", "我的QUIT"},
+    };
+    for (const auto& tc : acronymCases) {
+        composer.clear();
+        typeString(composer, tc.input);
+        auto view = composer.view();
+        assert(view.preedit == tc.input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == tc.expected);
+        assert(view.candidates[1] == tc.input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == tc.expected);
+        assert(composer.selection().kind == "mixed");
+    }
+
+    const Case mixedControls[] = {
+        {"GitHubde", "GitHub的"},
+        {"wodeGitHub", "我的GitHub"},
+        {"APIceshi", "API测试"},
+        {"youAPI", "有API"},
+        {"OpenAIde", "OpenAI的"},
+        {"WodePDF", "我的PDF"},
+    };
+    for (const auto& tc : mixedControls) {
+        composer.clear();
+        typeString(composer, tc.input);
+        auto view = composer.view();
+        assert(view.preedit == tc.input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == tc.expected);
+        assert(view.candidates[1] == tc.input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == tc.expected);
+        assert(composer.selection().kind == "mixed");
+    }
+
+    const char* literalControls[] = {
+        "ToAPI",
+        "APITo",
+        "OpenAI",
+        "ToPDF",
+        "HttpURL",
+        "PDFTest",
+    };
+    for (const char* input : literalControls) {
+        composer.clear();
+        typeString(composer, input);
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1705,6 +1815,7 @@ int main() {
     testEnglishTypoFrequencyMergeAndHint();
     testEnglishPossessiveSuppressesFalsePriorityCorrections();
     testEnglishTwoLetterContractions();
+    testMixedUppercaseAcronymBoundaries();
     std::cout << "All input-core composer tests passed!\n";
     return 0;
 }

@@ -501,6 +501,7 @@ private:
     }
 
     std::string mixed(std::string_view lower, bool fullPinyin) {
+        auto isUpper = [](char c) { return c >= 'A' && c <= 'Z'; };
         auto join = [&](size_t start, size_t length) -> std::string {
             auto left = start ? translate(std::string(lower.substr(0, start))) : "";
             if (start && left.empty()) return {};
@@ -523,6 +524,8 @@ private:
                         std::string_view("aeiou").find(token.back()) == std::string_view::npos &&
                         lower[n] == token.back() && lower.substr(n + 1) == "ing") continue;
                 }
+                if (front ? (isUpper(word.back()) && isUpper(raw_[n]))
+                          : (isUpper(word.front()) && isUpper(raw_[offset - 1]))) continue;
                 if (!english(token)) continue;
                 if (plain && containsSorted(adaptiveWords, token)) continue;
                 const auto other = front ? lower.substr(n) : lower.substr(0, offset);

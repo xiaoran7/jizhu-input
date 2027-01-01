@@ -239,6 +239,7 @@ public:
         if (input.size() < 4 || input.size() > 64 || weights_.count(input) ||
             input.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) return {};
         Suggestion best;
+        Suggestion fallback;
         int weight = 0;
         std::string code;
         code.reserve(input.size());
@@ -256,7 +257,12 @@ public:
             bool strong = repeated && (!full ||
                 preedit.find(pair, 0, 2) != std::string::npos ||
                 (i + 2 == input.size() && preedit.size() > 2 && preedit[preedit.size() - 2] == ' '));
-            if (!frequency && !(strong && code.size() >= 6 && !looksEnglish(input, full))) continue;
+            if (!frequency) {
+                if (fallback.spelling.empty() && strong && code.size() >= 6 && !looksEnglish(input, full)) {
+                    fallback = {"", "correction", code, true};
+                }
+                continue;
+            }
             if ((strong && !best.preferred) || (strong == best.preferred && frequency > weight)) {
                 best = {"", "correction", code, strong};
                 weight = frequency;
@@ -279,7 +285,7 @@ public:
                 }
             }
         }
-        return best;
+        return best.spelling.empty() ? fallback : best;
     }
 
 private:
