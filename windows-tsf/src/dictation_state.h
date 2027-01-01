@@ -246,6 +246,10 @@ inline bool isLowSurrogateCodeUnit(wchar_t ch) noexcept {
     return unit >= 0xDC00u && unit <= 0xDFFFu;
 }
 
+constexpr bool shouldCancelEmptyDraftOnEnter(DictationPhase phase, bool composing, bool draftEmpty) noexcept {
+    return phase == DictationPhase::editing && !composing && draftEmpty;
+}
+
 inline DictationDisplayView buildDictationDisplay(DictationPhase phase, const std::wstring& draft,
                                                   std::size_t cursor, bool retry) {
     if (!dictationPhaseVisible(phase)) return {};
@@ -265,7 +269,8 @@ inline DictationDisplayView buildDictationDisplay(DictationPhase phase, const st
         if (end < draft.size()) text += L"…";
         return {true, std::move(text),
                 retry ? L"上屏失败    Enter 重试    Esc 取消"
-                      : L"← → 改稿    Enter 上屏    Esc 取消",
+                      : draft.empty() ? L"继续输入    Enter / Esc 取消"
+                                      : L"← → 改稿    Enter 上屏    Esc 取消",
                 caret};
     }
     if (text.empty()) text = L"正在听…";

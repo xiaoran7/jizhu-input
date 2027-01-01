@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "editor_punctuation.h"
 #include "../../windows-voice/device_id.h"
 
 #include <chrono>
@@ -408,45 +409,26 @@ void Editor::reset(WPARAM passthrough, bool keep_quotes) {
 }
 
 std::string Editor::punctuation(WPARAM key, bool chinese) const {
-    const bool shift = GetKeyState(VK_SHIFT) & 0x8000;
-    switch (key) {
-        case VK_OEM_COMMA:
-            if (shift) return chinese ? "《" : "<";
-            return chinese ? "，" : ",";
-        case VK_OEM_PERIOD:
-            if (shift) return chinese ? "》" : ">";
-            if (after_digit_ && !composing()) return ".";
-            return chinese ? "。" : ".";
-        case VK_OEM_1:
-            if (shift) return chinese ? "：" : ":";
-            return chinese ? "；" : ";";
-        case VK_OEM_2: return shift ? (chinese ? "？" : "?") : "/";
-        case VK_OEM_3: return shift ? "~" : "`";
-        case VK_OEM_4: return shift ? "{" : (chinese ? "【" : "[");
-        case VK_OEM_5: return shift ? "|" : (chinese ? "、" : "\\");
-        case VK_OEM_6: return shift ? "}" : (chinese ? "】" : "]");
-        case VK_OEM_7:
-            if (shift && double_quote_open_) return "”";
-            if (shift) return chinese ? "“" : "\"";
-            if (!view_.input.empty()) return {};  // xi'an and don't
-            return chinese ? (single_quote_open_ ? "’" : "‘") : "'";
-        case VK_OEM_MINUS: return shift ? (chinese ? "——" : "_") : (englishMode() ? "-" : "");
-        case VK_OEM_PLUS: return shift ? "+" : (englishMode() ? "=" : "");
-        case VK_NUMPAD0: return "0";
-        case VK_ADD: return "+";
-        case VK_SUBTRACT: return "-";
-        case VK_MULTIPLY: return "*";
-        case VK_DIVIDE: return "/";
-        case VK_DECIMAL: return ".";
-        case '0': return shift ? (chinese ? "）" : ")") : "0";
-        case '9': if (shift) return chinese ? "（" : "("; break;
-        case '1': if (shift) return chinese ? "！" : "!"; break;
-        case '4': if (shift) return chinese ? "￥" : "$"; break;
-        case '6': if (shift) return chinese ? "……" : "^"; break;
-        default:
-            if (shift && key >= '2' && key <= '8') return std::string(1, "@#$%^&*"[key - '2']);
-    }
-    return {};
+    static_assert(editor_vk::kNumpad0 == VK_NUMPAD0);
+    static_assert(editor_vk::kMultiply == VK_MULTIPLY && editor_vk::kAdd == VK_ADD);
+    static_assert(editor_vk::kSubtract == VK_SUBTRACT && editor_vk::kDecimal == VK_DECIMAL);
+    static_assert(editor_vk::kDivide == VK_DIVIDE);
+    static_assert(editor_vk::kOem1 == VK_OEM_1 && editor_vk::kOemPlus == VK_OEM_PLUS);
+    static_assert(editor_vk::kOemComma == VK_OEM_COMMA && editor_vk::kOemMinus == VK_OEM_MINUS);
+    static_assert(editor_vk::kOemPeriod == VK_OEM_PERIOD && editor_vk::kOem2 == VK_OEM_2);
+    static_assert(editor_vk::kOem3 == VK_OEM_3 && editor_vk::kOem4 == VK_OEM_4);
+    static_assert(editor_vk::kOem5 == VK_OEM_5 && editor_vk::kOem6 == VK_OEM_6);
+    static_assert(editor_vk::kOem7 == VK_OEM_7);
+    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    return mapEditorPunctuation(static_cast<std::uint32_t>(key), shift, {
+        chinese,
+        englishMode(),
+        preediting(),
+        composing(),
+        after_digit_,
+        double_quote_open_,
+        single_quote_open_,
+    });
 }
 
 bool Editor::accepts(WPARAM key) const {
@@ -457,8 +439,9 @@ bool Editor::accepts(WPARAM key) const {
         return key == VK_SPACE || key == VK_RETURN || key == VK_ESCAPE || key == VK_BACK || !mark.empty();
     }
     if (!mark.empty()) {
-        if (englishMode()) return preediting() || key >= VK_OEM_1 || (GetKeyState(VK_SHIFT) & 0x8000);
-        return preediting() || key == VK_OEM_7 || mark != punctuation(key, false);
+        return shouldAcceptEditorPunctuation(englishMode(), preediting(),
+                                             static_cast<std::uint32_t>(key),
+                                             !englishMode() && mark != punctuation(key, false));
     }
     if (view_.input.empty()) return false;
     if (key == VK_PRIOR || key == VK_NEXT || key == VK_SPACE ||

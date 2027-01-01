@@ -830,6 +830,54 @@ void testFocusPollOutcomeForDictationAndSelection() {
     }
 }
 
+void testEmptyDraftEditingHintAndEnterCancelHelper() {
+    using jizhu::DictationPhase;
+    using jizhu::buildDictationDisplay;
+    using jizhu::shouldCancelEmptyDraftOnEnter;
+
+    // Empty editing draft without retry shows non-commit cancel hint and caret at 0.
+    {
+        const auto view = buildDictationDisplay(DictationPhase::editing, L"", 0, false);
+        assert(view.visible);
+        assert(view.status.empty());
+        assert(view.hint == L"继续输入    Enter / Esc 取消");
+        assert(view.caret == 0);
+    }
+
+    // Non-empty editing draft keeps the standard commit hint.
+    {
+        const auto view = buildDictationDisplay(DictationPhase::editing, L"测试草稿", 4, false);
+        assert(view.visible);
+        assert(view.status == L"测试草稿");
+        assert(view.hint == L"← → 改稿    Enter 上屏    Esc 取消");
+        assert(view.caret == 4);
+    }
+
+    // Retry mode keeps the retry hint regardless of draft content.
+    {
+        const auto nonEmptyRetry = buildDictationDisplay(DictationPhase::editing, L"测试草稿", 4, true);
+        assert(nonEmptyRetry.visible);
+        assert(nonEmptyRetry.hint == L"上屏失败    Enter 重试    Esc 取消");
+        const auto emptyRetry = buildDictationDisplay(DictationPhase::editing, L"", 0, true);
+        assert(emptyRetry.visible);
+        assert(emptyRetry.hint == L"上屏失败    Enter 重试    Esc 取消");
+    }
+
+    // Enter cancels only when editing, not composing, and draft is empty.
+    assert(shouldCancelEmptyDraftOnEnter(DictationPhase::editing, /*composing=*/false, /*draftEmpty=*/true));
+    assert(!shouldCancelEmptyDraftOnEnter(DictationPhase::editing, /*composing=*/true, /*draftEmpty=*/true));
+    assert(!shouldCancelEmptyDraftOnEnter(DictationPhase::editing, /*composing=*/false, /*draftEmpty=*/false));
+    assert(!shouldCancelEmptyDraftOnEnter(DictationPhase::editing, /*composing=*/true, /*draftEmpty=*/false));
+
+    // Other dictation phases never use the empty-draft Enter cancel path.
+    for (DictationPhase phase : {DictationPhase::loading, DictationPhase::recording,
+                                 DictationPhase::stopping, DictationPhase::saving, DictationPhase::error}) {
+        assert(!shouldCancelEmptyDraftOnEnter(phase, false, true));
+        assert(!shouldCancelEmptyDraftOnEnter(phase, true, true));
+        assert(!shouldCancelEmptyDraftOnEnter(phase, false, false));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -845,6 +893,7 @@ int main() {
     testMapDictationEditKeyCapsLockAndFallback();
     testDecoupledBackgroundSaveReceiptsAndFailures();
     testFocusPollOutcomeForDictationAndSelection();
+    testEmptyDraftEditingHintAndEnterCancelHelper();
     std::cout << "Dictation poll and display phase guard tests passed\n";
     return 0;
 }
