@@ -280,11 +280,16 @@ void testSpellingsCorrection() {
         f << "中\tzhong\t1000\n";
         f << "好\thao\t1000\n";
         f << "占位\tafngaf\t1000\n";
+        f << "成功\tcheng gong\t850\n";
+        f << "应该\tying gai\t820\n";
+        f << "刚刚\tgang gang\t750\n";
+        f << "今年\tjin nian\t780\n";
     }
     {
         std::ofstream f(tmp.path / "jizhu.dict.yaml");
         f << "小红书\txiao hong shu\t700\n";
         f << "Osmat\tosmat\t1000\n";
+        f << "张干\tzhanggan\t1000\n";
     }
 
     jizhu::Spellings spellings;
@@ -340,6 +345,42 @@ void testSpellingsCorrection() {
     assert(dup2.preferred);
     auto multi = spellings.correction("nihaoshiijie", "ni hao shii jie", true);
     assert(multi.kind == "correction" && multi.spelling == "nihaoshijie" && multi.preferred);
+
+    // Boundary-consonant transpositions must outrank unverified repeated-letter deletions.
+    for (const auto& [typo, preedit, expected] :
+         std::initializer_list<std::tuple<const char*, const char*, const char*>>{
+             {"chenggogn", "cheng g o g n", "chenggong"},
+             {"yinggia", "ying g i a", "yinggai"},
+             {"ganggagn", "gang g a g n", "ganggang"},
+             {"jinnain", "jin n a i n", "jinnian"},
+         }) {
+        auto boundary = spellings.correction(typo, preedit, false);
+        assert(boundary.kind == "correction");
+        assert(boundary.spelling == expected);
+        assert(!boundary.preferred);
+    }
+
+    // Weight-zero dictionary transposition outranks an unverified repeated-letter deletion.
+    auto zeroTrans = spellings.correction("zhanggna", "zhang g n a", false);
+    assert(zeroTrans.kind == "correction");
+    assert(zeroTrans.spelling == "zhanggan");
+    assert(!zeroTrans.preferred);
+
+    // Unverified repeated-letter deletion must not shadow a verified non-repeated deletion.
+    auto verifiedAfterUnverified = spellings.correction("gangganxg", "gang gan x g", false);
+    assert(verifiedAfterUnverified.kind == "correction");
+    assert(verifiedAfterUnverified.spelling == "ganggang");
+    assert(!verifiedAfterUnverified.preferred);
+    auto verifiedBeforeUnverified = spellings.correction("xganggang", "x gang gang", false);
+    assert(verifiedBeforeUnverified.kind == "correction");
+    assert(verifiedBeforeUnverified.spelling == "ganggang");
+    assert(!verifiedBeforeUnverified.preferred);
+
+    // Two unverified repeated-letter deletions with no dictionary match keep first-match order.
+    auto twoUnverified = spellings.correction("jiizhhhu", "j i i z h h h u", false);
+    assert(twoUnverified.kind == "correction");
+    assert(twoUnverified.spelling == "jizhhhu");
+    assert(twoUnverified.preferred);
 
     // Unlisted 7+ letter doubled-letter English words must not emit unverified preferred corrections.
     for (const auto& [word, preedit] : std::initializer_list<std::pair<const char*, const char*>>{
