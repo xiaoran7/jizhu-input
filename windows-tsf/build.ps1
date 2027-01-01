@@ -83,6 +83,11 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Popup action test build failed' }
     & $popupActionTest
     if ($LASTEXITCODE -ne 0) { throw "Popup action test failed: $LASTEXITCODE" }
+    $editorPunctuationTest = Join-Path $OutputDirectory 'editor_punctuation_test.exe'
+    & g++ -std=c++20 -Wall -Wextra -Werror -static "-I$(Join-Path $root 'src')" (Join-Path $root 'test\editor_punctuation_test.cpp') -o $editorPunctuationTest
+    if ($LASTEXITCODE -ne 0) { throw 'Editor punctuation test build failed' }
+    & $editorPunctuationTest
+    if ($LASTEXITCODE -ne 0) { throw "Editor punctuation test failed: $LASTEXITCODE" }
     if (-not $TestWav) {
         $TestWav = & (Join-Path $voiceRoot 'test\make-wav.ps1') $OutputDirectory
     }

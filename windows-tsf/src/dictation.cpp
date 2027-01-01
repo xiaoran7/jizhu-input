@@ -430,6 +430,7 @@ bool Dictation::accepts(WPARAM key) const {
            key == VK_UP || key == VK_DOWN || key == VK_TAB || key == VK_PRIOR || key == VK_NEXT ||
            key == VK_BACK || key == VK_DELETE || key == VK_SPACE ||
            key == VK_OEM_COMMA || key == VK_OEM_PERIOD ||
+           key == VK_OEM_1 || key == VK_OEM_7 ||
            key == VK_OEM_MINUS || key == VK_OEM_2 || key == VK_OEM_PLUS ||
            key == VK_OEM_3 || key == VK_OEM_4 || key == VK_OEM_5 || key == VK_OEM_6 ||
            key == VK_DECIMAL || key == VK_ADD || key == VK_SUBTRACT ||
@@ -461,7 +462,12 @@ void Dictation::press(WPARAM key) {
         }
         return;
     }
-    if (key == VK_RETURN && !editor_.composing()) return;
+    if (key == VK_RETURN && !editor_.composing()) {
+        if (shouldCancelEmptyDraftOnEnter(phase_, editor_.composing(), draft_.empty())) {
+            cancel();
+        }
+        return;
+    }
     retry_ = false;
     if (key == VK_ESCAPE) {
         editor_.clearComposition();
@@ -513,8 +519,8 @@ void Dictation::press(WPARAM key) {
             default: {
                 const bool numpad = key >= VK_NUMPAD0 && key <= VK_NUMPAD9;
                 const bool afterDigit = cursor_ > 0 && draft_[cursor_ - 1] >= L'0' && draft_[cursor_ - 1] <= L'9';
-                insert = mapDictationEditKey(static_cast<std::uint32_t>(key), shift, caps_passthrough, numpad,
-                                             afterDigit);
+                insert = mapDictationEditKey(static_cast<std::uint32_t>(key), shift,
+                                             caps_passthrough || editor_.englishMode(), numpad, afterDigit);
                 break;
             }
         }
