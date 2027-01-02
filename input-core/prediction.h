@@ -178,6 +178,10 @@ inline bool englishCompound(std::string_view input, std::string_view raw = {}) {
     auto known = [](std::string_view word) {
         return english(word) || containsSorted(contextWords, word);
     };
+    auto lowercaseMixedExempt = [](std::string_view lowerSpan, std::string_view rawSpan) {
+        return rawSpan == lowerSpan &&
+               (containsSorted(adaptiveWords, lowerSpan) || containsSorted(contextWords, lowerSpan));
+    };
     auto isAdaptiveMixed = [&](size_t split) {
         if (!hasRaw) return false;
         auto leftLower = input.substr(0, split);
@@ -187,8 +191,8 @@ inline bool englishCompound(std::string_view input, std::string_view raw = {}) {
         const bool leftPlain = leftRaw == leftLower ||
                                (!leftRaw.empty() && leftRaw.substr(1) == leftLower.substr(1));
         const bool rightPlain = rightRaw == rightLower;
-        return (lowercaseAdaptiveWord(leftLower, leftRaw) && !rightPlain) ||
-               (lowercaseAdaptiveWord(rightLower, rightRaw) && !leftPlain);
+        return (lowercaseMixedExempt(leftLower, leftRaw) && !rightPlain) ||
+               (lowercaseMixedExempt(rightLower, rightRaw) && !leftPlain);
     };
     for (auto suffix : compoundSuffixes) {
         if (input.size() <= suffix.size()) continue;
