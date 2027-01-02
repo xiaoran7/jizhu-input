@@ -365,9 +365,9 @@ public final class JizhuInputMethodService extends InputMethodService {
                 metaState,
                 event.getRepeatCount());
         if (action.type() == HardwareKeyRouter.ActionType.PASS_THROUGH) {
-            if (panelOpen() && HardwareKeyRouter.shouldDismissPanelOnPassthrough(
-                    keyCode, unicodeChar, metaState)) {
-                dismissPanel();
+            if (HardwareKeyRouter.shouldDismissPanelOnPassthrough(keyCode, unicodeChar, metaState)) {
+                if (panelOpen()) dismissPanel();
+                if (dictation.hasError()) dismissVoiceError();
             }
             updateAfterDigitOnPassthrough(keyCode, unicodeChar, metaState);
             return super.onKeyDown(keyCode, event);
@@ -408,7 +408,8 @@ public final class JizhuInputMethodService extends InputMethodService {
                 transcript != null,
                 dictation.isListening(),
                 panelOpen(),
-                engineVersion != null);
+                engineVersion != null,
+                dictation.hasError());
     }
 
     private void updateAfterDigitOnPassthrough(int keyCode, int unicodeChar, int metaState) {
@@ -484,6 +485,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             }
             switch (action.type()) {
                 case PASS_THROUGH, CONSUME, DISMISS_PANEL -> {}
+                case DISMISS_VOICE_ERROR -> dismissVoiceError();
                 case STEP -> step(action.key(), action.index());
                 case PRESS_SPACE -> pressSpace();
                 case PUNCTUATION -> punctuation(action.text());
@@ -1166,6 +1168,7 @@ public final class JizhuInputMethodService extends InputMethodService {
     }
 
     private void step(int key, int index, String suffix) {
+        dismissVoiceError();
         if (!pending.isEmpty() && !flushRaw()) return;
         String input = state.input();
         if (engineVersion == null) {
