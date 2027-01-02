@@ -319,6 +319,7 @@ public final class JizhuInputMethodService extends InputMethodService {
             syncDraftDecimalPeriod();
         }
         dictation.clearError();
+        rimeRecoveryPromptVisible = false;
         hardwareKeys.resetQuotes();
         boolean wasBlocked = rimeBlocked;
         clearRime(false);
@@ -943,6 +944,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void pressLetter(char letter) {
         dismissVoiceError();
+        clearRimeRecoveryPrompt();
         char typed = shift ? Character.toUpperCase(letter) : letter;
         if (policy.directOnly() || rimeBlocked) commit(String.valueOf(typed));
         else step(typed, -1);
@@ -1037,6 +1039,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void pressSpace() {
         dismissVoiceError();
+        clearRimeRecoveryPrompt();
         if (!pending.isEmpty()) flushRaw();
         else if (state.spaceSelectsCandidate(chinese())) step(' ', 0);
         else if (state.active()) submit(state.input() + " ", "");
@@ -1235,6 +1238,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void punctuation(String text) {
         dismissVoiceError();
+        clearRimeRecoveryPrompt();
         if (policy.directOnly() || rimeBlocked) {
             commit(text);
         } else if (!pending.isEmpty()) {
@@ -1247,6 +1251,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void backspace() {
         dismissVoiceError();
+        clearRimeRecoveryPrompt();
         if (!pending.isEmpty()) reset();
         else if (state.active()) step(Rime.BACKSPACE, -1);
         else if (transcript != null) replaceDraft("");
@@ -1274,6 +1279,7 @@ public final class JizhuInputMethodService extends InputMethodService {
 
     private void enter() {
         dismissVoiceError();
+        clearRimeRecoveryPrompt();
         switch (enterAction().kind()) {
             case FLUSH_RAW -> flushRaw();
             case CONFIRM_VOICE -> confirmVoice();
@@ -1621,6 +1627,12 @@ public final class JizhuInputMethodService extends InputMethodService {
         refresh();
     }
 
+    private void clearRimeRecoveryPrompt() {
+        if (!rimeRecoveryPromptVisible) return;
+        rimeRecoveryPromptVisible = false;
+        refresh();
+    }
+
     private void stopRecording() {
         if (recording != null) recording.cancel();
         recording = null;
@@ -1673,7 +1685,8 @@ public final class JizhuInputMethodService extends InputMethodService {
     private void refresh() {
         syncDraftViews();
         if (candidateStrip == null) return;
-        boolean showRimeRecovery = rimeRecoveryPromptVisible && !loading && (engineVersion == null || rimeBlocked);
+        boolean showRimeRecovery = RimeErrorPrompt.shouldShowStandalonePrompt(
+                policy.directOnly(), rimeRecoveryPromptVisible, loading, engineVersion != null, rimeBlocked);
         boolean idle = recording == null && pending.isEmpty() && !state.active()
                 && transcript == null && !dictation.hasError() && !showRimeRecovery;
         panel.root.setVisibility(showingPanel ? View.VISIBLE : View.GONE);

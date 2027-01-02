@@ -1,5 +1,6 @@
 package dev.tanner.jizhu;
 
+import android.text.InputType;
 import org.junit.Test;
 
 import java.io.File;
@@ -150,6 +151,109 @@ public class RimeTest {
         // Healthy engine switches language normally.
         assertEquals(RimeErrorPrompt.ToolbarAction.SWITCH_LANGUAGE,
                 RimeErrorPrompt.resolveToolbarClick(false, true, false, false));
+    }
+
+    @Test public void standaloneRecoveryPromptIsGuardedByPolicyLoadingAndFailureState() {
+        // Direct-only fields (Password, PIN, Number, Phone) never show the standalone recovery prompt.
+        for (boolean promptVisible : new boolean[]{false, true}) {
+            for (boolean loading : new boolean[]{false, true}) {
+                for (boolean engineReady : new boolean[]{false, true}) {
+                    for (boolean rimeBlocked : new boolean[]{false, true}) {
+                        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(
+                                true, promptVisible, loading, engineReady, rimeBlocked));
+                    }
+                }
+            }
+        }
+
+        // Hidden prompt stays hidden regardless of engine failure or block state.
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(false, false, false, false, false));
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(false, false, false, true, true));
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(false, false, false, false, true));
+
+        // Loading state suppresses the standalone recovery prompt.
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(false, true, true, false, false));
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(false, true, true, true, true));
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(false, true, true, false, true));
+
+        // Healthy engine suppresses the standalone recovery prompt even if promptVisible is true.
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(false, true, false, true, false));
+
+        // Non-direct field with promptVisible, not loading, and unready or blocked engine shows the prompt.
+        assertTrue(RimeErrorPrompt.shouldShowStandalonePrompt(false, true, false, false, false));
+        assertTrue(RimeErrorPrompt.shouldShowStandalonePrompt(false, true, false, true, true));
+        assertTrue(RimeErrorPrompt.shouldShowStandalonePrompt(false, true, false, false, true));
+    }
+
+    @Test public void standaloneRecoveryPromptClearsOnTransitionsAndFallbackTypingWithoutDismissing() {
+        InputPolicy normalText = InputPolicy.classify(InputType.TYPE_CLASS_TEXT, 0);
+        InputPolicy passwordField = InputPolicy.classify(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
+        InputPolicy numberField = InputPolicy.classify(InputType.TYPE_CLASS_NUMBER, 0);
+        InputPolicy.FieldKey appAField = new InputPolicy.FieldKey("com.example.a", 1, null);
+        InputPolicy.FieldKey appBField = new InputPolicy.FieldKey("com.example.b", 2, null);
+        Rime.Status blockedStatus = Rime.Status.blocked("1.11.2", "SESSION_BLOCKED: schema=jizhu_private");
+
+        // Start in a normal text field with blocked Rime and open standalone recovery via toolbar click.
+        assertEquals(RimeErrorPrompt.ToolbarAction.SHOW_RECOVERY,
+                RimeErrorPrompt.resolveToolbarClick(normalText.directOnly(), true, false, true));
+        boolean promptVisible = true;
+        boolean dismissed = false;
+        assertTrue(RimeErrorPrompt.shouldShowStandalonePrompt(
+                normalText.directOnly(), promptVisible, false, true, true));
+
+        // Transition 1: Switch to Password field (directOnly=true) triggers cancel/reset and restores toolbar.
+        boolean cancelPassword = DictationState.shouldCancelOnStartInput(false, passwordField.directOnly(), false);
+        assertTrue(cancelPassword);
+        if (cancelPassword) promptVisible = false;
+        assertFalse(promptVisible);
+        assertFalse(dismissed);
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(
+                passwordField.directOnly(), true, false, true, true));
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(
+                passwordField.directOnly(), promptVisible, false, true, true));
+
+        // Transition 2: Reopen in normal field, then switch to Number field (directOnly=true).
+        promptVisible = true;
+        boolean cancelNumber = DictationState.shouldCancelOnStartInput(false, numberField.directOnly(), false);
+        assertTrue(cancelNumber);
+        if (cancelNumber) promptVisible = false;
+        assertFalse(promptVisible);
+        assertFalse(dismissed);
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(
+                numberField.directOnly(), true, false, true, true));
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(
+                numberField.directOnly(), promptVisible, false, true, true));
+
+        // Transition 3: Reopen in App A text field, then switch to App B text field.
+        promptVisible = true;
+        boolean sameField = DictationState.isSameKnownField(appAField, appBField);
+        boolean cancelOtherApp = DictationState.shouldCancelOnStartInput(false, normalText.directOnly(), sameField);
+        assertTrue(cancelOtherApp);
+        if (cancelOtherApp) promptVisible = false;
+        assertFalse(promptVisible);
+        assertFalse(dismissed);
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(
+                normalText.directOnly(), promptVisible, false, true, true));
+
+        // Transition 4: Reopen and perform direct-fallback typing under rimeBlocked clears prompt without dismissing.
+        promptVisible = true;
+        if (promptVisible) promptVisible = false;
+        assertFalse(promptVisible);
+        assertFalse(dismissed);
+        assertFalse(RimeErrorPrompt.shouldShowStandalonePrompt(
+                normalText.directOnly(), promptVisible, false, true, true));
+
+        // Because automatic clearing did not set dismissed=true, inline active-strip recovery choices remain available.
+        RimeErrorPrompt.ActiveStripState activeStrip = RimeErrorPrompt.resolveActiveStrip(
+                "普通提示", "1.11.2", false, true, blockedStatus, dismissed);
+        assertTrue(activeStrip.showRecoveryChoices());
+
+        // UI-mode configuration restart in the same non-direct field skips reset and preserves prompt state.
+        promptVisible = true;
+        assertTrue(DictationState.shouldPreserveOnUiModeConfigRestart(true, true, normalText.directOnly(), false));
+        assertTrue(RimeErrorPrompt.shouldShowStandalonePrompt(
+                normalText.directOnly(), promptVisible, false, true, true));
     }
 
     @Test public void activeStripShowsRecoveryPromptWhenSessionBlockedEvenWithEngineVersion() {

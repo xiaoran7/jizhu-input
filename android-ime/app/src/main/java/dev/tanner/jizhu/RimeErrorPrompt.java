@@ -69,4 +69,10 @@ final class RimeErrorPrompt {
         if (!engineReady || rimeBlocked) return ToolbarAction.SHOW_RECOVERY;
         return ToolbarAction.SWITCH_LANGUAGE;
     }
+
+    static boolean shouldShowStandalonePrompt(boolean directOnly, boolean promptVisible, boolean loading,
+                                              boolean engineReady, boolean rimeBlocked) {
+        if (directOnly) return false;
+        return promptVisible && !loading && (!engineReady || rimeBlocked);
+    }
 }
