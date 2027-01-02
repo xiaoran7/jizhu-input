@@ -132,6 +132,31 @@ void testSortedTablesAndLookups() {
     assert(jizhu::englishCompound("foryou", "ForYou"));
     assert(jizhu::englishCompound("openai", "OpenAI"));
 
+    // Lowercase contextWords paired with an explicitly cased English span are exempt from englishCompound().
+    assert(!jizhu::englishCompound("pinyinai", "pinyinAI"));
+    assert(!jizhu::englishCompound("pinyinapi", "pinyinAPI"));
+    assert(!jizhu::englishCompound("pinyingithub", "pinyinGitHub"));
+    assert(!jizhu::englishCompound("aipinyin", "AIpinyin"));
+    assert(!jizhu::englishCompound("nameai", "nameAI"));
+    assert(!jizhu::englishCompound("nameapi", "nameAPI"));
+    assert(!jizhu::englishCompound("nameopenai", "nameOpenAI"));
+    assert(!jizhu::englishCompound("namegithub", "nameGitHub"));
+    assert(!jizhu::englishCompound("apiname", "APIname"));
+    assert(!jizhu::englishCompound("sheapi", "sheAPI"));
+    assert(!jizhu::englishCompound("shegithub", "sheGitHub"));
+    assert(!jizhu::englishCompound("sheopenai", "sheOpenAI"));
+    assert(!jizhu::englishCompound("apishe", "APIshe"));
+    assert(!jizhu::englishCompound("likeai", "likeAI"));
+    assert(!jizhu::englishCompound("likeapi", "likeAPI"));
+
+    // TitleCase, camelCase, and all-lowercase English controls still match englishCompound().
+    assert(jizhu::englishCompound("nameapi", "NameAPI"));
+    assert(jizhu::englishCompound("pinyinai", "PinyinAI"));
+    assert(jizhu::englishCompound("filename", "FileName"));
+    assert(jizhu::englishCompound("filename", "fileName"));
+    assert(jizhu::englishCompound("nameapi", "nameapi"));
+    assert(jizhu::englishCompound("pinyinai", "pinyinai"));
+
     // Verify fullSyllables and looksEnglish with hoisted full boolean.
     assert(jizhu::fullSyllables("ni hao"));
     assert(jizhu::fullSyllables("xi'an"));

@@ -931,6 +931,147 @@ void testMixedAdaptiveWordsAndEnglishControls() {
     }
 }
 
+void testMixedContextWordsAndEnglishControls() {
+    FakeRimeState state;
+    state.preedit = "x";
+    state.probeTranslations = {
+        {"pinyin", {"pin yin", "拼音"}},
+        {"name", {"na me", "那么"}},
+        {"she", {"she", "设"}},
+        {"like", {"li ke", "立刻"}},
+        {"file", {"fi le", "假"}},
+    };
+    g_state = &state;
+
+    RimeApi api = makeFakeApi();
+    jizhu::Spellings spellings;
+    jizhu::Composer composer(&api, spellings);
+    assert(composer.ready());
+
+    struct Case {
+        const char* input;
+        const char* expected;
+    };
+    const Case contextCases[] = {
+        {"pinyinAI", "拼音AI"},
+        {"pinyinAPI", "拼音API"},
+        {"pinyinGitHub", "拼音GitHub"},
+        {"AIpinyin", "AI拼音"},
+        {"nameAI", "那么AI"},
+        {"nameAPI", "那么API"},
+        {"nameOpenAI", "那么OpenAI"},
+        {"nameGitHub", "那么GitHub"},
+        {"APIname", "API那么"},
+        {"sheAPI", "设API"},
+        {"sheGitHub", "设GitHub"},
+        {"sheOpenAI", "设OpenAI"},
+        {"APIshe", "API设"},
+        {"likeAI", "立刻AI"},
+        {"likeAPI", "立刻API"},
+    };
+
+    for (const auto& tc : contextCases) {
+        composer.clear();
+        typeString(composer, tc.input);
+        auto view = composer.view();
+        assert(view.preedit == tc.input);
+        assert(view.candidates.size() >= 2);
+        assert(view.candidates[0] == tc.expected);
+        assert(view.candidates[1] == tc.input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == tc.expected);
+        assert(composer.selection().kind == "mixed");
+
+        // Slot 2 preserves literal ASCII fallback.
+        typeString(composer, tc.input);
+        assert(composer.select(1));
+        assert(composer.takeCommit() == tc.input);
+        assert(composer.selection().kind == "english");
+    }
+
+    // TitleCase, camelCase, and all-lowercase English controls remain literal with zero Rime probes.
+    for (const char* input : {"PinyinAI", "nameapi", "pinyinai"}) {
+        composer.clear();
+        state.probeCalls = 0;
+        typeString(composer, input);
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+        assert(state.probeCalls == 0);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+
+    // FileName and fileName may probe "nam" on the 7-char intermediate prefix "FileNam"/"fileNam"
+    // when fullSyllables is false, but the completed compound triggers zero Rime probes.
+    for (const char* input : {"FileName", "fileName"}) {
+        composer.clear();
+        std::string s(input);
+        typeString(composer, s.substr(0, s.size() - 1));
+        state.probeCalls = 0;
+        assert(composer.key(s.back()));
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+        assert(state.probeCalls == 0);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+
+    // NameAPI remains literal English in slot 1; typing it sequentially may probe on the
+    // intermediate prefix "NameAP", while reaching "NameAPI" without that prefix triggers zero probes.
+    {
+        composer.clear();
+        typeString(composer, "NameAPI");
+        auto view = composer.view();
+        assert(view.preedit == "NameAPI");
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == "NameAPI");
+        assert(composer.select(0));
+        assert(composer.takeCommit() == "NameAPI");
+        assert(composer.selection().kind == "english");
+
+        composer.clear();
+        state.probeCalls = 0;
+        typeString(composer, "NameAI");
+        composer.move(5);
+        assert(composer.key('P'));
+        view = composer.view();
+        assert(view.preedit == "NameAPI");
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == "NameAPI");
+        assert(state.probeCalls == 0);
+        assert(composer.select(0));
+        assert(composer.takeCommit() == "NameAPI");
+        assert(composer.selection().kind == "english");
+    }
+
+    // Missing Rime translations fall back safely to literal English in slot 1.
+    state.probeTranslations.erase("pinyin");
+    state.probeTranslations.erase("name");
+    state.probeTranslations.erase("she");
+    state.probeTranslations.erase("like");
+    for (const char* input : {"pinyinAI", "AIpinyin", "nameAPI", "APIname", "sheGitHub", "likeAPI"}) {
+        composer.clear();
+        typeString(composer, input);
+        auto view = composer.view();
+        assert(view.preedit == input);
+        assert(!view.candidates.empty());
+        assert(view.candidates[0] == input);
+
+        assert(composer.select(0));
+        assert(composer.takeCommit() == input);
+        assert(composer.selection().kind == "english");
+    }
+}
+
 void testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect() {
     struct Case {
         std::string lower;
@@ -1696,6 +1837,7 @@ int main() {
     testMixedUppercaseControlsRemainLiteral();
     testMixedCuratedBrandWords();
     testMixedAdaptiveWordsAndEnglishControls();
+    testMixedContextWordsAndEnglishControls();
     testCapitalizedPinyinSkipsHistoryCorrectionAndPreservesNativeSelect();
     testInitializeFinalizeAndComposerRecovery();
     testProbeCacheHitsOnUnchangedPrefixesAndEmptyResults();
